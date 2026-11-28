@@ -569,7 +569,7 @@ from writing another Tenant's rows. The application sets both with
 
 ## 4. Redis keys
 
-Every key carries the prefix `iam:` and is built by the helpers in `internal/platform/redis/keys.go`. The Identifier in OTP keys is a SHA-256 of the normalised value, so key listings never show emails or phone numbers.
+Every key carries the prefix `iam:` and is built by the helpers in `internal/platform/redis/keys.go`. The Identifier in OTP keys is pseudonymised (SHA-256 of the normalised value; an HMAC under a master-key-derived key from M3), so key listings do not show emails or phone numbers in clear. Redis is an optional readiness check: when it is down `/health/ready` reports `degraded` but stays 200 (ADR 0006).
 
 | Key | Value | TTL |
 |---|---|---|

@@ -10,7 +10,8 @@ import (
 
 // Prefix starts every key, so the IAM can share a Redis instance and its keys
 // are easy to find. Key shapes and TTLs follow docs/05-data-model.md §4;
-// build keys only through these functions.
+// build keys only through these functions. ID arguments are server-generated
+// (UUIDs), so they never contain the ':' separator.
 const Prefix = "iam:"
 
 // TTLs for the keys below.
@@ -35,17 +36,41 @@ func CodeKey(codeSHA256 []byte) string { return Prefix + "code:" + hex.EncodeToS
 // SessionKey caches an IAM Session by its ID.
 func SessionKey(id string) string { return Prefix + "ses:" + id }
 
+// OTPPurpose is what a one-time code is for. Only these values build keys.
+type OTPPurpose string
+
+// The OTP purposes.
+const (
+	OTPLogin    OTPPurpose = "login"
+	OTPVerify   OTPPurpose = "verify"
+	OTPRecovery OTPPurpose = "recovery"
+)
+
 // OTPKey holds the hash of an email/SMS one-time code and its attempt count.
-// The Identifier (an email or phone number) is hashed, so key listings never
-// show personal data. purpose is a fixed word such as "login" or "verify".
-func OTPKey(purpose, identifier string) string {
+// The Identifier (an email or phone number) is pseudonymised with an unsalted
+// SHA-256, so it is not readable in key listings; it could still be guessed
+// by someone with Redis access, for whom the keys live at most 15 minutes.
+// TODO(M3): switch to an HMAC under a key derived from the master key.
+func OTPKey(purpose OTPPurpose, identifier string) string {
 	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(identifier))))
-	return Prefix + "otp:" + purpose + ":" + hex.EncodeToString(sum[:])
+	return Prefix + "otp:" + string(purpose) + ":" + hex.EncodeToString(sum[:])
 }
 
-// RateLimitKey holds a sliding-window counter. scope names what is limited
-// ("ip", "identifier", "client"); key is the value (hash Identifiers first).
-func RateLimitKey(scope, key string) string { return Prefix + "rl:" + scope + ":" + key }
+// RateLimitScope is what a rate limit counts. Only these values build keys.
+type RateLimitScope string
+
+// The rate-limit scopes.
+const (
+	RateLimitIP         RateLimitScope = "ip"
+	RateLimitIdentifier RateLimitScope = "identifier"
+	RateLimitClient     RateLimitScope = "client"
+)
+
+// RateLimitKey holds a sliding-window counter for one subject. Pass an IP, a
+// Client ID, or the hash of an Identifier, never a raw email or phone number.
+func RateLimitKey(scope RateLimitScope, subject string) string {
+	return Prefix + "rl:" + string(scope) + ":" + subject
+}
 
 // PolicyKey caches the effective Policy for a Tenant and Client at a version.
 func PolicyKey(tenantID, clientID string, version int64) string {

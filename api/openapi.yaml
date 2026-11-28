@@ -49,9 +49,10 @@ paths:
       operationId: getReadiness
       summary: Readiness probe
       description: |
-        Runs every registered dependency check (for example `postgres` and
-        `redis`) concurrently, bounded by a 2 second timeout. Answers 200 only
-        when all pass. During shutdown it answers 503 with status `draining`
+        Runs every registered dependency check concurrently, bounded by a 2
+        second timeout. Required checks (`postgres`) must pass for 200.
+        Optional checks (`redis`, disposable state per ADR 0006) are reported
+        but only turn the status into `degraded`, keeping 200. During shutdown it answers 503 with status `draining`
         so load balancers stop routing before the listeners close. Rolling
         restarts are gated on it (docs/11-operations.md §3).
 
@@ -61,7 +62,7 @@ paths:
       security: []
       responses:
         "200":
-          description: Every dependency check passed.
+          description: Every required check passed (optional ones may have failed).
           headers:
             Cache-Control:
               $ref: "#/components/headers/NoStore"
@@ -69,11 +70,19 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Readiness"
-              example:
-                status: ready
-                checks: { postgres: ok, redis: ok }
+              examples:
+                ready:
+                  summary: Every check passed
+                  value:
+                    status: ready
+                    checks: { postgres: ok, redis: ok }
+                degraded:
+                  summary: An optional dependency is down
+                  value:
+                    status: degraded
+                    checks: { postgres: ok, redis: fail }
         "503":
-          description: A dependency check failed or timed out, or the process is draining.
+          description: A required check failed or timed out, or the process is draining.
           headers:
             Cache-Control:
               $ref: "#/components/headers/NoStore"
@@ -83,7 +92,7 @@ paths:
                 $ref: "#/components/schemas/Readiness"
               examples:
                 dependencyDown:
-                  summary: A dependency is unavailable
+                  summary: A required dependency is unavailable
                   value:
                     status: not_ready
                     checks: { postgres: fail, redis: ok }
@@ -103,7 +112,7 @@ components:
       properties:
         status:
           type: string
-          enum: [ready, not_ready, draining]
+          enum: [ready, degraded, not_ready, draining]
         checks:
           type: object
           description: Result per registered check, keyed by check name.

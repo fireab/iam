@@ -21,9 +21,11 @@ type Client struct {
 	*goredis.Client
 }
 
-// Open connects to Redis and pings it. Errors never include the URL, which
-// may carry a password.
-func Open(ctx context.Context, url config.Secret) (*Client, error) {
+// Open creates the client. It does not require Redis to be up: Redis holds
+// only disposable state (ADR 0006), so the IAM starts and serves without it
+// and reconnects when it returns. Errors never include the URL, which may
+// carry a password.
+func Open(url config.Secret) (*Client, error) {
 	if !url.IsSet() {
 		return nil, errors.New("redis: IAM_REDIS_URL (or IAM_REDIS_URL_FILE) is required")
 	}
@@ -36,12 +38,7 @@ func Open(ctx context.Context, url config.Secret) (*Client, error) {
 	opts.ReadTimeout = time.Second
 	opts.WriteTimeout = time.Second
 
-	c := &Client{Client: goredis.NewClient(opts)}
-	if err := c.Ping(ctx); err != nil {
-		_ = c.Close()
-		return nil, err
-	}
-	return c, nil
+	return &Client{Client: goredis.NewClient(opts)}, nil
 }
 
 // Ping is the readiness check.

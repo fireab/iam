@@ -14,13 +14,13 @@ import (
 func TestKeys(t *testing.T) {
 	code := sha256.Sum256([]byte("raw-code"))
 	tests := map[string]string{
-		AuthRequestKey("ar1"):             "iam:ar:ar1",
-		SessionKey("s1"):                  "iam:ses:s1",
-		RateLimitKey("ip", "203.0.113.7"): "iam:rl:ip:203.0.113.7",
-		PolicyKey("ten1", "cli1", 7):      "iam:pol:ten1:cli1:7",
-		ClientKey("cli1", 3):              "iam:cli:cli1:3",
-		WebAuthnKey("w1"):                 "iam:wa:w1",
-		JWKSKey():                         "iam:jwks",
+		AuthRequestKey("ar1"):                    "iam:ar:ar1",
+		SessionKey("s1"):                         "iam:ses:s1",
+		RateLimitKey(RateLimitIP, "203.0.113.7"): "iam:rl:ip:203.0.113.7",
+		PolicyKey("ten1", "cli1", 7):             "iam:pol:ten1:cli1:7",
+		ClientKey("cli1", 3):                     "iam:cli:cli1:3",
+		WebAuthnKey("w1"):                        "iam:wa:w1",
+		JWKSKey():                                "iam:jwks",
 	}
 	for got, want := range tests {
 		if got != want {
@@ -33,24 +33,24 @@ func TestKeys(t *testing.T) {
 }
 
 func TestOTPKeyHidesIdentifier(t *testing.T) {
-	k := OTPKey("login", "Alice@Example.com ")
+	k := OTPKey(OTPLogin, "Alice@Example.com ")
 	if strings.Contains(strings.ToLower(k), "alice") || strings.Contains(k, "example") {
 		t.Errorf("OTP key leaks the identifier: %s", k)
 	}
 	if !strings.HasPrefix(k, "iam:otp:login:") {
 		t.Errorf("OTP key = %s", k)
 	}
-	if OTPKey("login", "alice@example.com") != k {
+	if OTPKey(OTPLogin, "alice@example.com") != k {
 		t.Error("OTP key must not depend on case or surrounding spaces")
 	}
 }
 
 func TestOpenRejectsBadURLWithoutEchoing(t *testing.T) {
-	_, err := Open(context.Background(), config.Secret("notredis://user:topsecret@host"))
+	_, err := Open(config.Secret("notredis://user:topsecret@host"))
 	if err == nil || strings.Contains(err.Error(), "topsecret") {
 		t.Fatalf("err = %v, want an error without the URL", err)
 	}
-	if _, err := Open(context.Background(), ""); err == nil {
+	if _, err := Open(""); err == nil {
 		t.Fatal("empty URL accepted")
 	}
 }
@@ -62,7 +62,7 @@ func TestRedisRoundTrip(t *testing.T) {
 		t.Skip("IAM_TEST_REDIS_URL not set (run `make test-integration` with the dev stack up)")
 	}
 	ctx := context.Background()
-	c, err := Open(ctx, config.Secret(url))
+	c, err := Open(config.Secret(url))
 	if err != nil {
 		t.Fatal(err)
 	}

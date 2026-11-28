@@ -22,6 +22,7 @@ type Readiness struct {
 
 	mu       sync.RWMutex
 	checks   map[string]CheckFunc
+	optional map[string]bool
 	draining bool
 }
 
@@ -35,14 +36,26 @@ func (r *Readiness) SetDraining() {
 
 // NewReadiness returns a Readiness whose checks share one timeout per call.
 func NewReadiness(timeout time.Duration) *Readiness {
-	return &Readiness{timeout: timeout, checks: map[string]CheckFunc{}}
+	return &Readiness{timeout: timeout, checks: map[string]CheckFunc{}, optional: map[string]bool{}}
 }
 
-// Add registers a check under a short name such as "postgres" or "redis".
+// Add registers a required check under a short name such as "postgres": if
+// it fails, the process is not ready.
 func (r *Readiness) Add(name string, check CheckFunc) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.checks[name] = check
+	delete(r.optional, name)
+}
+
+// AddOptional registers a check that is reported but does not make the
+// process unready: a failure turns the status into "degraded" and keeps 200.
+// Redis is optional because it holds only disposable state (ADR 0006).
+func (r *Readiness) AddOptional(name string, check CheckFunc) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.checks[name] = check
+	r.optional[name] = true
 }
 
 // readinessResponse is the /health/ready body. Failed checks say only "fail":
@@ -60,6 +73,12 @@ func (r *Readiness) Handler() http.Handler {
 		defer cancel()
 
 		results, draining := r.run(ctx)
+		r.mu.RLock()
+		optional := make(map[string]bool, len(r.optional))
+		for k, v := range r.optional {
+			optional[k] = v
+		}
+		r.mu.RUnlock()
 		resp := readinessResponse{Status: "ready", Checks: make(map[string]string, len(results))}
 		code := http.StatusOK
 		if draining {
@@ -69,11 +88,17 @@ func (r *Readiness) Handler() http.Handler {
 		for name, err := range results {
 			if err != nil {
 				resp.Checks[name] = "fail"
+				slog.WarnContext(ctx, "readiness check failed", "check", name, "optional", optional[name], "err", err)
+				if optional[name] {
+					if resp.Status == "ready" {
+						resp.Status = "degraded"
+					}
+					continue
+				}
 				if !draining {
 					resp.Status = "not_ready"
 				}
 				code = http.StatusServiceUnavailable
-				slog.WarnContext(ctx, "readiness check failed", "check", name, "err", err)
 				continue
 			}
 			resp.Checks[name] = "ok"
