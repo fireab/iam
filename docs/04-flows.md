@@ -1,0 +1,269 @@
+# 04: Flows
+
+Every interaction, as a sequence diagram. Participants: **UA** = browser or mobile app, **RP** = Client application, **IAM** = this system, **API** = resource server, **R** = Redis, **DB** = PostgreSQL.
+
+---
+
+## F1. Interactive login (authorization code + PKCE) with tenant selection
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant UA
+  participant RP as Client app
+  participant IAM
+  participant R as Redis
+  participant DB
+  UA->>RP: open app
+  RP->>RP: create state, nonce, code_verifier
+  RP-->>UA: 302 /oauth/authorize?...&code_challenge=S256(..)
+  UA->>IAM: GET /oauth/authorize
+  IAM->>DB: load Client (cached in R), validate redirect_uri exactly, PKCE present
+  IAM->>R: store AuthRequest (10 min TTL)
+  alt IAM Session cookie valid
+    IAM->>IAM: skip credential entry
+  else no session
+    IAM-->>UA: 302 /login?authRequest=...
+    UA->>IAM: submit Identifier (email / phone / username)
+    IAM->>DB: lookup Identifier (no error if missing: show the same next step)
+    UA->>IAM: password or passkey
+    IAM->>IAM: argon2id verify (bounded pool) / WebAuthn assertion
+    IAM->>R: rate-limit counters
+  end
+  IAM->>IAM: resolve Active Tenant (Tenant Client → tenant param → last used → chooser)
+  opt several eligible Memberships
+    IAM-->>UA: tenant chooser
+    UA->>IAM: pick Tenant
+  end
+  IAM->>IAM: evaluate effective Policy (Tenant ∩ Client) → Step-up needed?
+  opt Step-up (see F2)
+    IAM-->>UA: MFA / enroll / verify phone / change password
+  end
+  opt Third-party Client and scopes not yet consented
+    IAM-->>UA: Consent screen
+  end
+  IAM->>DB: create/refresh IAM Session, create Grant, audit login.succeeded
+  IAM->>R: store auth code (60 s, single use)
+  IAM-->>UA: 302 redirect_uri?code=...&state=...
+  UA->>RP: callback
+  RP->>IAM: POST /oauth/token (code, code_verifier, client auth)
+  IAM->>R: consume code (atomic), check PKCE
+  IAM->>IAM: assemble claims (Claim Mapping), sign ES256
+  IAM-->>RP: id_token, access_token, refresh_token
+  RP->>RP: verify id_token (iss, aud, nonce, signature, tenant_id)
+```
+
+**Account enumeration protection:** an unknown Identifier still goes through the same next step and the same timing (a dummy hash), and gets a generic error.
+
+---
+
+## F2. Step-up when entering a stricter Tenant
+
+Alice is a Member of Tenant A (`mfa: required, password_min: 12`) and Tenant B (no rules). She is logged in with a password only and opens an app in Tenant A.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant UA
+  participant IAM
+  participant DB
+  UA->>IAM: /oauth/authorize (Active Tenant = A)
+  IAM->>IAM: session amr=[pwd], policy A requires mfa
+  alt Alice has TOTP or passkey enrolled
+    IAM-->>UA: prompt second factor
+    UA->>IAM: TOTP code / passkey
+    IAM->>DB: session.amr += [otp], acr = mfa
+  else no MFA enrolled
+    IAM-->>UA: forced MFA enrollment (passkey or TOTP)
+    UA->>IAM: enroll + verify
+  end
+  opt password shorter than A's minimum (known from the length recorded at set time)
+    IAM-->>UA: must change password to satisfy Tenant A
+  end
+  opt A requires a verified phone
+    IAM-->>UA: add + verify phone by SMS code
+  end
+  IAM-->>UA: continue F1 at "Consent / issue code"
+```
+
+The Step-up result lives on the **IAM Session**, so it also counts for Tenant B. Tenant B never forces anything on Alice.
+
+---
+
+## F3. Silent SSO into a second app
+
+```mermaid
+sequenceDiagram
+  participant UA
+  participant RP2 as App 2
+  participant IAM
+  UA->>RP2: open App 2
+  RP2-->>UA: 302 /oauth/authorize (prompt omitted)
+  UA->>IAM: IAM Session cookie present and valid
+  IAM->>IAM: resolve Tenant, Policy satisfied? (max_age, acr)
+  IAM-->>UA: 302 callback with code (no UI)
+  RP2->>IAM: token exchange → tokens
+```
+
+If the policy is not satisfied (for example App 2 has `reauth.max_age = 15m`), it falls back to the F1 credential prompt or F2.
+
+---
+
+## F4. Tenant switch
+
+1. The Client sends `/oauth/authorize?tenant=other&prompt=select_account` (or the user picks from the chooser).
+2. The IAM Session is reused. The Membership in the target Tenant is checked, then F2 Step-up for that Tenant's policy.
+3. A new Grant is created for *(session, Client, new Tenant)*, and new tokens are issued with the new `tenant_id`.
+4. The Client should drop the old Tenant's tokens.
+
+---
+
+## F5. Refresh with rotation and reuse detection
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant RP
+  participant IAM
+  participant DB
+  RP->>IAM: POST /oauth/token grant_type=refresh_token
+  IAM->>DB: SELECT refresh by sha256(token) FOR UPDATE
+  alt token active
+    IAM->>DB: mark used, insert new token (same family), touch Grant
+    IAM->>IAM: re-check Membership active, Client enabled for Tenant, Policy lifetimes
+    IAM-->>RP: new access_token + new refresh_token
+  else token already used (replay)
+    IAM->>DB: revoke whole family + Grant
+    IAM->>DB: audit + outbox security.refresh_reuse_detected
+    IAM-->>RP: 400 invalid_grant
+  else expired / revoked
+    IAM-->>RP: 400 invalid_grant
+  end
+```
+
+Role changes take effect at the next refresh (at most one access-token TTL later), or immediately for Clients that use introspection.
+
+---
+
+## F6. Service Client calling the Management API (client credentials)
+
+```mermaid
+sequenceDiagram
+  participant BE as Tenant backend
+  participant IAM
+  BE->>IAM: POST /oauth/token grant_type=client_credentials<br/>client_assertion (private_key_jwt), scope=users:create
+  IAM->>IAM: verify assertion (iss=sub=client_id, aud=token endpoint, jti unused, exp ≤ 5 min)
+  IAM-->>BE: access_token (sub=client, tenant_id=its tenant, scope)
+  BE->>IAM: POST /api/v1/users (Bearer, Idempotency-Key)
+  IAM->>IAM: tenant_id taken from the token only, then scope check
+  IAM-->>BE: 202 {invitation_id | account_id, status}
+```
+
+---
+
+## F7. Creating a user through the API (onboarding)
+
+```mermaid
+flowchart TD
+  A[POST /api/v1/users<br/>identifier, attributes, roles, onboarding_method?] --> B{method allowed?<br/>request ⊆ client ⊆ tenant}
+  B -- no --> E[422 onboarding_method_not_allowed]
+  B -- yes --> C{Identifier already<br/>belongs to an Account?}
+  C -- yes --> D[Create pending Membership + Invitation<br/>notify Account; never touch credentials]
+  C -- no --> F[Create Account status=pending<br/>+ pending Membership]
+  F --> G{method}
+  G -- email_link --> H[Email single-use link, 24–72 h]
+  G -- sms_code --> I[SMS short link / code]
+  G -- temp_password --> J[Set caller-supplied temp password<br/>must_change=true; never echoed back]
+  D --> K[202 Accepted<br/>same response shape in every case]
+  H --> K
+  I --> K
+  J --> K
+```
+
+The `temp_password` method is only possible for **new** Accounts. For an existing Account it silently falls back to an Invitation. The response does not say whether the Account already existed (only `202` plus an `invitation_id`). For the same reason, the **caller supplies** the temporary password in the request and it is never returned. If the IAM generated one and returned it only for new Accounts, the presence of that field would reveal whether the Account already existed. For an existing Account the supplied password is discarded and the Account receives an Invitation instead.
+
+---
+
+## F8. Invitation acceptance
+
+1. The Account receives a link `/invite/{token}` (single use, expires).
+2. If not logged in, they log in, or activate if the Account is new (set password, enroll MFA if Tenant Policy requires it).
+3. The page shows the Tenant name, the inviter and the Roles. The user accepts or declines.
+4. Accept: Membership `pending → active`, audit, `membership.created` webhook. Decline: Membership deleted, `membership.removed` (reason `declined`).
+5. Platform Admin direct assignments (ADR 0005) skip this step: the Membership is `active` immediately, with notifications sent to the Tenant's admins and to the Account.
+
+---
+
+## F9. Logout (RP-initiated + back-channel)
+
+```mermaid
+sequenceDiagram
+  participant UA
+  participant RP1 as App 1
+  participant IAM
+  participant W as Worker
+  participant RP2 as App 2
+  UA->>RP1: Logout
+  RP1-->>UA: 302 /oidc/logout?id_token_hint&post_logout_redirect_uri
+  UA->>IAM: end session
+  IAM->>IAM: revoke IAM Session + all its Grants (refresh tokens)
+  IAM->>W: outbox: backchannel logout for each Grant
+  W->>RP1: POST logout_token (sid)
+  W->>RP2: POST logout_token (sid)
+  IAM-->>UA: 302 post_logout_redirect_uri
+```
+
+---
+
+## F10. Admin revocation (Tenant scope)
+
+A Tenant Admin (or a Service Client with `sessions:revoke`) revokes Alice in Tenant A:
+- Revokes all Grants with `tenant_id = A` for Alice, triggers back-channel logout for those Clients, and sends a `grant.revoked` webhook.
+- Alice's IAM Session and Tenant B Grants are **untouched**.
+
+A Platform Admin can revoke the IAM Session globally (with a reason, audited and notified).
+
+**Automatic triggers:** password change or MFA reset → revoke all other sessions; Membership suspended or removed → revoke that Tenant's Grants; Account disabled → revoke everything; Client disabled for a Tenant → revoke those Grants.
+
+---
+
+## F11. Session limit enforcement
+
+At Grant creation, count the distinct active IAM Sessions holding Grants for *(Account, Tenant)*, or *(Account, Client)* when the Client sets its own limit. If the count is above `session.max_active`:
+- `evict_oldest`: revoke the oldest session's Grants for that scope, then continue
+- `deny_new`: show "too many active sessions" with a list of devices the user may revoke
+
+---
+
+## F12. Password reset and account recovery
+
+1. "Forgot password": enter an Identifier. The response is always "if it exists, we sent a code".
+2. A link or code is sent to the verified email or phone (single use, 15–30 min).
+3. The user sets a new password (breached-password check, Policy length) → revoke all IAM Sessions → audit + notification.
+4. If MFA is enrolled, it must still be passed after the reset (a recovery code is accepted).
+5. Lost MFA and no recovery codes: an **admin-assisted reset** by a Platform Admin, with a reason, audit and notification to the Account. The user then re-enrolls at next login.
+
+---
+
+## F13. MFA enrollment
+
+- **TOTP:** generate a secret → show the QR code (`otpauth://`) → confirm with a code → store the secret envelope-encrypted → issue 10 recovery codes (shown once, stored hashed).
+- **Passkey:** WebAuthn `navigator.credentials.create` with `rp.id = iam.example.com` and `userVerification = preferred` → store the credential ID, public key and sign count.
+- **SMS (only if the Tenant enabled it):** verify the phone → mark it usable as a factor (`amr: sms`, never `phr`).
+
+---
+
+## F14. Platform Admin direct membership assignment
+
+1. The Platform console requires a **reason** (for example a ticket ID). The Platform Admin session must be passkey-authenticated and recent.
+2. The Membership is created `active` with Roles.
+3. Audit `platform.membership.assigned` (actor, reason, target).
+4. Notifications are sent to the Tenant Admins and to the Account. A webhook is sent to the Tenant.
+
+---
+
+## F15. Tenant offboarding and Account deletion
+
+- **Tenant:** `active → suspended` (Grants revoked, logins blocked, Service Clients dead; can be restored for 30 days) `→ deleted` (purge Memberships, Attributes, Roles, Tenant Clients, Policy; the audit log is kept until retention ends). Accounts are kept.
+- **Account self-delete:** revoke everything → end Memberships (webhooks with `account_deleted`) → 14-day grace period (can be cancelled) → purge Credentials and Global Profile; audit rows keep the Account ID but have personal data scrubbed.
+- **Orphaned Account:** no Memberships and no login for 12 months → warning 30 days before → purge.

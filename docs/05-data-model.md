@@ -1,0 +1,586 @@
+# 05: Data Model
+
+PostgreSQL 16+ is the single source of truth. Redis holds disposable state only.
+
+**Conventions**
+- Primary keys are `uuid` **v7** (time-ordered), generated in the app. The API exposes them with type prefixes (`acc_`, `ten_`, `mem_`, `cli_`, `ses_`, `grt_`...).
+- `created_at` / `updated_at` are `timestamptz`. Rows that need soft states use a `status` enum, not an `is_deleted` flag.
+- Secrets are never stored in plain text: passwords use **argon2id**; refresh tokens, codes and client secrets use **SHA-256**; TOTP seeds, signing keys and webhook secrets are **envelope-encrypted** (`bytea` ciphertext + `key_version`).
+- Every table scoped to a Tenant has `tenant_id NOT NULL` and **row-level security**.
+- Migrations: `goose`. Queries: `sqlc`. The driver is `pgx`.
+
+## 1. Entity-relationship diagram
+
+```mermaid
+erDiagram
+  ACCOUNT ||--o{ ACCOUNT_IDENTIFIER : has
+  ACCOUNT ||--o| PASSWORD_CREDENTIAL : has
+  ACCOUNT ||--o{ TOTP_CREDENTIAL : has
+  ACCOUNT ||--o{ WEBAUTHN_CREDENTIAL : has
+  ACCOUNT ||--o{ RECOVERY_CODE : has
+  ACCOUNT ||--o| PLATFORM_ADMIN : "may be"
+  ACCOUNT ||--o{ MEMBERSHIP : has
+  TENANT ||--o{ MEMBERSHIP : has
+  MEMBERSHIP ||--o{ MEMBERSHIP_ROLE : has
+  ROLE ||--o{ MEMBERSHIP_ROLE : "assigned via"
+  TENANT ||--o{ INVITATION : issues
+  ACCOUNT ||--o{ INVITATION : receives
+  TENANT ||--o{ TENANT_ATTRIBUTE_DEF : defines
+  TENANT ||--|| TENANT_POLICY : has
+  TENANT ||--o{ CLIENT : "owns (Tenant Client)"
+  CLIENT ||--o{ CLIENT_REDIRECT_URI : has
+  CLIENT ||--o{ CLIENT_SECRET : has
+  CLIENT ||--o{ CLIENT_JWK : has
+  CLIENT ||--o{ PERMISSION : declares
+  CLIENT ||--o{ ROLE : declares
+  ROLE ||--o{ ROLE_PERMISSION : bundles
+  PERMISSION ||--o{ ROLE_PERMISSION : in
+  TENANT ||--o{ TENANT_CLIENT_ENABLEMENT : enables
+  CLIENT ||--o{ TENANT_CLIENT_ENABLEMENT : "enabled in"
+  CLIENT ||--o{ CLIENT_POLICY : has
+  CLIENT ||--o{ CLAIM_MAPPING : has
+  ACCOUNT ||--o{ IAM_SESSION : has
+  IAM_SESSION ||--o{ GRANT : holds
+  CLIENT ||--o{ GRANT : for
+  TENANT ||--o{ GRANT : in
+  GRANT ||--o{ REFRESH_TOKEN : "family of"
+  ACCOUNT ||--o{ CONSENT : gives
+  CLIENT ||--o{ CONSENT : receives
+  TENANT ||--o{ WEBHOOK_ENDPOINT : has
+  WEBHOOK_ENDPOINT ||--o{ WEBHOOK_DELIVERY : gets
+  OUTBOX_EVENT ||--o{ WEBHOOK_DELIVERY : fans-out
+  TENANT ||--o{ AUDIT_EVENT : "scoped (nullable)"
+  SIGNING_KEY }o--|| PLATFORM : "used by"
+```
+
+## 2. Schema (DDL)
+
+### 2.1 Identity (global, no tenant RLS)
+
+```sql
+CREATE TYPE account_status AS ENUM ('pending','active','disabled','pending_deletion');
+
+CREATE TABLE accounts (
+  id              uuid PRIMARY KEY,
+  status          account_status NOT NULL DEFAULT 'pending',
+  display_name    text,
+  given_name      text,
+  family_name     text,
+  locale          text NOT NULL DEFAULT 'en',
+  picture_url     text,
+  last_login_at   timestamptz,
+  deletion_requested_at timestamptz,
+  disabled_reason text,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TYPE identifier_kind AS ENUM ('email','phone','username');
+
+CREATE TABLE account_identifiers (
+  id           uuid PRIMARY KEY,
+  account_id   uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  kind         identifier_kind NOT NULL,
+  value_norm   text NOT NULL,          -- lowercased email / E.164 phone / lowercased username
+  verified_at  timestamptz,
+  is_primary   boolean NOT NULL DEFAULT false,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (kind, value_norm)            -- globally unique
+);
+CREATE INDEX ON account_identifiers (account_id);
+
+CREATE TABLE password_credentials (
+  account_id      uuid PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  hash            text NOT NULL,        -- argon2id PHC string
+  length_at_set   int  NOT NULL,        -- for Step-up when policy minimum increases
+  must_change     boolean NOT NULL DEFAULT false,   -- temp password
+  set_at          timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE totp_credentials (
+  id            uuid PRIMARY KEY,
+  account_id    uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  secret_enc    bytea NOT NULL,
+  key_version   int   NOT NULL,
+  label         text,
+  last_used_step bigint,               -- block replay within window
+  confirmed_at  timestamptz,
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE webauthn_credentials (
+  id               uuid PRIMARY KEY,
+  account_id       uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  credential_id    bytea NOT NULL UNIQUE,
+  public_key       bytea NOT NULL,
+  sign_count       bigint NOT NULL DEFAULT 0,
+  aaguid           uuid,
+  transports       text[],
+  backup_eligible  boolean,
+  label            text,
+  last_used_at     timestamptz,
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE recovery_codes (
+  id          uuid PRIMARY KEY,
+  account_id  uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  code_hash   bytea NOT NULL,
+  used_at     timestamptz
+);
+
+CREATE TABLE sms_factor (
+  account_id    uuid PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  identifier_id uuid NOT NULL REFERENCES account_identifiers(id) ON DELETE CASCADE,
+  enabled_at    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE platform_admins (
+  account_id  uuid PRIMARY KEY REFERENCES accounts(id),
+  granted_by  uuid REFERENCES accounts(id),
+  granted_at  timestamptz NOT NULL DEFAULT now(),
+  reason      text NOT NULL
+);
+
+-- v2 ready: inbound federation
+CREATE TABLE linked_identities (
+  id           uuid PRIMARY KEY,
+  account_id   uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  provider_id  uuid NOT NULL,
+  subject      text NOT NULL,
+  UNIQUE (provider_id, subject)
+);
+```
+
+### 2.2 Tenancy
+
+```sql
+CREATE TYPE tenant_status AS ENUM ('active','suspended','deleted');
+
+CREATE TABLE tenants (
+  id            uuid PRIMARY KEY,
+  slug          citext NOT NULL UNIQUE,     -- used in ?tenant= and URLs
+  name          text NOT NULL,
+  status        tenant_status NOT NULL DEFAULT 'active',
+  suspended_at  timestamptz,
+  purge_after   timestamptz,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  updated_at    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE tenant_policies (
+  tenant_id   uuid PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  version     int   NOT NULL DEFAULT 1,
+  policy      jsonb NOT NULL,             -- schema in 06-policy.md; validated in app
+  updated_by  uuid,
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TYPE membership_status AS ENUM ('pending','active','suspended');
+
+CREATE TABLE memberships (
+  id          uuid PRIMARY KEY,
+  tenant_id   uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  account_id  uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  status      membership_status NOT NULL DEFAULT 'pending',
+  attributes  jsonb NOT NULL DEFAULT '{}',   -- Tenant Attribute values, validated against defs
+  added_by    uuid,                          -- account or client id
+  added_via   text NOT NULL,                 -- 'invitation' | 'api' | 'platform_admin'
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, account_id)
+);
+CREATE INDEX ON memberships (account_id);
+CREATE INDEX memberships_attr_gin ON memberships USING gin (attributes jsonb_path_ops);
+
+CREATE TYPE attr_type AS ENUM ('string','number','bool','enum','date');
+
+CREATE TABLE tenant_attribute_defs (
+  id           uuid PRIMARY KEY,
+  tenant_id    uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  key          text NOT NULL,              -- e.g. employee_id
+  type         attr_type NOT NULL,
+  enum_values  text[],
+  required     boolean NOT NULL DEFAULT false,
+  user_editable boolean NOT NULL DEFAULT false,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, key)
+);
+
+CREATE TYPE invitation_status AS ENUM ('pending','accepted','declined','expired','revoked');
+
+CREATE TABLE invitations (
+  id             uuid PRIMARY KEY,
+  tenant_id      uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  membership_id  uuid NOT NULL REFERENCES memberships(id) ON DELETE CASCADE,
+  token_hash     bytea NOT NULL UNIQUE,
+  channel        text NOT NULL,            -- 'email' | 'sms'
+  onboarding_method text NOT NULL,         -- email_link | sms_code | temp_password
+  status         invitation_status NOT NULL DEFAULT 'pending',
+  expires_at     timestamptz NOT NULL,
+  invited_by     uuid,
+  created_at     timestamptz NOT NULL DEFAULT now()
+);
+```
+
+### 2.3 Clients, Roles, Permissions, Claims
+
+```sql
+CREATE TYPE client_type  AS ENUM ('public','confidential','service');
+CREATE TYPE client_owner AS ENUM ('platform','tenant');
+
+CREATE TABLE clients (
+  id                   uuid PRIMARY KEY,
+  client_id            text NOT NULL UNIQUE,      -- public identifier used in OAuth
+  owner                client_owner NOT NULL,
+  owner_tenant_id      uuid REFERENCES tenants(id) ON DELETE CASCADE,  -- NULL for platform
+  type                 client_type NOT NULL,
+  name                 text NOT NULL,
+  first_party          boolean NOT NULL DEFAULT false,   -- only Platform Admin may set
+  token_endpoint_auth  text NOT NULL,           -- none | private_key_jwt | client_secret_basic
+  backchannel_logout_uri text,
+  post_logout_redirect_uris text[] NOT NULL DEFAULT '{}',
+  audience             text,                    -- for APIs: identifier used as aud
+  introspection_enabled boolean NOT NULL DEFAULT false,
+  allowed_scopes       text[] NOT NULL DEFAULT '{}',
+  enabled              boolean NOT NULL DEFAULT true,
+  created_at           timestamptz NOT NULL DEFAULT now(),
+  updated_at           timestamptz NOT NULL DEFAULT now(),
+  CHECK ((owner = 'platform') = (owner_tenant_id IS NULL)),
+  CHECK (type <> 'service' OR owner = 'tenant')
+);
+
+CREATE TABLE client_redirect_uris (
+  client_id  uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  uri        text NOT NULL,                     -- exact match
+  PRIMARY KEY (client_id, uri)
+);
+
+CREATE TABLE client_secrets (
+  id          uuid PRIMARY KEY,
+  client_id   uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  secret_hash bytea NOT NULL,
+  expires_at  timestamptz,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE client_jwks (                    -- public keys for private_key_jwt
+  id          uuid PRIMARY KEY,
+  client_id   uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  kid         text NOT NULL,
+  jwk         jsonb NOT NULL,
+  UNIQUE (client_id, kid)
+);
+
+-- Platform Client enabled per Tenant
+CREATE TABLE tenant_client_enablements (
+  tenant_id   uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  client_id   uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  enabled     boolean NOT NULL DEFAULT true,
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, client_id)
+);
+
+-- Service Client allowed Management API scopes & onboarding subset
+CREATE TABLE service_client_settings (
+  client_id          uuid PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE,
+  tenant_id          uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  api_scopes         text[] NOT NULL,
+  onboarding_methods text[]              -- NULL = inherit tenant's allowed methods
+);
+
+CREATE TABLE permissions (
+  id          uuid PRIMARY KEY,
+  client_id   uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,  -- the API that declares it
+  name        text NOT NULL,              -- inventory:write
+  description text,
+  UNIQUE (client_id, name)
+);
+
+CREATE TABLE roles (
+  id          uuid PRIMARY KEY,
+  client_id   uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  tenant_id   uuid REFERENCES tenants(id) ON DELETE CASCADE,  -- NULL = defined by Platform for a Platform Client
+  name        text NOT NULL,
+  description text,
+  UNIQUE NULLS NOT DISTINCT (client_id, tenant_id, name)
+);
+
+CREATE TABLE role_permissions (
+  role_id        uuid NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  permission_id  uuid NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
+  PRIMARY KEY (role_id, permission_id)
+);
+
+CREATE TABLE membership_roles (
+  membership_id uuid NOT NULL REFERENCES memberships(id) ON DELETE CASCADE,
+  role_id       uuid NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  tenant_id     uuid NOT NULL,               -- denormalized for RLS
+  assigned_by   uuid,
+  assigned_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (membership_id, role_id)
+);
+
+-- Client Policy: per client, optionally per tenant (for Platform Clients)
+CREATE TABLE client_policies (
+  client_id  uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  tenant_id  uuid REFERENCES tenants(id) ON DELETE CASCADE,
+  version    int NOT NULL DEFAULT 1,
+  policy     jsonb NOT NULL,
+  UNIQUE NULLS NOT DISTINCT (client_id, tenant_id)
+);
+
+CREATE TYPE claim_source AS ENUM ('profile','attribute','roles','permissions','static');
+
+CREATE TABLE claim_mappings (
+  id           uuid PRIMARY KEY,
+  client_id    uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  tenant_id    uuid REFERENCES tenants(id) ON DELETE CASCADE,  -- NULL = applies to all tenants
+  claim_name   text NOT NULL,             -- e.g. employee_id
+  source       claim_source NOT NULL,
+  source_key   text,                      -- e.g. attribute key, profile field
+  static_value jsonb,
+  required_scope text NOT NULL,           -- gate
+  in_id_token     boolean NOT NULL DEFAULT false,
+  in_access_token boolean NOT NULL DEFAULT true,
+  in_userinfo     boolean NOT NULL DEFAULT true,
+  UNIQUE NULLS NOT DISTINCT (client_id, tenant_id, claim_name)
+);
+```
+
+Reserved claim names (`iss`, `sub`, `aud`, `exp`, `iat`, `nbf`, `jti`, `tenant_id`, `acr`, `amr`, `sid`, `scope`, `client_id`) are rejected by validation.
+
+### 2.4 Sessions, Grants, tokens, Consent
+
+```sql
+CREATE TYPE session_status AS ENUM ('active','revoked','expired');
+
+CREATE TABLE iam_sessions (
+  id              uuid PRIMARY KEY,
+  account_id      uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  status          session_status NOT NULL DEFAULT 'active',
+  auth_time       timestamptz NOT NULL,
+  amr             text[] NOT NULL,
+  acr             text NOT NULL,
+  verified_identifiers uuid[] NOT NULL DEFAULT '{}',   -- verified during this session (Step-up)
+  user_agent      text,
+  ip              inet,
+  device_label    text,
+  last_seen_at    timestamptz NOT NULL DEFAULT now(),
+  idle_expires_at timestamptz NOT NULL,
+  expires_at      timestamptz NOT NULL,
+  revoked_at      timestamptz,
+  revoked_reason  text,
+  created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ON iam_sessions (account_id) WHERE status = 'active';
+
+CREATE TABLE grants (
+  id           uuid PRIMARY KEY,
+  session_id   uuid REFERENCES iam_sessions(id) ON DELETE CASCADE,   -- NULL never for user grants
+  account_id   uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  client_id    uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  tenant_id    uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  scopes       text[] NOT NULL,
+  status       session_status NOT NULL DEFAULT 'active',
+  expires_at   timestamptz NOT NULL,
+  revoked_at   timestamptz,
+  revoked_reason text,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (session_id, client_id, tenant_id)
+);
+CREATE INDEX ON grants (tenant_id, account_id) WHERE status = 'active';
+
+CREATE TABLE refresh_tokens (
+  id          uuid PRIMARY KEY,
+  grant_id    uuid NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
+  tenant_id   uuid NOT NULL,
+  token_hash  bytea NOT NULL UNIQUE,
+  parent_id   uuid,                         -- previous token in the rotation chain
+  used_at     timestamptz,
+  expires_at  timestamptz NOT NULL,
+  idle_expires_at timestamptz NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE consents (
+  account_id  uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  client_id   uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  tenant_id   uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  scopes      text[] NOT NULL,
+  granted_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (account_id, client_id, tenant_id)
+);
+
+-- private_key_jwt replay protection
+CREATE TABLE used_client_assertions (
+  jti        text PRIMARY KEY,
+  expires_at timestamptz NOT NULL
+);
+```
+
+> IAM Sessions are kept in PostgreSQL, because the device list, session limits and Grants need them to be durable. Redis caches them for fast lookup. Losing Redis does **not** log anyone out; it only drops in-flight auth requests and codes.
+
+### 2.5 Keys
+
+```sql
+CREATE TYPE key_status AS ENUM ('next','active','retired','revoked');
+
+CREATE TABLE signing_keys (
+  id            uuid PRIMARY KEY,
+  kid           text NOT NULL UNIQUE,
+  alg           text NOT NULL,              -- ES256 | RS256
+  public_jwk    jsonb NOT NULL,
+  private_enc   bytea NOT NULL,             -- envelope-encrypted with master key
+  master_key_version int NOT NULL,
+  status        key_status NOT NULL,
+  activated_at  timestamptz,
+  retired_at    timestamptz,               -- stays in JWKS until retired_at + max token TTL
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+```
+
+### 2.6 Audit, events, webhooks, notifications
+
+```sql
+CREATE TABLE audit_events (
+  id           uuid NOT NULL,
+  occurred_at  timestamptz NOT NULL DEFAULT now(),
+  chain_key    text NOT NULL,              -- tenant_id or 'platform' or 'account:<id>'
+  seq          bigint NOT NULL,            -- per chain
+  tenant_id    uuid,                       -- NULL = platform / account-level event
+  actor_type   text NOT NULL,              -- account | platform_admin | service_client | system
+  actor_id     uuid,
+  action       text NOT NULL,              -- e.g. membership.created
+  target_type  text,
+  target_id    uuid,
+  subject_account_id uuid,                 -- whose data (for user-visible activity + scrub)
+  result       text NOT NULL,              -- success | failure
+  reason       text,                       -- mandatory for platform_admin actions
+  ip           inet,
+  user_agent   text,
+  details      jsonb NOT NULL DEFAULT '{}',
+  prev_hash    bytea NOT NULL,
+  hash         bytea NOT NULL,             -- sha256(prev_hash || canonical(row))
+  PRIMARY KEY (occurred_at, id),
+  UNIQUE (chain_key, seq, occurred_at)
+) PARTITION BY RANGE (occurred_at);        -- monthly partitions; dropped after retention
+-- App DB role: INSERT + SELECT only. No UPDATE/DELETE (scrub job uses a separate role).
+
+CREATE TABLE outbox_events (
+  id           uuid PRIMARY KEY,
+  tenant_id    uuid,
+  type         text NOT NULL,
+  payload      jsonb NOT NULL,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  processed_at timestamptz
+);
+CREATE INDEX ON outbox_events (created_at) WHERE processed_at IS NULL;
+
+CREATE TABLE webhook_endpoints (
+  id           uuid PRIMARY KEY,
+  tenant_id    uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  url          text NOT NULL,
+  event_types  text[] NOT NULL,
+  secret_enc   bytea NOT NULL,
+  key_version  int NOT NULL,
+  enabled      boolean NOT NULL DEFAULT true,
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE webhook_deliveries (
+  id            uuid PRIMARY KEY,
+  endpoint_id   uuid NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,
+  tenant_id     uuid NOT NULL,
+  event_id      uuid NOT NULL REFERENCES outbox_events(id),
+  attempt       int NOT NULL DEFAULT 0,
+  status        text NOT NULL,              -- pending | delivered | failed
+  next_attempt_at timestamptz,
+  last_status_code int,
+  last_error    text,
+  UNIQUE (endpoint_id, event_id)
+);
+
+CREATE TABLE notification_templates (
+  id         uuid PRIMARY KEY,
+  tenant_id  uuid REFERENCES tenants(id) ON DELETE CASCADE,   -- NULL = platform default
+  kind       text NOT NULL,             -- invitation | activation | otp | reset | security_alert
+  channel    text NOT NULL,             -- email | sms
+  locale     text NOT NULL,             -- en | am
+  subject    text,
+  body       text NOT NULL,             -- text/template, no raw HTML from tenants
+  UNIQUE NULLS NOT DISTINCT (tenant_id, kind, channel, locale)
+);
+
+CREATE TABLE assets (                    -- tenant logos
+  id          uuid PRIMARY KEY,
+  tenant_id   uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  content_type text NOT NULL CHECK (content_type IN ('image/png','image/jpeg','image/webp')),
+  bytes       bytea NOT NULL,           -- ≤ 256 KB, re-encoded server-side (no SVG)
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE idempotency_keys (
+  client_id   uuid NOT NULL,
+  key         text NOT NULL,
+  request_hash bytea NOT NULL,
+  response    jsonb NOT NULL,
+  status_code int NOT NULL,
+  expires_at  timestamptz NOT NULL,
+  PRIMARY KEY (client_id, key)
+);
+```
+
+## 3. Row-level security
+
+Each request opens a transaction and sets:
+
+```sql
+SET LOCAL app.tenant_id = '<uuid>';   -- tenant-scoped requests
+SET LOCAL app.scope     = 'tenant';   -- or 'platform' / 'account'
+```
+
+Policy applied to every table with a `tenant_id`:
+
+```sql
+ALTER TABLE memberships ENABLE ROW LEVEL SECURITY;
+ALTER TABLE memberships FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation ON memberships
+  USING (
+    current_setting('app.scope', true) IN ('platform','account')
+    OR tenant_id = current_setting('app.tenant_id', true)::uuid
+  );
+```
+
+- `account` scope (account portal, login) is limited in the app layer to rows of the signed-in Account.
+- `platform` scope is set only by the Platform console / worker code paths, which are audited.
+- Database roles: `iam_app` (RLS enforced; no UPDATE/DELETE on `audit_events`), `iam_worker` (same plus the purge jobs), `iam_migrator` (DDL). The application never connects as a superuser or as the table owner.
+- A tenant-scoped API listing users **joins through `memberships`** (which RLS filters) to `accounts`, so a Tenant never sees Accounts that are not its Members.
+
+## 4. Redis keys
+
+| Key | Value | TTL |
+|---|---|---|
+| `ar:{id}` | OIDC AuthRequest (client, redirect, PKCE challenge, nonce, scopes, tenant hint) | 10 min |
+| `code:{sha256}` | Auth code → AuthRequest + session + grant | 60 s, consumed with `GETDEL` |
+| `ses:{id}` | Cached IAM Session | ≤ idle timeout |
+| `otp:{purpose}:{identifier}` | Hash of the email/SMS one-time code + attempt count | 5–15 min |
+| `rl:{scope}:{key}` | Sliding-window rate-limit counters (IP, Identifier, Client) | window |
+| `pol:{tenant}:{client}:{ver}` | Effective policy | 10 min |
+| `cli:{client_id}:{ver}` | Client config | 10 min |
+| `wa:{id}` | WebAuthn ceremony challenge | 5 min |
+| `jwks` | Public JWKS document | until rotation |
+
+## 5. Retention & purge jobs (worker)
+
+| Data | Rule |
+|---|---|
+| `refresh_tokens` used/expired | delete after 30 days |
+| `iam_sessions` / `grants` revoked/expired | delete after 90 days |
+| `outbox_events` processed | delete after 7 days |
+| `webhook_deliveries` | keep 30 days |
+| `audit_events` | drop monthly partitions older than retention (default 12 months) |
+| Tenants `suspended` > 30 days | purge (F15) |
+| Accounts `pending_deletion` > 14 days | purge, scrub personal data from audit rows |
+| Orphaned Accounts idle 12 months | warn at 11 months, purge at 12 |
+| `used_client_assertions`, `idempotency_keys` | delete after expiry |

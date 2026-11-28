@@ -1,0 +1,89 @@
+# 08: Security
+
+## 1. Hard baseline (never configurable)
+
+1. Authorization code flow + PKCE S256 for every user-facing Client. No implicit or password grant.
+2. Exact redirect URI matching. HTTPS required (except `http://localhost` / `127.0.0.1` for development Clients).
+3. `state` is required, and `nonce` is required with `openid`. Auth codes are single use, live 60 s and are bound to the Client and PKCE challenge.
+4. Asymmetric signing (ES256 default), `kid` in the header, rotated every 90 days, `alg: none` and HS* rejected.
+5. Short access tokens (5–15 min), always with an `aud`.
+6. Refresh tokens rotate on every use; reuse revokes the token family.
+7. Confidential and service Clients use `private_key_jwt` (preferred) or a hashed secret. `jti` replay is blocked.
+8. Rate limiting and lockout on login, OTP, reset and token endpoints. Breached-password check.
+9. Append-only, hash-chained audit log of every authentication, token issuance, admin action and security event.
+10. Tenant isolation: `tenant_id` comes from the token or the session, is never trusted from input, and is enforced by row-level security as a second guard.
+
+## 2. Credentials
+
+| Item | Protection |
+|---|---|
+| Password | argon2id (m=64 MiB, t=3, p=1; tuned to ~75 ms), min length ≥ 8 (Tenant may require more), checked against a breached-password list (k-anonymity HIBP range API or a local list), no composition rules, no forced periodic rotation |
+| TOTP seed | Envelope-encrypted; ±1 step window; last-used step stored to block reuse |
+| Passkey | Public key only; sign-count regression is flagged; `rp.id` = IAM host |
+| Recovery codes | 10 × 10 characters, hashed, single use |
+| Email/SMS OTP | 6 digits, hashed in Redis, 5 attempts, 5–15 min TTL, resend throttled |
+| Client secrets | 256-bit random, shown once, SHA-256 stored, optional expiry |
+| Refresh tokens / codes / invitation tokens | 256-bit random, SHA-256 stored |
+
+## 3. Key management (no KMS in v1)
+
+```
+Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
+   └── encrypts (AES-256-GCM) → data keys / stored secrets in PostgreSQL:
+         signing private keys, TOTP seeds, webhook secrets, SMS/email provider credentials
+```
+
+- All signing goes through a `Signer` interface. In v1 it is backed by envelope-decrypted keys held in memory; later it can be backed by Vault Transit or a cloud KMS without changing callers.
+- **Master key rotation:** add the new version → the worker re-encrypts every row → the old version is removed. Both versions are readable while this runs.
+- **Signing key rotation:** a `next` key is published in JWKS ahead of time → it becomes `active` → the previous key is `retired`, and stays in JWKS for the longest token TTL plus a buffer → then it is removed.
+- The master key never appears in environment variables, images, logs or the database.
+
+## 4. Web security (htmx UIs)
+
+- Session cookie `__Host-iam_session`: `Secure; HttpOnly; SameSite=Lax; Path=/`. Its value is a random ID; the server stores a hash of it.
+- CSRF tokens on every state-changing form or htmx request (`hx-headers`), plus Origin checks.
+- Strict CSP: `default-src 'self'; script-src 'self'; frame-ancestors 'none'`. htmx is served locally, with no inline script.
+- Templates use Go `html/template` (or `templ`) auto-escaping. Tenant branding is limited to sanitized fields: no tenant HTML, CSS or JS; logos are re-encoded raster images (no SVG).
+- Headers: HSTS (preload), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, COOP.
+- Login pages cannot be embedded in frames (clickjacking).
+
+## 5. Abuse & enumeration protection
+
+- Login, reset, invitation and API-create responses are the same whether or not the Account exists, and take the same time.
+- Rate limits (sliding window): per IP, per Identifier, per Client, per Tenant. Logins back off progressively; after N failures a temporary lock applies, with an email/SMS notice to the Account.
+- **SMS toll-fraud controls:** per-number, per-IP and per-country rate limits, a daily budget per Tenant, a country allow-list per Tenant, and a challenge before sending when traffic is anomalous.
+- Webhook URLs are checked against SSRF on registration and before each delivery: no private, loopback or link-local addresses, and redirects are not followed.
+
+## 6. Platform Admin safeguards (ADR 0005)
+
+- Passkey-only, with 15 min idle / 1 h absolute sessions; the console can be restricted by IP or VPN at the load balancer.
+- A reason is required on every action, the action is audited, and the affected Tenant Admins and Accounts are notified.
+- No impersonation. Granting the Platform Admin role requires an existing Platform Admin plus a reason.
+
+## 7. Threat model (STRIDE summary)
+
+| Threat | Example | Mitigation |
+|---|---|---|
+| **S**poofing | Credential stuffing, phishing | Breached-password check, rate limits, MFA, passkeys (phishing-resistant), Tenant can require `phishing_resistant` |
+| **S**poofing | Stolen auth code | PKCE S256, 60 s single-use codes, exact redirect URIs |
+| **T**ampering | Forged token | ES256 signatures, `alg` allow-list, `kid` from our JWKS only |
+| **T**ampering | Audit log edited | Append-only database role, hash chain, verification job |
+| **R**epudiation | Admin denies an action | Audit with actor, reason, IP; Platform Admin reason required |
+| **I**nformation disclosure | Cross-tenant data leak | `tenant_id` from the token only, RLS, `404` on foreign IDs, audit visibility scoped per actor |
+| **I**nformation disclosure | Account enumeration | Identical responses and timing (F1, F7, F12) |
+| **D**enial of service | Login flood | Bounded argon2 pool, rate limits, LB limits; services validate tokens locally |
+| **D**enial of service | SMS pumping | SMS fraud controls above |
+| **E**levation of privilege | Tenant Admin grants themselves Platform access | Platform scopes never grantable by Tenants; `first_party` and Platform Roles set by Platform only |
+| **E**levation of privilege | Refresh token theft | Rotation + reuse detection, Grant revocation, short access tokens; DPoP in v2 |
+| **E**levation of privilege | Service misses the `tenant_id` check | Go middleware enforces it, plus the conformance CLI in each service's CI (10-integration-guide) |
+
+## 8. Verification
+
+- **OpenID Foundation conformance suite** (Basic OP, Config OP, Dynamic-less), run in CI against a test deployment.
+- `gosec`, `govulncheck`, `staticcheck` in CI; container image scan (Trivy); dependency updates (Renovate/Dependabot).
+- Unit tests plus integration tests on real PostgreSQL/Redis (testcontainers); a cross-tenant isolation test suite that tries every endpoint with a foreign `tenant_id`.
+- An external penetration test before the first production Tenant.
+
+## 9. Compliance (open)
+
+Hosting location and applicable data-protection law are **not decided yet** (likely Ethiopia's Personal Data Protection Proclamation No. 1321/2024; GDPR if EU users). The design already supports data minimization, deletion with a grace period, audit scrubbing, export, and single-region data residency.

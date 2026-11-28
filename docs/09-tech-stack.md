@@ -1,0 +1,93 @@
+# 09: Tech Stack & Tools
+
+✅ = decided in the design session. ◻ = proposed default (change freely; easy to reverse).
+
+## Backend (Go)
+
+| Concern | Choice | |
+|---|---|---|
+| Language | **Go 1.23+** | ✅ |
+| OIDC/OAuth provider | **`github.com/zitadel/oidc/v3`** (`pkg/op`) | ✅ ADR 0001 |
+| HTTP router | `github.com/go-chi/chi/v5` | ◻ |
+| PostgreSQL driver | `github.com/jackc/pgx/v5` | ◻ |
+| SQL | **`sqlc`**: type-safe Go from SQL, no ORM | ◻ |
+| Migrations | `github.com/pressly/goose/v3` | ◻ |
+| Redis | `github.com/redis/go-redis/v9` (works with Valkey) | ◻ |
+| JWT / JOSE | `github.com/go-jose/go-jose/v4` (already used by zitadel/oidc) | ◻ |
+| Passkeys | `github.com/go-webauthn/webauthn` | ◻ |
+| TOTP | `github.com/pquerna/otp` | ◻ |
+| Password hashing | `golang.org/x/crypto/argon2` | ◻ |
+| Phone parsing | `github.com/nyaruka/phonenumbers` | ◻ |
+| OpenAPI codegen | `github.com/oapi-codegen/oapi-codegen` (server stubs + Go client) | ◻ |
+| Validation | `github.com/go-playground/validator/v10` + JSON Schema for policy | ◻ |
+| Config | env + file (`github.com/knadh/koanf`) ; secrets from `/run/secrets` | ◻ |
+| Logging | `log/slog` (JSON) with secret redaction | ◻ |
+| Telemetry | OpenTelemetry SDK (traces), Prometheus client (metrics) | ✅ |
+| Rate limiting | Redis sliding-window (custom, small) | ◻ |
+| i18n | `github.com/nicksnyder/go-i18n/v2` (en, am) | ✅ languages |
+| Background jobs | Same binary in `worker` mode; Postgres outbox + advisory locks | ✅ |
+
+## Frontend (server-rendered)
+
+| Concern | Choice | |
+|---|---|---|
+| Interaction | **htmx 2.x** (served locally) | ✅ |
+| Templates | `github.com/a-h/templ` (type-safe) or `html/template` | ◻ |
+| CSS | Tailwind CSS (standalone CLI, compiled at build time, no Node runtime) | ◻ |
+| WebAuthn JS | Small vanilla JS module for `navigator.credentials` | ◻ |
+
+## Data & infrastructure
+
+| Concern | Choice | |
+|---|---|---|
+| Database | **PostgreSQL 16+** with RLS | ✅ ADR 0006 |
+| Cache / hot state | **Redis 7 / Valkey** | ✅ |
+| Containers | **Docker**, multi-stage build, distroless/static, non-root, read-only fs | ✅ |
+| Orchestration | **Docker Compose** on 2+ hosts (Kubernetes deferred) | ✅ |
+| Load balancer / TLS | Caddy (automatic TLS) or nginx/HAProxy | ◻ |
+| Backups | `pgBackRest` or WAL-G (base backups + WAL to object storage, encrypted) | ◻ |
+| Secrets | Docker secrets (master key, DB password, provider creds) | ✅ |
+| Email | `Notifier` interface: SMTP adapter + one transactional API adapter | ✅ interface |
+| SMS | `Notifier` interface: adapter for a local SMS gateway / aggregator | ✅ interface |
+| Monitoring | Prometheus + Grafana, Loki for logs, Tempo/Jaeger for traces; Alertmanager | ◻ |
+
+## Engineering tooling
+
+| Concern | Choice |
+|---|---|
+| Repo layout | Single Go module, `cmd/iam` (server + worker), `internal/<module>`, `api/openapi.yaml`, `db/migrations`, `db/queries`, `web/` (templates, static), `deploy/compose`, `docs/` |
+| Build | `Makefile` / `just`: `generate` (sqlc, oapi-codegen, templ, tailwind), `test`, `lint`, `image` |
+| Lint & security | `golangci-lint`, `gosec`, `govulncheck`, Trivy |
+| Tests | Go `testing` + `testify`, **testcontainers-go** (Postgres, Redis), Playwright for UI flows, OpenID conformance suite |
+| API tooling | OpenAPI spec as the source of truth; Postman collection generated from it for manual and CI API tests |
+| Load tests | k6 (token endpoint, login, refresh) |
+| CI | GitHub Actions (or GitLab CI): lint → unit → integration → conformance → image → scan |
+| Local dev | `docker compose -f deploy/compose/dev.yml up` (Postgres, Redis, Mailpit for email, an SMS sink) |
+
+## Repository layout (proposed)
+
+```
+iam/
+├── cmd/iam/                 # main: `iam serve`, `iam worker`, `iam migrate`, `iam admin bootstrap`
+├── internal/
+│   ├── identity/            # Accounts, Identifiers, Credentials
+│   ├── tenancy/             # Tenants, Memberships, Invitations, Attributes
+│   ├── clients/             # Clients, Roles, Permissions, Claim Mapping
+│   ├── policy/              # Policy schema, combining, Step-up evaluation
+│   ├── session/             # IAM Sessions, Grants, revocation
+│   ├── token/               # claims assembly, Signer, keys
+│   ├── oidcprovider/        # zitadel/oidc op.Storage adapter + wiring
+│   ├── audit/               # hash-chained audit
+│   ├── events/              # outbox, webhooks
+│   ├── notify/              # Notifier, templates, email/SMS adapters
+│   ├── httpapi/             # Management API handlers (generated + impl)
+│   ├── web/                 # htmx handlers: login, account, console, platform
+│   └── platform/            # config, db, redis, telemetry, crypto (envelope)
+├── api/openapi.yaml
+├── db/migrations/  db/queries/
+├── web/templates/  web/static/
+├── sdk/go/iammw/            # resource-server middleware (10-integration-guide)
+├── tools/iam-conformance/   # CLI that tests a resource server
+├── deploy/compose/
+└── docs/
+```

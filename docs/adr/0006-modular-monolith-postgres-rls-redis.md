@@ -1,0 +1,3 @@
+# Stateless Go modular monolith on PostgreSQL (row-level security) and Redis
+
+Version 1 ships as one horizontally scaled, stateless Go service with internal module boundaries (identity, tenant, policy, OIDC, admin API, audit). PostgreSQL is the only source of truth, and every tenant-scoped table also has row-level security as a second guard against cross-Tenant leaks. Redis holds only disposable hot state (auth requests, codes, rate limits, caches of Sessions, Policies and Clients). IAM Sessions are durable in PostgreSQL, so losing Redis only interrupts logins that are in progress. Webhooks go through a transactional outbox. We split into microservices only when measured load requires it.

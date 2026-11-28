@@ -1,0 +1,195 @@
+# 03: Protocols & Standards
+
+## 1. Standards used
+
+| Standard | Used for | v1 |
+|---|---|---|
+| **OAuth 2.0** (RFC 6749) | Authorization framework | ✅ |
+| **OAuth 2.1** (draft) rules | No implicit or password grant, PKCE everywhere, exact redirect URIs | ✅ |
+| **OAuth 2.0 Security BCP** (RFC 9700) | Hard security baseline | ✅ |
+| **PKCE** (RFC 7636), `S256` only | Code interception protection for every Client | ✅ |
+| **OpenID Connect Core 1.0** | Authentication, ID token, userinfo | ✅ |
+| **OIDC Discovery 1.0** | `/.well-known/openid-configuration` | ✅ |
+| **JWT** (RFC 7519), **JWS** (RFC 7515), **JWK/JWKS** (RFC 7517) | Token format and signing, published keys | ✅ |
+| **JWT access token profile** (RFC 9068) | Access token claims (`typ: at+jwt`) | ✅ |
+| **Token Introspection** (RFC 7662) | Opt-in immediate revocation checks | ✅ |
+| **Token Revocation** (RFC 7009) | Clients revoke refresh and access tokens | ✅ |
+| **Client authentication `private_key_jwt`** (RFC 7523) | Confidential and Service Clients | ✅ (`client_secret_basic` allowed, stored hashed) |
+| **OIDC RP-Initiated Logout 1.0** | `end_session_endpoint` | ✅ |
+| **OIDC Back-Channel Logout 1.0** | Notify Clients when an IAM Session ends | ✅ |
+| **Authorization Server Metadata** (RFC 8414) | Same metadata at the OAuth well-known path | ✅ |
+| **Resource Indicators** (RFC 8707) | `resource` parameter selects the access token `aud` | ✅ |
+| **WebAuthn Level 2 / FIDO2** | Passkeys | ✅ |
+| **TOTP** (RFC 6238) | Authenticator apps | ✅ |
+| **E.164** | Phone number format | ✅ |
+| **HMAC-SHA256** with a timestamp | Webhook signatures | ✅ |
+| **OpenAPI 3.1** | Management API contract | ✅ |
+| **OpenTelemetry** | Traces and metrics | ✅ |
+| **DPoP** (RFC 9449), **mTLS** (RFC 8705), **PAR** (RFC 9126) | Sender-constrained tokens, pushed requests | v2 |
+| **SCIM 2.0** (RFC 7643/7644) | Enterprise provisioning | later |
+| **SAML 2.0** | Inbound federation, outbound for SaaS | later |
+
+## 2. Endpoints
+
+One issuer: `https://iam.example.com` (ADR 0003).
+
+| Endpoint | Path |
+|---|---|
+| Discovery | `GET /.well-known/openid-configuration` |
+| AS metadata | `GET /.well-known/oauth-authorization-server` |
+| JWKS | `GET /oauth/jwks` |
+| Authorization | `GET /oauth/authorize` |
+| Token | `POST /oauth/token` |
+| Userinfo | `GET/POST /oidc/userinfo` |
+| Introspection | `POST /oauth/introspect` (authenticated Client, opt-in) |
+| Revocation | `POST /oauth/revoke` |
+| End session | `GET /oidc/logout` |
+| Login UI | `/login/*` (htmx; not part of the protocol) |
+| Account portal | `/account/*` |
+| Tenant console | `/console/t/{tenant}/*` |
+| Platform console | `/platform/*` |
+| Management API | `/api/v1/*` |
+
+## 3. Grants allowed
+
+| Grant | Client types | Notes |
+|---|---|---|
+| `authorization_code` + PKCE S256 | public, confidential | The only interactive grant |
+| `refresh_token` | public, confidential | Rotated on every use; reuse revokes the whole token family |
+| `client_credentials` | service | Always bound to the Service Client's Tenant |
+| ~~implicit~~, ~~password~~, ~~device_code~~ | none | Forbidden (device code may be considered later) |
+
+## 4. Client types
+
+| Type | Secret | Example | Auth method |
+|---|---|---|---|
+| `public` | none | SPA, mobile | PKCE only |
+| `confidential` | yes | Server-rendered web app | `private_key_jwt` (preferred) or `client_secret_basic` |
+| `service` | yes | Tenant backend, cron job | `private_key_jwt` or `client_secret_basic` |
+
+By owner: **Platform Client** (any Tenant that enables it) or **Tenant Client** (one Tenant). By trust: **First-party** (no consent screen) or **Third-party** (Consent required). Only Platform Admins set `first_party`.
+
+## 5. Authorization request
+
+```
+GET /oauth/authorize?
+  response_type=code
+  &client_id=farm-web
+  &redirect_uri=https://farm.example.com/callback     (exact match)
+  &scope=openid profile email roles tenant:attributes offline_access
+  &state=...                                           (required)
+  &nonce=...                                           (required with openid)
+  &code_challenge=...&code_challenge_method=S256       (required)
+  &tenant=acme                                         (optional: Platform Clients)
+  &resource=https://inventory.example.com              (optional: sets aud)
+  &prompt=login|consent|select_account|none            (optional)
+  &max_age=900                                         (optional)
+  &acr_values=urn:iam:acr:mfa                          (optional)
+```
+
+**How the Active Tenant is resolved** (in order):
+1. Tenant Client: the Tenant that owns it
+2. `tenant` parameter (slug or ID), which must match an active Membership and a Tenant that has this Client enabled
+3. The last-used Tenant for this Account and Client, if still valid
+4. Otherwise the **tenant chooser** page (skipped if the Account has exactly one eligible Membership)
+
+## 6. Scopes
+
+| Scope | Grants |
+|---|---|
+| `openid` | ID token, `sub` |
+| `profile` | `name`, `given_name`, `family_name`, `locale`, `picture` |
+| `email` | `email`, `email_verified` |
+| `phone` | `phone_number`, `phone_number_verified` |
+| `offline_access` | A refresh token |
+| `roles` | `roles`, `permissions` for the requested audience |
+| `tenant:attributes` | Tenant Attributes mapped by the Client's Claim Mapping |
+| custom (`inventory:read`, ...) | API Permissions; included only if the Member holds them |
+| Management API: `users:read`, `users:create`, `users:update`, `memberships:manage`, `roles:assign`, `sessions:revoke`, `attributes:write`, `clients:manage`, `policy:manage`, `branding:manage`, `audit:read`, `webhooks:manage` | Service Clients only (see [07](07-management-api.md)) |
+
+## 7. Tokens
+
+### ID token (JWT, audience = `client_id`, lifetime 5 min)
+
+```json
+{
+  "iss": "https://iam.example.com",
+  "sub": "acc_01HZX...",
+  "aud": "farm-web",
+  "exp": 1763730000, "iat": 1763729700, "auth_time": 1763729690,
+  "nonce": "...",
+  "sid": "ses_01HZX...",
+  "acr": "urn:iam:acr:mfa",
+  "amr": ["pwd", "otp"],
+  "tenant_id": "ten_01HZ...", "tenant": "acme",
+  "name": "Alice Bekele", "email": "alice@acme.et", "email_verified": true
+}
+```
+
+### Access token (JWT `typ: at+jwt`, RFC 9068, TTL 5–15 min set by policy)
+
+```json
+{
+  "iss": "https://iam.example.com",
+  "sub": "acc_01HZX...",
+  "aud": "https://inventory.example.com",
+  "client_id": "farm-web",
+  "exp": ..., "iat": ..., "jti": "...",
+  "scope": "openid roles inventory:read",
+  "sid": "ses_01HZX...",
+  "acr": "urn:iam:acr:mfa", "amr": ["pwd","otp"],
+  "tenant_id": "ten_01HZ...",
+  "roles": ["inventory-manager"],
+  "permissions": ["inventory:read","inventory:write"],
+  "employee_id": "E-1042"
+}
+```
+
+For `client_credentials`: `sub` = the Service Client ID, `tenant_id` = its Tenant, and no `sid` or `amr`.
+
+**`tenant_id` is mandatory in every access token.** Resource servers must verify it (see [10-integration-guide.md](10-integration-guide.md)).
+
+### Refresh token
+
+- Opaque random value of 256 bits. Only its SHA-256 hash is stored.
+- Bound to *(IAM Session, Client, Tenant)*, which is one **Grant**.
+- Rotated on every use. Presenting an already-used refresh token revokes the whole token family and emits `security.refresh_reuse_detected`.
+- Lifetime and idle timeout come from policy (default 30 d / 7 d).
+
+### Signing
+
+- Algorithm **ES256** (default); RS256 is available for legacy Clients. `none` and HS* are never allowed.
+- `kid` in the header. JWKS publishes the active key plus the previous keys until the last token they signed has expired.
+- Rotation every 90 days via the worker, and on demand from the platform console.
+
+### ACR / AMR values
+
+| `acr` | Meaning |
+|---|---|
+| `urn:iam:acr:pwd` | Single factor |
+| `urn:iam:acr:mfa` | Any second factor |
+| `urn:iam:acr:phr` | Phishing-resistant (passkey) |
+
+`amr` (RFC 8176 values): `pwd`, `otp` (TOTP), `sms`, `hwk`/`swk` (passkey), `mfa`, `rc` (recovery code, custom value).
+
+## 8. Logout and revocation
+
+- **RP-initiated:** `GET /oidc/logout?id_token_hint=...&post_logout_redirect_uri=...` ends the IAM Session.
+- **Back-channel:** for every Grant in that session whose Client registered `backchannel_logout_uri`, the worker POSTs a signed `logout_token` (JWT containing `sid` and `events: {"http://schemas.openid.net/event/backchannel-logout": {}}`), with retries.
+- **Admin / system revocation:** same back-channel fan-out plus a `session.revoked` webhook.
+- Access tokens that were already issued stay valid until `exp`. Clients that need immediate cut-off enable **introspection**.
+
+## 9. Webhooks
+
+```
+POST {tenant webhook url}
+Content-Type: application/json
+X-IAM-Event-Id: evt_01HZ...
+X-IAM-Event-Type: membership.created
+X-IAM-Timestamp: 1763729700
+X-IAM-Signature: v1=hex(HMAC_SHA256(secret, timestamp + "." + body))
+```
+
+- Receivers must reject a timestamp more than 5 minutes off, and deduplicate by `X-IAM-Event-Id`.
+- Delivery is at least once, retried with exponential backoff for up to 24 h, then marked failed (visible in the console, can be replayed).
+- Event types: `account.created`, `account.deleted`, `membership.invited`, `membership.created`, `membership.updated`, `membership.suspended`, `membership.removed`, `role.assigned`, `role.unassigned`, `session.revoked`, `grant.revoked`, `login.succeeded`, `login.failed`, `mfa.enrolled`, `mfa.removed`, `credential.changed`, `security.refresh_reuse_detected`, `client.disabled`, `tenant.suspended`.
