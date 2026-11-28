@@ -9,16 +9,18 @@ import (
 )
 
 type Querier interface {
+	// Takes an advisory lock for the rest of the transaction (keys: db/locks.go).
+	AdvisoryXactLock(ctx context.Context, arg AdvisoryXactLockParams) error
 	// The RLS scope and Active Tenant of the current transaction (for tests and
 	// diagnostics). Both are empty strings when unset.
 	CurrentScope(ctx context.Context) (CurrentScopeRow, error)
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
 	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) error
-	// Keys whose public part belongs in JWKS: announced, signing, or retired but
-	// still verifying tokens issued before rotation.
-	ListPublishedSigningKeys(ctx context.Context) ([]ListPublishedSigningKeysRow, error)
-	// Serialises key creation across instances for the rest of the transaction.
-	LockSigningKeys(ctx context.Context) error
+	// Keys whose public part belongs in JWKS: announced, signing, or retired
+	// within the window in which tokens they signed can still be valid.
+	ListPublishedSigningKeys(ctx context.Context, retiredWindowSeconds float64) ([]ListPublishedSigningKeysRow, error)
+	// Makes the oldest announced key active (used when no key is active).
+	PromoteNextSigningKey(ctx context.Context) (string, error)
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
 }

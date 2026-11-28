@@ -8,13 +8,21 @@ FROM signing_keys
 WHERE status = 'active';
 
 -- name: ListPublishedSigningKeys :many
--- Keys whose public part belongs in JWKS: announced, signing, or retired but
--- still verifying tokens issued before rotation.
+-- Keys whose public part belongs in JWKS: announced, signing, or retired
+-- within the window in which tokens they signed can still be valid.
 SELECT kid, alg, public_jwk, status
 FROM signing_keys
-WHERE status IN ('next', 'active', 'retired')
+WHERE status IN ('next', 'active')
+   OR (status = 'retired' AND retired_at > now() - make_interval(secs => @retired_window_seconds::float8))
 ORDER BY created_at;
 
--- name: LockSigningKeys :exec
--- Serialises key creation across instances for the rest of the transaction.
-SELECT pg_advisory_xact_lock(hashtext('signing_keys'));
+-- name: PromoteNextSigningKey :one
+-- Makes the oldest announced key active (used when no key is active).
+UPDATE signing_keys
+SET status = 'active', activated_at = now()
+WHERE id = (SELECT id FROM signing_keys WHERE status = 'next' ORDER BY created_at LIMIT 1)
+RETURNING kid;
+
+-- name: AdvisoryXactLock :exec
+-- Takes an advisory lock for the rest of the transaction (keys: db/locks.go).
+SELECT pg_advisory_xact_lock(@namespace::int, @key::int);

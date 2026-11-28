@@ -28,11 +28,18 @@ import (
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 )
 
-// Signer signs token payloads and publishes the keys that verify them.
+// RetiredKeyWindow is how long a retired key stays in JWKS: longer than the
+// longest-lived token it can have signed, plus a buffer (docs/08-security.md
+// §3). Access and ID tokens live at most an hour.
+const RetiredKeyWindow = 24 * time.Hour
+
+// Signer signs token payloads and publishes the keys that verify them. It
+// takes a context and can fail so that a remote backend (Vault Transit, a
+// cloud KMS) can replace the in-memory one without changing callers.
 type Signer interface {
 	// Sign returns a compact JWS over payload, with the active key's kid in
 	// its header.
-	Sign(payload []byte) (string, error)
+	Sign(ctx context.Context, payload []byte) (string, error)
 	// KeyID is the kid of the active signing key.
 	KeyID() string
 	// JWKS is the public key set (next, active and retired keys).
@@ -53,19 +60,28 @@ func NewKeyStore(pool *db.Pool, keyring *iamcrypto.Keyring) *KeyStore {
 	return &KeyStore{pool: pool, keyring: keyring, now: time.Now}
 }
 
-// EnsureActiveKey creates and activates an ES256 key if none is active. It is
-// safe when several instances start at once: creation is serialised by an
-// advisory lock. Key rotation (next → active → retired) runs in the worker.
+// EnsureActiveKey makes sure a key is active: it promotes an announced
+// ("next") key if there is one, otherwise creates and activates an ES256 key.
+// It is safe when several instances start at once: the work is serialised by
+// an advisory lock. Scheduled rotation (next → active → retired) belongs to
+// the worker.
 func (s *KeyStore) EnsureActiveKey(ctx context.Context) (created bool, err error) {
 	err = s.pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		if err := q.LockSigningKeys(ctx); err != nil {
+		if err := q.AdvisoryXactLock(ctx, dbgen.AdvisoryXactLockParams{
+			Namespace: db.LockNamespace, Key: db.LockSigningKeys,
+		}); err != nil {
 			return fmt.Errorf("lock signing keys: %w", err)
 		}
 		if _, err := q.GetActiveSigningKey(ctx); err == nil {
 			return nil
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read active signing key: %w", err)
+		}
+		if _, err := q.PromoteNextSigningKey(ctx); err == nil {
+			return nil // an announced key is already in JWKS; prefer it
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("promote next signing key: %w", err)
 		}
 		params, err := s.newKey(dbgen.KeyStatusActive)
 		if err != nil {
@@ -99,6 +115,7 @@ func (s *KeyStore) newKey(status dbgen.KeyStatus) (dbgen.InsertSigningKeyParams,
 	if err != nil {
 		return dbgen.InsertSigningKeyParams{}, fmt.Errorf("encode private key: %w", err)
 	}
+	defer clear(der)
 	sealed, version, err := s.keyring.Seal(der, keyAAD(kid))
 	if err != nil {
 		return dbgen.InsertSigningKeyParams{}, err
@@ -132,7 +149,7 @@ func (s *KeyStore) LoadSigner(ctx context.Context) (Signer, error) {
 		if active, err = q.GetActiveSigningKey(ctx); err != nil {
 			return fmt.Errorf("read active signing key: %w", err)
 		}
-		if published, err = q.ListPublishedSigningKeys(ctx); err != nil {
+		if published, err = q.ListPublishedSigningKeys(ctx, RetiredKeyWindow.Seconds()); err != nil {
 			return fmt.Errorf("list signing keys: %w", err)
 		}
 		return nil
@@ -145,9 +162,18 @@ func (s *KeyStore) LoadSigner(ctx context.Context) (Signer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decrypt signing key %s: %w", active.Kid, err)
 	}
-	key, err := x509.ParsePKCS8PrivateKey(der)
+	parsed, err := x509.ParsePKCS8PrivateKey(der)
+	clear(der)
 	if err != nil {
 		return nil, fmt.Errorf("parse signing key %s: %w", active.Kid, err)
+	}
+	key, ok := parsed.(*ecdsa.PrivateKey)
+	if !ok || active.Alg != string(jose.ES256) {
+		return nil, fmt.Errorf("signing key %s: unsupported key type or alg %q", active.Kid, active.Alg)
+	}
+	// The decrypted key must be the one its kid names (no key confusion).
+	if tp, err := thumbprintKID(&key.PublicKey); err != nil || tp != active.Kid {
+		return nil, fmt.Errorf("signing key %s: key does not match its kid", active.Kid)
 	}
 	signer, err := jose.NewSigner(
 		jose.SigningKey{Algorithm: jose.SignatureAlgorithm(active.Alg), Key: key},
@@ -163,7 +189,16 @@ func (s *KeyStore) LoadSigner(ctx context.Context) (Signer, error) {
 		if err := json.Unmarshal(k.PublicJwk, &jwk); err != nil {
 			return nil, fmt.Errorf("decode public key %s: %w", k.Kid, err)
 		}
-		jwks.Keys = append(jwks.Keys, jwk)
+		if jwk.KeyID != k.Kid || jwk.Algorithm != k.Alg {
+			return nil, fmt.Errorf("public key %s: kid or alg does not match its row", k.Kid)
+		}
+		// Publish only the public half, whatever the row holds.
+		pub := jwk.Public()
+		if !pub.Valid() {
+			return nil, fmt.Errorf("public key %s: not a valid public key", k.Kid)
+		}
+		pub.Use = "sig"
+		jwks.Keys = append(jwks.Keys, pub)
 	}
 	return &localSigner{kid: active.Kid, signer: signer, jwks: jwks}, nil
 }
@@ -175,7 +210,7 @@ type localSigner struct {
 	jwks   jose.JSONWebKeySet
 }
 
-func (s *localSigner) Sign(payload []byte) (string, error) {
+func (s *localSigner) Sign(_ context.Context, payload []byte) (string, error) {
 	jws, err := s.signer.Sign(payload)
 	if err != nil {
 		return "", fmt.Errorf("sign: %w", err)

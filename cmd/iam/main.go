@@ -92,8 +92,8 @@ const readinessTimeout = 2 * time.Second
 // serve runs the HTTP server. It makes sure a signing key exists and loads
 // it, so a wrong master key fails at startup rather than at the first login.
 func serve(ctx context.Context, logOut io.Writer, args []string) error {
-	return withDeps(ctx, logOut, "iam", func(cfg config.Config, deps server.Deps) error {
-		keys := token.NewKeyStore(deps.Pool, deps.Keyring)
+	return withDeps(ctx, logOut, "iam", func(cfg config.Config, deps server.Deps, infra infra) error {
+		keys := token.NewKeyStore(infra.pool, infra.keyring)
 		created, err := keys.EnsureActiveKey(ctx)
 		if err != nil {
 			return err
@@ -109,7 +109,7 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 
 // runWorker runs the background worker.
 func runWorker(ctx context.Context, logOut io.Writer, args []string) error {
-	return withDeps(ctx, logOut, "iam-worker", func(cfg config.Config, deps server.Deps) error {
+	return withDeps(ctx, logOut, "iam-worker", func(cfg config.Config, deps server.Deps, _ infra) error {
 		return worker.Run(ctx, cfg, deps, args)
 	})
 }
@@ -117,7 +117,13 @@ func runWorker(ctx context.Context, logOut io.Writer, args []string) error {
 // withDeps builds what serve and worker share: config, logging, tracing,
 // the database pool, metrics and readiness. It runs fn, then closes the pool
 // and flushes traces.
-func withDeps(ctx context.Context, logOut io.Writer, service string, fn func(config.Config, server.Deps) error) error {
+// infra are the connections and keys domain wiring needs.
+type infra struct {
+	pool    *db.Pool
+	keyring *crypto.Keyring
+}
+
+func withDeps(ctx context.Context, logOut io.Writer, service string, fn func(config.Config, server.Deps, infra) error) error {
 	cfg, err := setup(logOut)
 	if err != nil {
 		return err
@@ -151,8 +157,6 @@ func withDeps(ctx context.Context, logOut io.Writer, service string, fn func(con
 	deps := server.Deps{
 		Metrics:   telemetry.NewMetrics(),
 		Readiness: telemetry.NewReadiness(readinessTimeout),
-		Keyring:   keyring,
-		Pool:      pool,
 	}
 	deps.Metrics.Registry.MustRegister(pool.Collectors()...)
 	deps.Readiness.Add("postgres", pool.Ping)
@@ -167,7 +171,7 @@ func withDeps(ctx context.Context, logOut io.Writer, service string, fn func(con
 	}
 	deps.Metrics.Registry.MustRegister(rdb.Collectors()...)
 	deps.Readiness.AddOptional("redis", rdb.Ping)
-	return fn(cfg, deps)
+	return fn(cfg, deps, infra{pool: pool, keyring: keyring})
 }
 
 // migrate implements `iam migrate <up|down|status|version>`.

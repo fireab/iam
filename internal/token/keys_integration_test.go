@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	iamcrypto "github.com/fireab/iam/internal/platform/crypto"
+	"github.com/fireab/iam/internal/platform/db/dbgen"
 	"github.com/fireab/iam/internal/platform/db/dbtest"
 )
 
@@ -62,7 +63,7 @@ func TestKeyStoreSignAndVerify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jws, err := signer.Sign([]byte(`{"sub":"acc_1","tenant_id":"ten_1"}`))
+	jws, err := signer.Sign(ctx, []byte(`{"sub":"acc_1","tenant_id":"ten_1"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +88,31 @@ func TestKeyStoreSignAndVerify(t *testing.T) {
 	payload, err := parsed.Verify(keys[0])
 	if err != nil || !strings.Contains(string(payload), "tenant_id") {
 		t.Fatalf("verify: %v (%s)", err, payload)
+	}
+}
+
+func TestEnsureActiveKeyPromotesNext(t *testing.T) {
+	d := dbtest.New(t)
+	ctx := context.Background()
+	store := NewKeyStore(d.Pool, testKeyring(t))
+	params, err := store.newKey(dbgen.KeyStatusNext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error { return dbgen.New(tx).InsertSigningKey(ctx, params) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := store.EnsureActiveKey(ctx)
+	if err != nil || created {
+		t.Fatalf("EnsureActiveKey = created %v, %v; want the next key promoted", created, err)
+	}
+	signer, err := store.LoadSigner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if signer.KeyID() != params.Kid {
+		t.Fatalf("active kid %s, want promoted %s", signer.KeyID(), params.Kid)
 	}
 }
 
@@ -120,6 +146,19 @@ func TestPrivateKeyIsOnlyStoredEncrypted(t *testing.T) {
 	}
 	if _, err := kr.Open(enc, int(version), keyAAD("other")); err == nil {
 		t.Fatal("ciphertext opened under another kid")
+	}
+
+	// A row whose ciphertext belongs to another kid is refused: re-label the
+	// key's ciphertext under a fake kid and the AAD check fails.
+	err = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE signing_keys SET kid = 'forged-kid'`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LoadSigner(ctx); err == nil {
+		t.Fatal("signer loaded a key under a forged kid")
 	}
 
 	// Another master key cannot load the signer.

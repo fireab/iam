@@ -138,3 +138,23 @@ func TestLoadKeyringFileAndDevMarker(t *testing.T) {
 		t.Error("missing file accepted")
 	}
 }
+
+func TestCommittedDevKeyIsDevWithoutMarker(t *testing.T) {
+	content, err := os.ReadFile("../../../deploy/compose/dev-master-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keyLine string
+	for _, l := range strings.Split(string(content), "\n") {
+		if l != "" && !strings.HasPrefix(l, "#") {
+			keyLine = l
+		}
+	}
+	kr, err := ParseKeyring([]byte(keyLine)) // marker comment stripped
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !kr.IsDev() {
+		t.Fatal("the committed dev key is not recognised without its marker")
+	}
+}

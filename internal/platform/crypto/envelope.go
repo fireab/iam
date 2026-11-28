@@ -13,7 +13,9 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -31,6 +33,21 @@ const MaxKeyVersion = 1<<31 - 1
 // DevMarker in a key file marks it as a development key. Keyrings loaded from
 // such a file are refused outside dev.
 const DevMarker = "DEV ONLY"
+
+// knownDevKeys are SHA-256 fingerprints of master keys committed to the
+// repository (deploy/compose/dev-master-key). They are public, so a keyring
+// containing one is a dev keyring even if the marker comment was dropped.
+var knownDevKeys = map[[32]byte]bool{
+	mustHex("452d8f1b99c278d7085c8ab6374162038ecb458adf5ec00aeb2d32ce401f1076"): true,
+}
+
+func mustHex(s string) [32]byte {
+	var out [32]byte
+	if _, err := hex.Decode(out[:], []byte(s)); err != nil {
+		panic(err)
+	}
+	return out
+}
 
 // ErrDecrypt is returned for any decryption failure (wrong key version,
 // tampered ciphertext or wrong associated data), without saying which.
@@ -84,7 +101,11 @@ func ParseKeyring(content []byte) (*Keyring, error) {
 		if _, dup := kr.aeads[version]; dup {
 			return nil, fmt.Errorf("crypto: master key file line %d: duplicate version %d", line, version)
 		}
+		if knownDevKeys[sha256.Sum256(key)] {
+			kr.dev = true
+		}
 		aead, err := newAEAD(key)
+		clear(key)
 		if err != nil {
 			return nil, err
 		}
@@ -114,13 +135,17 @@ func newAEAD(key []byte) (cipher.AEAD, error) {
 	return aead, nil
 }
 
-// IsDev reports whether the keyring came from a development key file.
+// IsDev reports whether the keyring is a development keyring: its file is
+// marked DevMarker or it contains a key committed to the repository.
 func (k *Keyring) IsDev() bool { return k.dev }
 
 // CurrentVersion is the version new data is sealed with.
 func (k *Keyring) CurrentVersion() int { return k.current }
 
-// Seal encrypts plaintext with the current master key version. aad binds the
+// Seal encrypts plaintext with the current master key version. Nonces are
+// random 96-bit values, which is safe up to about 2^32 seals per key version;
+// rotate the master key long before that (the IAM seals a few values per key,
+// Tenant or credential, far below the limit). aad binds the
 // ciphertext to where it is stored (e.g. "signing_key:<kid>"), so it cannot
 // be moved to another row. Store the returned version with the ciphertext.
 // Output: 12-byte random nonce || AES-256-GCM ciphertext and tag.

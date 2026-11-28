@@ -10,3 +10,4 @@ docs/
 .env.*
 deploy/compose/secrets/
 coverage.out
+deploy/compose/dev-master-key

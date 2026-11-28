@@ -12,6 +12,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const advisoryXactLock = `-- name: AdvisoryXactLock :exec
+SELECT pg_advisory_xact_lock($1::int, $2::int)
+`
+
+type AdvisoryXactLockParams struct {
+	Namespace int32
+	Key       int32
+}
+
+// Takes an advisory lock for the rest of the transaction (keys: db/locks.go).
+func (q *Queries) AdvisoryXactLock(ctx context.Context, arg AdvisoryXactLockParams) error {
+	_, err := q.db.Exec(ctx, advisoryXactLock, arg.Namespace, arg.Key)
+	return err
+}
+
 const getActiveSigningKey = `-- name: GetActiveSigningKey :one
 SELECT id, kid, alg, private_enc, master_key_version
 FROM signing_keys
@@ -72,7 +87,8 @@ func (q *Queries) InsertSigningKey(ctx context.Context, arg InsertSigningKeyPara
 const listPublishedSigningKeys = `-- name: ListPublishedSigningKeys :many
 SELECT kid, alg, public_jwk, status
 FROM signing_keys
-WHERE status IN ('next', 'active', 'retired')
+WHERE status IN ('next', 'active')
+   OR (status = 'retired' AND retired_at > now() - make_interval(secs => $1::float8))
 ORDER BY created_at
 `
 
@@ -83,10 +99,10 @@ type ListPublishedSigningKeysRow struct {
 	Status    KeyStatus
 }
 
-// Keys whose public part belongs in JWKS: announced, signing, or retired but
-// still verifying tokens issued before rotation.
-func (q *Queries) ListPublishedSigningKeys(ctx context.Context) ([]ListPublishedSigningKeysRow, error) {
-	rows, err := q.db.Query(ctx, listPublishedSigningKeys)
+// Keys whose public part belongs in JWKS: announced, signing, or retired
+// within the window in which tokens they signed can still be valid.
+func (q *Queries) ListPublishedSigningKeys(ctx context.Context, retiredWindowSeconds float64) ([]ListPublishedSigningKeysRow, error) {
+	rows, err := q.db.Query(ctx, listPublishedSigningKeys, retiredWindowSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -110,12 +126,17 @@ func (q *Queries) ListPublishedSigningKeys(ctx context.Context) ([]ListPublished
 	return items, nil
 }
 
-const lockSigningKeys = `-- name: LockSigningKeys :exec
-SELECT pg_advisory_xact_lock(hashtext('signing_keys'))
+const promoteNextSigningKey = `-- name: PromoteNextSigningKey :one
+UPDATE signing_keys
+SET status = 'active', activated_at = now()
+WHERE id = (SELECT id FROM signing_keys WHERE status = 'next' ORDER BY created_at LIMIT 1)
+RETURNING kid
 `
 
-// Serialises key creation across instances for the rest of the transaction.
-func (q *Queries) LockSigningKeys(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, lockSigningKeys)
-	return err
+// Makes the oldest announced key active (used when no key is active).
+func (q *Queries) PromoteNextSigningKey(ctx context.Context) (string, error) {
+	row := q.db.QueryRow(ctx, promoteNextSigningKey)
+	var kid string
+	err := row.Scan(&kid)
+	return kid, err
 }
