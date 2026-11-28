@@ -99,6 +99,19 @@ type AuditEventsDefault struct {
 	Hash             []byte
 }
 
+type OutboxEvent struct {
+	ID            uuid.UUID
+	TenantID      uuid.NullUUID
+	Type          string
+	Payload       []byte
+	CreatedAt     pgtype.Timestamptz
+	ProcessedAt   pgtype.Timestamptz
+	Attempts      int32
+	NextAttemptAt pgtype.Timestamptz
+	LastError     pgtype.Text
+	DeadAt        pgtype.Timestamptz
+}
+
 type SigningKey struct {
 	ID               uuid.UUID
 	Kid              string
@@ -110,4 +123,9 @@ type SigningKey struct {
 	ActivatedAt      pgtype.Timestamptz
 	RetiredAt        pgtype.Timestamptz
 	CreatedAt        pgtype.Timestamptz
+}
+
+type WorkerJobRun struct {
+	Name      string
+	LastRunAt pgtype.Timestamptz
 }

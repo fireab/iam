@@ -62,13 +62,13 @@ Worker jobs take a PostgreSQL advisory lock, so running one worker per host is s
 
 ## 6. Observability
 
-**Metrics (Prometheus):** `iam_login_total{result,tenant}`, `iam_mfa_challenge_total{factor,result}`, `iam_token_issued_total{grant,client}`, `iam_token_latency_seconds`, `iam_refresh_reuse_detected_total`, `iam_rate_limited_total{scope}`, `iam_argon2_queue_depth`, `iam_outbox_lag_seconds`, `iam_webhook_delivery_total{result}`, `iam_sms_sent_total{tenant,country}`, DB/Redis pool stats.
+**Metrics (Prometheus):** `iam_login_total{result,tenant}`, `iam_mfa_challenge_total{factor,result}`, `iam_token_issued_total{grant,client}`, `iam_token_latency_seconds`, `iam_refresh_reuse_detected_total`, `iam_rate_limited_total{scope}`, `iam_argon2_queue_depth`, `iam_outbox_lag_seconds`, `iam_outbox_dispatched_total{result}`, `iam_outbox_dead_events`, `iam_outbox_dispatch_errors_total`, `iam_webhook_delivery_total{result}`, `iam_sms_sent_total{tenant,country}`, DB/Redis pool stats.
 
 **Alerts:**
 - token p99 > 100 ms for 5 min
 - login failure ratio spike
 - refresh reuse detected
-- outbox lag > 60 s
+- outbox lag > 60 s, or any dead-lettered outbox events, or dispatch errors rising
 - SMS spend over budget
 - signing key older than 100 days
 - backup missing

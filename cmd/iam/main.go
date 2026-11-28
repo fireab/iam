@@ -109,8 +109,8 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 
 // runWorker runs the background worker.
 func runWorker(ctx context.Context, logOut io.Writer, args []string) error {
-	return withDeps(ctx, logOut, "iam-worker", func(cfg config.Config, deps server.Deps, _ infra) error {
-		return worker.Run(ctx, cfg, deps, args)
+	return withDeps(ctx, logOut, "iam-worker", func(cfg config.Config, deps server.Deps, infra infra) error {
+		return worker.Run(ctx, cfg, deps, infra.pool, args)
 	})
 }
 

@@ -1,0 +1,117 @@
+package worker
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/fireab/iam/internal/platform/db"
+	"github.com/fireab/iam/internal/platform/db/dbtest"
+)
+
+func TestDefaultJobsRunAsAppRole(t *testing.T) {
+	d := dbtest.New(t)
+	ctx := context.Background()
+
+	// An old processed event and a pending one.
+	err := d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO outbox_events (id, type, payload, created_at, processed_at) VALUES
+			  (gen_random_uuid(), 'old', '{}', now() - interval '10 days', now() - interval '8 days'),
+			  (gen_random_uuid(), 'pending', '{}', now(), NULL)`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Both jobs run with the application role (no DDL rights of its own).
+	for _, job := range defaultJobs() {
+		err := d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error { return job.Run(ctx, tx) })
+		if err != nil {
+			t.Fatalf("job %s: %v", job.Name, err)
+		}
+	}
+
+	_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		var types []string
+		rows, err := tx.Query(ctx, `SELECT type FROM outbox_events ORDER BY type`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		types, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(types) != 1 || types[0] != "pending" {
+			t.Errorf("outbox after purge = %v, want only the pending event", types)
+		}
+		var parts int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_inherits WHERE inhparent = 'audit_events'::regclass`).Scan(&parts); err != nil {
+			t.Fatal(err)
+		}
+		if parts < 1+1+auditMonthsAhead {
+			t.Errorf("%d audit partitions, want default + current + %d ahead", parts, auditMonthsAhead)
+		}
+		return nil
+	})
+}
+
+func TestJobLockSkipsConcurrentRun(t *testing.T) {
+	d := dbtest.New(t)
+	ctx := context.Background()
+	runs := 0
+	job := Job{Name: "test", LockKey: db.LockJobOutboxPurge, Run: func(context.Context, pgx.Tx) error { runs++; return nil }}
+
+	// Another worker holds the job's lock: this worker skips the run.
+	held := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, $2)`, db.LockNamespace, db.LockJobOutboxPurge); err != nil {
+				return err
+			}
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	runJob(ctx, d.Pool, job)
+	if runs != 0 {
+		t.Fatalf("job ran while another worker held its lock")
+	}
+	close(release)
+
+	// Once released, it runs.
+	runJob(ctx, d.Pool, job)
+	if runs != 1 {
+		t.Fatalf("job ran %d times after release, want 1", runs)
+	}
+}
+
+func TestJobRunsOncePerInterval(t *testing.T) {
+	d := dbtest.New(t)
+	ctx := context.Background()
+	runs := 0
+	job := Job{Name: "hourly", LockKey: db.LockJobOutboxPurge, Interval: time.Hour, Run: func(context.Context, pgx.Tx) error { runs++; return nil }}
+	// Two workers starting one after the other: only the first runs it.
+	runJob(ctx, d.Pool, job)
+	runJob(ctx, d.Pool, job)
+	if runs != 1 {
+		t.Fatalf("job ran %d times within one interval, want 1", runs)
+	}
+}
+
+func TestAuditPartitionArgumentIsBounded(t *testing.T) {
+	d := dbtest.New(t)
+	err := d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `SELECT audit_ensure_partitions(100000)`)
+		return err
+	})
+	if err == nil {
+		t.Fatal("audit_ensure_partitions accepted 100000 months")
+	}
+}

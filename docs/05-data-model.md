@@ -468,14 +468,24 @@ CREATE TABLE audit_events (
 -- App DB role: INSERT + SELECT only. No UPDATE/DELETE (scrub job uses a separate role).
 
 CREATE TABLE outbox_events (
-  id           uuid PRIMARY KEY,
-  tenant_id    uuid,
-  type         text NOT NULL,
-  payload      jsonb NOT NULL,
-  created_at   timestamptz NOT NULL DEFAULT now(),
-  processed_at timestamptz
+  id              uuid PRIMARY KEY,
+  tenant_id       uuid,
+  type            text NOT NULL,
+  payload         jsonb NOT NULL,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  processed_at    timestamptz,
+  attempts        int NOT NULL DEFAULT 0,          -- dispatch attempts
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  last_error      text,                            -- scrubbed, ≤ 500 chars
+  dead_at         timestamptz                      -- retries exhausted (24 h); replayable
 );
-CREATE INDEX ON outbox_events (created_at) WHERE processed_at IS NULL;
+CREATE INDEX ON outbox_events (next_attempt_at) WHERE processed_at IS NULL AND dead_at IS NULL;
+-- RLS: standard tenant_isolation policy. The worker reads it in platform scope.
+
+CREATE TABLE worker_job_runs (           -- last run of each scheduled job (one run per interval cluster-wide)
+  name        text PRIMARY KEY,
+  last_run_at timestamptz NOT NULL
+);
 
 CREATE TABLE webhook_endpoints (
   id           uuid PRIMARY KEY,
@@ -590,6 +600,7 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | `refresh_tokens` used/expired | delete after 30 days |
 | `iam_sessions` / `grants` revoked/expired | delete after 90 days |
 | `outbox_events` processed | delete after 7 days |
+| `outbox_events` dead-lettered | delete after 30 days (replay before then) |
 | `webhook_deliveries` | keep 30 days |
 | `audit_events` | drop monthly partitions older than retention (default 12 months) |
 | Tenants `suspended` > 30 days | purge (F15) |
