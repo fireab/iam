@@ -13,3 +13,14 @@ Thumbs.db
 *.tmp
 *.bak
 *~
+
+# Build output
+/bin/
+/dist/
+coverage.out
+
+# Local secrets and env files (never commit)
+.env
+.env.*
+!.env.example
+/deploy/compose/secrets/
