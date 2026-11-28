@@ -26,7 +26,6 @@ import (
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	go func() {
 		// After the first signal, restore default handling so a second
 		// Ctrl-C or SIGTERM kills the process instead of waiting for shutdown.
@@ -34,7 +33,9 @@ func main() {
 		stop()
 	}()
 
-	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }
 
 // errUsage marks errors caused by wrong command-line usage; they print the

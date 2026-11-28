@@ -4,6 +4,11 @@ LDFLAGS := -s -w \
 	-X github.com/fireab/iam/internal/buildinfo.Version=$(VERSION) \
 	-X github.com/fireab/iam/internal/buildinfo.Commit=$(COMMIT)
 
+# Tool versions: keep in sync with .github/workflows/ci.yml.
+GOLANGCI_LINT_VERSION ?= v2.15.0
+GOSEC_VERSION         ?= v2.30.0
+GOVULNCHECK_VERSION   ?= v1.10.0
+
 .PHONY: build test race vet lint fmt tidy run image up down logs clean
 
 build: ## Build bin/iam
@@ -19,9 +24,9 @@ vet: ## Run go vet
 	go vet ./...
 
 lint: ## Run golangci-lint, gosec and govulncheck (same checks as CI)
-	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest run ./...
-	go run github.com/securego/gosec/v2/cmd/gosec@latest -quiet ./...
-	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
+	go run github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) -quiet ./...
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 fmt: ## Format all Go files
 	gofmt -s -w .
