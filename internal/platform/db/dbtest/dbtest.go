@@ -73,6 +73,8 @@ func New(t *testing.T) *DB {
 		t.Fatal(err)
 	}
 	exec(owner, "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "+role)
+	// Append-only tables take their rights back, as in production.
+	exec(owner, "SELECT audit_restrict_grants()")
 	_ = owner.Close(ctx)
 
 	if d.Pool, err = db.Open(ctx, config.Secret(d.AppURL)); err != nil {

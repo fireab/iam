@@ -1,5 +1,6 @@
 -- name: LockAuditChain :exec
--- Serialises appends to one chain for the rest of the transaction.
+-- Serialises appends to one chain for the rest of the transaction. Chains
+-- live in their own lock namespace; a 32-bit hash collision only adds waiting.
 SELECT pg_advisory_xact_lock(@namespace::int, hashtext(@chain_key::text));
 
 -- name: GetAuditChainHead :one

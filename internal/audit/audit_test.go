@@ -132,17 +132,20 @@ func TestAppendOnlyAndTamperDetection(t *testing.T) {
 		}
 	}
 
-	// The application role cannot update or delete audit rows.
+	// The application role has no UPDATE, DELETE or TRUNCATE right at all
+	// (grants, not only the trigger).
 	for _, stmt := range []string{
 		`UPDATE audit_events SET action = 'edited'`,
 		`DELETE FROM audit_events`,
+		`TRUNCATE audit_events`,
+		`UPDATE audit_events_default SET action = 'edited'`,
 	} {
 		err := d.Pool.InTenantTx(ctx, tenant, func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, stmt)
 			return err
 		})
-		if err == nil || !strings.Contains(err.Error(), "append-only") {
-			t.Errorf("%s: err = %v, want append-only refusal", stmt, err)
+		if err == nil || !strings.Contains(err.Error(), "permission denied") {
+			t.Errorf("app role %s: err = %v, want permission denied", stmt, err)
 		}
 	}
 
@@ -153,13 +156,27 @@ func TestAppendOnlyAndTamperDetection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = admin.Close(ctx) }()
-	if _, err := admin.Exec(ctx, `UPDATE audit_events SET action = 'edited' WHERE seq = 2`); err == nil {
-		t.Fatal("owner updated an audit row")
+	for _, stmt := range []string{
+		`UPDATE audit_events SET action = 'edited' WHERE seq = 2`,
+		`DELETE FROM audit_events WHERE seq = 3`,
+		`TRUNCATE audit_events`,
+	} {
+		if _, err := admin.Exec(ctx, stmt); err == nil || !strings.Contains(err.Error(), "append-only") {
+			t.Errorf("owner %s: err = %v, want append-only refusal", stmt, err)
+		}
+	}
+	// Rows live in a monthly partition, not the default one.
+	var part string
+	if err := admin.QueryRow(ctx, `SELECT tableoid::regclass::text FROM audit_events LIMIT 1`).Scan(&part); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(part, "audit_events_2") {
+		t.Errorf("rows stored in %s, want a monthly partition", part)
 	}
 	for _, stmt := range []string{
-		`ALTER TABLE audit_events_default DISABLE TRIGGER ALL`,
+		`ALTER TABLE ` + part + ` DISABLE TRIGGER ALL`,
 		`UPDATE audit_events SET details = '{"roles":["owner"]}' WHERE seq = 2`,
-		`ALTER TABLE audit_events_default ENABLE TRIGGER ALL`,
+		`ALTER TABLE ` + part + ` ENABLE TRIGGER ALL`,
 	} {
 		if _, err := admin.Exec(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -171,6 +188,27 @@ func TestAppendOnlyAndTamperDetection(t *testing.T) {
 	})
 	if !errors.Is(err, ErrChainBroken) || !strings.Contains(err.Error(), "seq 2") {
 		t.Fatalf("verify after tampering = %v, want chain broken at seq 2", err)
+	}
+}
+
+func TestUntrustedFieldsAreNormalised(t *testing.T) {
+	d := dbtest.New(t)
+	ctx := context.Background()
+	tenant := uuid.New()
+	e := event(tenant, "login.failed")
+	e.Result = Failure
+	e.UserAgent = "bad\x00agent\xff" + strings.Repeat("x", 2000)
+	zoned := netip.MustParseAddr("fe80::1%eth0")
+	e.IP = &zoned
+	err := d.Pool.InTenantTx(ctx, tenant, func(tx pgx.Tx) error {
+		if _, err := Append(ctx, tx, e); err != nil {
+			return err
+		}
+		_, err := Verify(ctx, tx, tenant.String())
+		return err
+	})
+	if err != nil {
+		t.Fatalf("append/verify with hostile user agent and zoned IP: %v", err)
 	}
 }
 

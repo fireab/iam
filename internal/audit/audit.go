@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -113,6 +114,10 @@ func (e Event) validate() error {
 // Append writes e to its chain inside tx, the caller's transaction, so the
 // audit record commits or rolls back with the change it describes. Appends to
 // one chain are serialised; different chains do not block each other.
+//
+// A failure event (a failed login, a refused action) must outlive the failed
+// operation: record it in its own transaction, not in the one being rolled
+// back.
 func Append(ctx context.Context, tx pgx.Tx, e Event) (Recorded, error) {
 	if err := e.validate(); err != nil {
 		return Recorded{}, fmt.Errorf("audit: %w", err)
@@ -124,7 +129,7 @@ func Append(ctx context.Context, tx pgx.Tx, e Event) (Recorded, error) {
 
 	q := dbgen.New(tx)
 	chain := e.ChainKey()
-	if err := q.LockAuditChain(ctx, dbgen.LockAuditChainParams{Namespace: db.LockNamespace, ChainKey: chain}); err != nil {
+	if err := q.LockAuditChain(ctx, dbgen.LockAuditChainParams{Namespace: db.LockNamespaceAudit, ChainKey: chain}); err != nil {
 		return Recorded{}, fmt.Errorf("audit: lock chain: %w", err)
 	}
 	seq, prev := int64(1), genesis
@@ -150,8 +155,8 @@ func Append(ctx context.Context, tx pgx.Tx, e Event) (Recorded, error) {
 		SubjectAccountID: nullUUID(e.SubjectAccountID),
 		Result:           string(e.Result),
 		Reason:           text(e.Reason),
-		Ip:               e.IP,
-		UserAgent:        text(e.UserAgent),
+		Ip:               normaliseIP(e.IP),
+		UserAgent:        text(sanitiseUserAgent(e.UserAgent)),
 		Details:          details,
 		PrevHash:         prev,
 	}
@@ -174,13 +179,18 @@ type Report struct {
 	Events   int64
 }
 
+// Limitations, addressed by a follow-up ticket: removing the newest events of
+// a chain leaves a shorter valid chain (needs signed chain-head checkpoints),
+// and chains whose oldest partitions were dropped by retention or whose rows
+// were scrubbed need checkpoint-based verification.
+
 // verifyPageSize bounds memory while walking a chain.
 const verifyPageSize = 500
 
 // Verify walks a chain in sequence order inside tx and checks that sequence
 // numbers are contiguous from 1, each prev_hash equals the previous hash and
 // each hash matches its row. The first failure is returned as ErrChainBroken
-// with the sequence number. The worker runs it as a scheduled job
+// with the sequence number. A scheduled worker job will run it
 // (docs/11-operations.md §6: "audit chain verification failure" alert).
 func Verify(ctx context.Context, tx pgx.Tx, chainKey string) (Report, error) {
 	q := dbgen.New(tx)
@@ -223,3 +233,27 @@ func nullUUID(id *uuid.UUID) uuid.NullUUID {
 }
 
 func text(s string) pgtype.Text { return pgtype.Text{String: s, Valid: s != ""} }
+
+// maxUserAgent bounds the stored User-Agent.
+const maxUserAgent = 512
+
+// sanitiseUserAgent makes a client-supplied User-Agent safe to store: valid
+// UTF-8, no NUL bytes (PostgreSQL rejects them, which would roll back the
+// caller's transaction), and bounded length.
+func sanitiseUserAgent(ua string) string {
+	ua = strings.ReplaceAll(strings.ToValidUTF8(ua, "\uFFFD"), "\x00", "")
+	if len(ua) > maxUserAgent {
+		ua = strings.ToValidUTF8(ua[:maxUserAgent], "")
+	}
+	return ua
+}
+
+// normaliseIP stores addresses in one form: IPv4-mapped IPv6 as IPv4, and no
+// zone (inet cannot store it, so it would change the hash on read).
+func normaliseIP(a *netip.Addr) *netip.Addr {
+	if a == nil || !a.IsValid() {
+		return nil
+	}
+	n := a.Unmap().WithZone("")
+	return &n
+}

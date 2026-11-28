@@ -96,7 +96,7 @@ func optIP(a *netip.Addr) *string {
 	if a == nil || !a.IsValid() {
 		return nil
 	}
-	s := a.Unmap().String()
+	s := a.Unmap().WithZone("").String()
 	return &s
 }
 
