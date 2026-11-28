@@ -6,9 +6,12 @@ import (
 	"net/url"
 	"os"
 	"strings"
+
+	"github.com/fireab/iam/internal/platform/logging"
 )
 
-// Environment names where the IAM runs. Production turns on the strict checks.
+// Environment names where the IAM runs. Staging and production turn on the
+// strict checks; dev relaxes them for local work.
 type Environment string
 
 const (
@@ -46,19 +49,21 @@ func Load() (Config, error) {
 func load(getenv func(string) string, readFile func(string) ([]byte, error)) (Config, error) {
 	r := reader{getenv: getenv, readFile: readFile}
 
-	env := Environment(r.str("IAM_ENV", string(EnvDev)))
+	// IAM_ENV has no default: a deployment that forgets it must fail, not
+	// silently run with the relaxed dev rules.
+	env := Environment(r.lookup("IAM_ENV", ""))
 	cfg := Config{
 		Env:      env,
-		HTTPAddr: r.str("IAM_HTTP_ADDR", ":8080"),
-		Issuer:   r.str("IAM_ISSUER", ""),
+		HTTPAddr: r.lookup("IAM_HTTP_ADDR", ":8080"),
+		Issuer:   r.lookup("IAM_ISSUER", ""),
 		Log: Log{
-			Level:  strings.ToLower(r.str("IAM_LOG_LEVEL", "info")),
-			Format: strings.ToLower(r.str("IAM_LOG_FORMAT", "json")),
+			Level:  strings.ToLower(r.lookup("IAM_LOG_LEVEL", "info")),
+			Format: strings.ToLower(r.lookup("IAM_LOG_FORMAT", "json")),
 		},
-		DatabaseURL: Secret(r.str("IAM_DB_URL", "")),
-		RedisURL:    Secret(r.str("IAM_REDIS_URL", "")),
+		DatabaseURL: Secret(r.lookup("IAM_DB_URL", "")),
+		RedisURL:    Secret(r.lookup("IAM_REDIS_URL", "")),
 	}
-	if cfg.Issuer == "" && env != EnvProduction {
+	if cfg.Issuer == "" && env == EnvDev {
 		cfg.Issuer = "http://localhost:8080"
 	}
 
@@ -72,24 +77,23 @@ func (c Config) validate() error {
 	var errs []error
 	switch c.Env {
 	case EnvDev, EnvStaging, EnvProduction:
+	case "":
+		errs = append(errs, errors.New("IAM_ENV is required (dev, staging or production)"))
 	default:
 		errs = append(errs, fmt.Errorf("IAM_ENV must be dev, staging or production, got %q", c.Env))
 	}
-	switch c.Log.Level {
-	case "debug", "info", "warn", "error":
-	default:
-		errs = append(errs, fmt.Errorf("IAM_LOG_LEVEL must be debug, info, warn or error, got %q", c.Log.Level))
-	}
-	switch c.Log.Format {
-	case "json", "text":
-	default:
-		errs = append(errs, fmt.Errorf("IAM_LOG_FORMAT must be json or text, got %q", c.Log.Format))
+	if err := logging.Check(c.Log.Format, c.Log.Level); err != nil {
+		errs = append(errs, fmt.Errorf("IAM_LOG_FORMAT/IAM_LOG_LEVEL: %w", err))
 	}
 	if c.HTTPAddr == "" {
 		errs = append(errs, errors.New("IAM_HTTP_ADDR must not be empty"))
 	}
-	if err := c.validateIssuer(); err != nil {
-		errs = append(errs, err)
+	// The issuer rules depend on the environment, so check them only once the
+	// environment itself is valid.
+	if c.Env == EnvDev || c.Env == EnvStaging || c.Env == EnvProduction {
+		if err := c.validateIssuer(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if c.Env == EnvProduction && c.Log.Format != "json" {
 		errs = append(errs, errors.New("IAM_LOG_FORMAT must be json in production"))
@@ -101,9 +105,13 @@ func (c Config) validate() error {
 // or fragment, and https outside dev.
 func (c Config) validateIssuer() error {
 	if c.Issuer == "" {
-		return errors.New("IAM_ISSUER is required in production")
+		return fmt.Errorf("IAM_ISSUER is required in %s", c.Env)
 	}
 	u, err := url.Parse(c.Issuer)
+	if err == nil && u.User != nil {
+		// Don't echo the value: it contains credentials.
+		return errors.New("IAM_ISSUER must not contain user information")
+	}
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return fmt.Errorf("IAM_ISSUER must be an absolute http(s) URL, got %q", c.Issuer)
 	}
@@ -118,13 +126,18 @@ func (c Config) validateIssuer() error {
 
 // reader resolves NAME or NAME_FILE and collects errors instead of failing on
 // the first one, so a misconfigured deployment sees every problem at once.
+//
+// Note for later tickets: the master key must never come from a plain
+// environment variable (docs/08-security.md §2). Read it from a file path only.
 type reader struct {
 	getenv   func(string) string
 	readFile func(string) ([]byte, error)
 	err      error
 }
 
-func (r *reader) str(name, fallback string) string {
+// lookup returns the value of NAME, the contents of the file named by
+// NAME_FILE, or fallback when neither is set.
+func (r *reader) lookup(name, fallback string) string {
 	value, file := r.getenv(name), r.getenv(name+"_FILE")
 	switch {
 	case value != "" && file != "":

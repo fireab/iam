@@ -4,7 +4,9 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -13,7 +15,7 @@ import (
 // healthcheck, so it must not need a shell or curl in the image.
 func HealthCheck(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("health", flag.ContinueOnError)
-	url := fs.String("url", "http://127.0.0.1:"+DefaultPort+LivenessPath, "health endpoint to call")
+	url := fs.String("url", "http://127.0.0.1:"+healthPort()+LivenessPath, "health endpoint to call")
 	timeout := fs.Duration("timeout", 3*time.Second, "request timeout")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -34,4 +36,13 @@ func HealthCheck(ctx context.Context, args []string) error {
 		return fmt.Errorf("health check: %s answered %d", *url, resp.StatusCode)
 	}
 	return nil
+}
+
+// healthPort is the port the local server listens on: the port of
+// IAM_HTTP_ADDR when set (same variable `iam serve` reads), else DefaultPort.
+func healthPort() string {
+	if _, port, err := net.SplitHostPort(os.Getenv("IAM_HTTP_ADDR")); err == nil && port != "" {
+		return port
+	}
+	return DefaultPort
 }

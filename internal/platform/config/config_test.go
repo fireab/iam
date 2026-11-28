@@ -22,7 +22,7 @@ func fakeEnv(vars map[string]string, files map[string]string) (func(string) stri
 }
 
 func TestLoadDefaults(t *testing.T) {
-	cfg, err := load(fakeEnv(nil, nil))
+	cfg, err := load(fakeEnv(map[string]string{"IAM_ENV": "dev"}, nil))
 	if err != nil {
 		t.Fatalf("load with no env: %v", err)
 	}
@@ -39,7 +39,7 @@ func TestLoadDefaults(t *testing.T) {
 
 func TestLoadReadsFileVariants(t *testing.T) {
 	cfg, err := load(fakeEnv(
-		map[string]string{"IAM_DB_URL_FILE": "/run/secrets/iam_db_url", "IAM_REDIS_URL": "redis://r:6379/0"},
+		map[string]string{"IAM_ENV": "dev", "IAM_DB_URL_FILE": "/run/secrets/iam_db_url", "IAM_REDIS_URL": "redis://r:6379/0"},
 		map[string]string{"/run/secrets/iam_db_url": "postgres://iam:s3cret@db/iam\n"},
 	))
 	if err != nil {
@@ -59,16 +59,19 @@ func TestLoadErrors(t *testing.T) {
 		vars    map[string]string
 		wantErr string
 	}{
+		{"env is required", map[string]string{}, "IAM_ENV is required"},
+		{"staging needs issuer", map[string]string{"IAM_ENV": "staging"}, "IAM_ISSUER is required in staging"},
+		{"issuer with credentials", map[string]string{"IAM_ENV": "dev", "IAM_ISSUER": "https://u:pw@iam.example.com"}, "must not contain user information"},
 		{"both value and file", map[string]string{"IAM_DB_URL": "x", "IAM_DB_URL_FILE": "/f"}, "set only one of IAM_DB_URL and IAM_DB_URL_FILE"},
 		{"missing secret file", map[string]string{"IAM_DB_URL_FILE": "/missing"}, "read IAM_DB_URL_FILE"},
 		{"bad env", map[string]string{"IAM_ENV": "prod"}, "IAM_ENV must be dev, staging or production"},
 		{"bad level", map[string]string{"IAM_LOG_LEVEL": "loud"}, "IAM_LOG_LEVEL"},
-		{"bad format", map[string]string{"IAM_LOG_FORMAT": "xml"}, "IAM_LOG_FORMAT must be json or text"},
+		{"bad format", map[string]string{"IAM_LOG_FORMAT": "xml"}, "log format must be json or text"},
 		{"production needs issuer", map[string]string{"IAM_ENV": "production"}, "IAM_ISSUER is required in production"},
 		{"production needs https", map[string]string{"IAM_ENV": "production", "IAM_ISSUER": "http://iam.example.com"}, "must use https in production"},
 		{"staging needs https", map[string]string{"IAM_ENV": "staging", "IAM_ISSUER": "http://iam.example.com"}, "must use https in staging"},
-		{"issuer with query", map[string]string{"IAM_ISSUER": "https://iam.example.com/?a=b"}, "must not have a query or fragment"},
-		{"relative issuer", map[string]string{"IAM_ISSUER": "iam.example.com"}, "absolute http(s) URL"},
+		{"issuer with query", map[string]string{"IAM_ENV": "dev", "IAM_ISSUER": "https://iam.example.com/?a=b"}, "must not have a query or fragment"},
+		{"relative issuer", map[string]string{"IAM_ENV": "dev", "IAM_ISSUER": "iam.example.com"}, "absolute http(s) URL"},
 		{"production text logs", map[string]string{"IAM_ENV": "production", "IAM_ISSUER": "https://iam.example.com", "IAM_LOG_FORMAT": "text"}, "must be json in production"},
 	}
 	for _, tt := range tests {
@@ -78,6 +81,13 @@ func TestLoadErrors(t *testing.T) {
 				t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestCredentialsInIssuerAreNotEchoed(t *testing.T) {
+	_, err := load(fakeEnv(map[string]string{"IAM_ENV": "dev", "IAM_ISSUER": "https://u:pw-leak@iam.example.com"}, nil))
+	if err == nil || strings.Contains(err.Error(), "pw-leak") {
+		t.Fatalf("err = %v, want an error that does not contain the password", err)
 	}
 }
 

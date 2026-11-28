@@ -1,13 +1,20 @@
 package config
 
-import "log/slog"
+import (
+	"log/slog"
 
-// redacted is what a Secret shows instead of its value.
-const redacted = "[REDACTED]"
+	"github.com/fireab/iam/internal/platform/logging"
+)
+
+const redacted = logging.Redacted
 
 // Secret holds a sensitive value (connection strings with passwords, provider
 // credentials). It prints, logs and marshals as [REDACTED]; the value is only
 // available through Reveal, so leaking it takes a deliberate call.
+//
+// Limits: fmt with a wrong verb (%d) prints the raw value, and errors from
+// code that received Reveal() (such as a database driver echoing a DSN) are
+// outside its reach; wrap such errors without the value.
 type Secret string
 
 // Reveal returns the plain value. Call it only where the value is used.

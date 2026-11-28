@@ -3,6 +3,8 @@ package logging
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -71,7 +73,7 @@ func TestRedaction(t *testing.T) {
 
 func TestIsSensitive(t *testing.T) {
 	sensitive := []string{"password", "new_password", "accessToken", "Cookie", "otp_code", "code", "pin", "private_key", "MasterKey", "api-key"}
-	harmless := []string{"status_code", "tenant_id", "mapping", "account_id", "country_code", "duration_ms"}
+	harmless := []string{"status_code", "tenant_id", "mapping", "account_id", "country_code", "duration_ms", "passkey_count", "issuer"}
 	for _, k := range sensitive {
 		if !isSensitive(k) {
 			t.Errorf("isSensitive(%q) = false, want true", k)
@@ -80,6 +82,39 @@ func TestIsSensitive(t *testing.T) {
 	for _, k := range harmless {
 		if isSensitive(k) {
 			t.Errorf("isSensitive(%q) = true, want false", k)
+		}
+	}
+}
+
+func TestRedactsStructuredValuesAndText(t *testing.T) {
+	var buf bytes.Buffer
+	logger, err := New(&buf, "json", "debug")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := http.Header{}
+	h.Set("Authorization", "Bearer hdr-leak")
+	h.Set("Cookie", "__Host-iam_session=cookie-leak")
+	h.Set("Accept", "text/html")
+
+	dsnErr := fmt.Errorf("connect: failed to connect to postgres://iam:dsn-leak@db:5432/iam: refused")
+	logger.Info("request", "headers", h)
+	logger.Error("db connect", "err", dsnErr)
+	logger.Info("callback", "url", "https://app.example.com/cb?code=qcode-leak&state=st-leak&x=1")
+	logger.Info("auth header was Bearer msg-leak and token=msgtok-leak")
+	logger.Info("form", "body", map[string]string{"username": "alice", "password": "map-leak"})
+	logger.Info("nested", "data", map[string]any{"client_secret": "any-leak", "n": 1})
+	logger.Info("creds", "recovery_codes", "rc-leak", "sms_creds", "sms-leak", "totp_seed", "seed-leak", "session_id", "sid-leak", "dsn", "dsnkey-leak")
+
+	out := buf.String()
+	for _, leaked := range []string{"hdr-leak", "cookie-leak", "dsn-leak", "qcode-leak", "st-leak", "msg-leak", "msgtok-leak", "map-leak", "any-leak", "rc-leak", "sms-leak", "seed-leak", "sid-leak", "dsnkey-leak"} {
+		if strings.Contains(out, leaked) {
+			t.Errorf("secret %q leaked:\n%s", leaked, out)
+		}
+	}
+	for _, kept := range []string{"text/html", "alice", "x=1", "db:5432"} {
+		if !strings.Contains(out, kept) {
+			t.Errorf("harmless value %q was lost:\n%s", kept, out)
 		}
 	}
 }
