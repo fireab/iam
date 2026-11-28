@@ -12,6 +12,13 @@ type Querier interface {
 	// The RLS scope and Active Tenant of the current transaction (for tests and
 	// diagnostics). Both are empty strings when unset.
 	CurrentScope(ctx context.Context) (CurrentScopeRow, error)
+	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
+	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) error
+	// Keys whose public part belongs in JWKS: announced, signing, or retired but
+	// still verifying tokens issued before rotation.
+	ListPublishedSigningKeys(ctx context.Context) ([]ListPublishedSigningKeysRow, error)
+	// Serialises key creation across instances for the rest of the transaction.
+	LockSigningKeys(ctx context.Context) error
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
 }

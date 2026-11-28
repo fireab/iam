@@ -20,11 +20,13 @@ import (
 
 	"github.com/fireab/iam/internal/buildinfo"
 	"github.com/fireab/iam/internal/platform/config"
+	"github.com/fireab/iam/internal/platform/crypto"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/logging"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/platform/telemetry"
 	"github.com/fireab/iam/internal/server"
+	"github.com/fireab/iam/internal/token"
 	"github.com/fireab/iam/internal/worker"
 )
 
@@ -87,9 +89,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 // readinessTimeout bounds one /health/ready call across all checks.
 const readinessTimeout = 2 * time.Second
 
-// serve runs the HTTP server.
+// serve runs the HTTP server. It makes sure a signing key exists and loads
+// it, so a wrong master key fails at startup rather than at the first login.
 func serve(ctx context.Context, logOut io.Writer, args []string) error {
 	return withDeps(ctx, logOut, "iam", func(cfg config.Config, deps server.Deps) error {
+		keys := token.NewKeyStore(deps.Pool, deps.Keyring)
+		created, err := keys.EnsureActiveKey(ctx)
+		if err != nil {
+			return err
+		}
+		signer, err := keys.LoadSigner(ctx)
+		if err != nil {
+			return err
+		}
+		slog.Info("signing key loaded", "kid", signer.KeyID(), "created", created, "jwks_keys", len(signer.JWKS().Keys))
 		return server.Run(ctx, cfg, deps, args)
 	})
 }
@@ -121,6 +134,14 @@ func withDeps(ctx context.Context, logOut io.Writer, service string, fn func(con
 		}
 	}()
 
+	keyring, err := crypto.LoadKeyringFile(cfg.MasterKeyFile)
+	if err != nil {
+		return err
+	}
+	if keyring.IsDev() && cfg.Env != config.EnvDev {
+		return fmt.Errorf("master key file %s is a development key; refused in %s", cfg.MasterKeyFile, cfg.Env)
+	}
+
 	pool, err := db.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
@@ -130,6 +151,8 @@ func withDeps(ctx context.Context, logOut io.Writer, service string, fn func(con
 	deps := server.Deps{
 		Metrics:   telemetry.NewMetrics(),
 		Readiness: telemetry.NewReadiness(readinessTimeout),
+		Keyring:   keyring,
+		Pool:      pool,
 	}
 	deps.Metrics.Registry.MustRegister(pool.Collectors()...)
 	deps.Readiness.Add("postgres", pool.Ping)

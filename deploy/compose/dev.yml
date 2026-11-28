@@ -18,6 +18,7 @@ x-iam-env: &iam-env
   IAM_DB_URL: postgres://iam_app:iam_app@postgres:5432/iam?sslmode=disable
   IAM_MIGRATE_DB_URL: postgres://iam:iam@postgres:5432/iam?sslmode=disable
   IAM_REDIS_URL: redis://redis:6379/0
+  IAM_MASTER_KEY_FILE: /run/secrets/iam_master_key
 
 # Both services carry the build so `up --build` never tries to pull iam:dev
 # from a registry; the second build is fully cached.
@@ -34,6 +35,7 @@ x-iam-service: &iam-service
   # that flag is set. The process already runs as non-root with no
   # capabilities, and the distroless image has no setuid binaries.
   environment: *iam-env
+  secrets: [iam_master_key]
   depends_on:
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
@@ -112,6 +114,11 @@ services:
 
   # The SMS sink arrives with the Notifier in M3 (phone Identifier + SMS OTP
   # ticket), together with the SMS adapter it receives from.
+
+secrets:
+  # Dev-only key (marked DEV ONLY, refused outside IAM_ENV=dev).
+  iam_master_key:
+    file: ./dev-master-key
 
 volumes:
   pgdata:

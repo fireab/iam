@@ -39,6 +39,10 @@ type Config struct {
 	// In dev it falls back to DatabaseURL; staging and production require it.
 	MigrateDatabaseURL Secret
 	RedisURL           Secret
+	// MasterKeyFile is the path of the master key file (a Docker secret).
+	// The key itself is never read from an environment variable
+	// (docs/08-security.md §3).
+	MasterKeyFile string
 }
 
 // Log configures the process logger.
@@ -71,9 +75,13 @@ func load(getenv func(string) string, readFile func(string) ([]byte, error)) (Co
 		DatabaseURL:        Secret(r.lookup("IAM_DB_URL", "")),
 		MigrateDatabaseURL: Secret(r.lookup("IAM_MIGRATE_DB_URL", "")),
 		RedisURL:           Secret(r.lookup("IAM_REDIS_URL", "")),
+		MasterKeyFile:      getenv("IAM_MASTER_KEY_FILE"),
 	}
 	if cfg.Issuer == "" && env == EnvDev {
 		cfg.Issuer = "http://localhost:8080"
+	}
+	if cfg.MasterKeyFile == "" {
+		cfg.MasterKeyFile = "/run/secrets/iam_master_key"
 	}
 	if !cfg.MigrateDatabaseURL.IsSet() && env == EnvDev {
 		cfg.MigrateDatabaseURL = cfg.DatabaseURL

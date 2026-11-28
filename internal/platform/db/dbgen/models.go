@@ -3,3 +3,68 @@
 //   sqlc v1.31.1
 
 package dbgen
+
+import (
+	"database/sql/driver"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type KeyStatus string
+
+const (
+	KeyStatusNext    KeyStatus = "next"
+	KeyStatusActive  KeyStatus = "active"
+	KeyStatusRetired KeyStatus = "retired"
+	KeyStatusRevoked KeyStatus = "revoked"
+)
+
+func (e *KeyStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = KeyStatus(s)
+	case string:
+		*e = KeyStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for KeyStatus: %T", src)
+	}
+	return nil
+}
+
+type NullKeyStatus struct {
+	KeyStatus KeyStatus
+	Valid     bool // Valid is true if KeyStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullKeyStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.KeyStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.KeyStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullKeyStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.KeyStatus), nil
+}
+
+type SigningKey struct {
+	ID               uuid.UUID
+	Kid              string
+	Alg              string
+	PublicJwk        []byte
+	PrivateEnc       []byte
+	MasterKeyVersion int32
+	Status           KeyStatus
+	ActivatedAt      pgtype.Timestamptz
+	RetiredAt        pgtype.Timestamptz
+	CreatedAt        pgtype.Timestamptz
+}

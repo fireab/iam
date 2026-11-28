@@ -51,7 +51,7 @@ migrate: build ## Apply migrations to the dev database (CMD=status|down|version 
 	IAM_ENV=dev IAM_LOG_FORMAT=text IAM_MIGRATE_DB_URL="$(DEV_ADMIN_DB_URL)" ./bin/iam migrate $(or $(CMD),up)
 
 run: build ## Run the server locally
-	IAM_ENV=dev IAM_LOG_FORMAT=text IAM_DB_URL="$(DEV_DB_URL)" IAM_REDIS_URL="$(DEV_REDIS_URL)" ./bin/iam serve
+	IAM_ENV=dev IAM_LOG_FORMAT=text IAM_DB_URL="$(DEV_DB_URL)" IAM_REDIS_URL="$(DEV_REDIS_URL)" IAM_MASTER_KEY_FILE=deploy/compose/dev-master-key ./bin/iam serve
 
 image: ## Build the iam container image (iam:dev)
 	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t iam:dev .
