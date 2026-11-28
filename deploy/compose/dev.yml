@@ -27,7 +27,10 @@ x-iam-service: &iam-service
   read_only: true
   user: "65532:65532"
   cap_drop: [ALL]
-  security_opt: ["no-new-privileges:true"]
+  # No "no-new-privileges" here: with Docker installed as a snap, its AppArmor
+  # confinement makes exec fail ("exec /iam: operation not permitted") when
+  # that flag is set. The process already runs as non-root with no
+  # capabilities, and the distroless image has no setuid binaries.
   environment: *iam-env
   depends_on:
     postgres: { condition: service_healthy }
