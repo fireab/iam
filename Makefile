@@ -4,7 +4,7 @@ LDFLAGS := -s -w \
 	-X github.com/fireab/iam/internal/buildinfo.Version=$(VERSION) \
 	-X github.com/fireab/iam/internal/buildinfo.Commit=$(COMMIT)
 
-.PHONY: build test race vet lint fmt tidy run clean
+.PHONY: build test race vet lint fmt tidy run image up down logs clean
 
 build: ## Build bin/iam
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/iam ./cmd/iam
@@ -31,6 +31,18 @@ tidy: ## Tidy go.mod and go.sum
 
 run: build ## Run the server locally
 	IAM_ENV=dev IAM_LOG_FORMAT=text ./bin/iam serve
+
+image: ## Build the iam container image (iam:dev)
+	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t iam:dev .
+
+up: ## Start the local stack (iam, worker, Postgres, Redis, Mailpit)
+	docker compose -f deploy/compose/dev.yml up --build -d
+
+down: ## Stop the local stack (add V=1 to also delete the database volume)
+	docker compose -f deploy/compose/dev.yml down $(if $(V),-v,)
+
+logs: ## Follow the local stack logs
+	docker compose -f deploy/compose/dev.yml logs -f
 
 clean: ## Remove build output
 	rm -rf bin

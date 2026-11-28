@@ -1,0 +1,12 @@
+# Keep the build context small and free of local secrets.
+.git
+bin/
+dist/
+docs/
+.agents/
+.claude/
+*.md
+.env
+.env.*
+deploy/compose/secrets/
+coverage.out
