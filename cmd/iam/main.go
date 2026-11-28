@@ -20,6 +20,7 @@ import (
 
 	"github.com/fireab/iam/internal/buildinfo"
 	"github.com/fireab/iam/internal/platform/config"
+	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/logging"
 	"github.com/fireab/iam/internal/platform/telemetry"
 	"github.com/fireab/iam/internal/server"
@@ -44,9 +45,6 @@ func main() {
 // usage text and exit 2.
 var errUsage = errors.New("usage error")
 
-// errNotImplemented marks commands that exist but are not built yet.
-var errNotImplemented = errors.New("not implemented yet")
-
 // run dispatches a subcommand and returns the process exit code.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -61,7 +59,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "worker":
 		err = runWorker(ctx, stderr, rest)
 	case "migrate":
-		err = fmt.Errorf("migrate: %w (lands with the M0 PostgreSQL access layer ticket)", errNotImplemented)
+		err = migrate(ctx, stdout, stderr, rest)
 	case "health":
 		err = server.HealthCheck(ctx, rest)
 	case "version":
@@ -90,21 +88,22 @@ const readinessTimeout = 2 * time.Second
 
 // serve runs the HTTP server.
 func serve(ctx context.Context, logOut io.Writer, args []string) error {
-	return withTelemetry(ctx, logOut, "iam", func(cfg config.Config, deps server.Deps) error {
+	return withDeps(ctx, logOut, "iam", func(cfg config.Config, deps server.Deps) error {
 		return server.Run(ctx, cfg, deps, args)
 	})
 }
 
 // runWorker runs the background worker.
 func runWorker(ctx context.Context, logOut io.Writer, args []string) error {
-	return withTelemetry(ctx, logOut, "iam-worker", func(cfg config.Config, deps server.Deps) error {
+	return withDeps(ctx, logOut, "iam-worker", func(cfg config.Config, deps server.Deps) error {
 		return worker.Run(ctx, cfg, deps, args)
 	})
 }
 
-// withTelemetry loads config, installs logging and tracing, builds the shared
-// metrics and readiness, runs fn, then flushes traces.
-func withTelemetry(ctx context.Context, logOut io.Writer, service string, fn func(config.Config, server.Deps) error) error {
+// withDeps builds what serve and worker share: config, logging, tracing,
+// the database pool, metrics and readiness. It runs fn, then closes the pool
+// and flushes traces.
+func withDeps(ctx context.Context, logOut io.Writer, service string, fn func(config.Config, server.Deps) error) error {
 	cfg, err := setup(logOut)
 	if err != nil {
 		return err
@@ -121,10 +120,31 @@ func withTelemetry(ctx context.Context, logOut io.Writer, service string, fn fun
 		}
 	}()
 
-	return fn(cfg, server.Deps{
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	deps := server.Deps{
 		Metrics:   telemetry.NewMetrics(),
 		Readiness: telemetry.NewReadiness(readinessTimeout),
-	})
+	}
+	deps.Metrics.Registry.MustRegister(pool.Collectors()...)
+	deps.Readiness.Add("postgres", pool.Ping)
+	return fn(cfg, deps)
+}
+
+// migrate implements `iam migrate <up|down|status|version>`.
+func migrate(ctx context.Context, stdout, logOut io.Writer, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("%w: migrate needs one of %v", errUsage, db.MigrateCommands)
+	}
+	cfg, err := setup(logOut)
+	if err != nil {
+		return err
+	}
+	return db.Migrate(ctx, cfg.MigrateDatabaseURL, args[0], stdout)
 }
 
 // setup loads the configuration and installs the process logger as the slog

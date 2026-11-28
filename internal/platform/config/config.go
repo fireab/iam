@@ -33,7 +33,11 @@ type Config struct {
 	// registered, so production requires it explicitly (docs/12-plan.md, Q6).
 	Issuer      string
 	Log         Log
+	// DatabaseURL is the application role (RLS enforced, not the table owner).
 	DatabaseURL Secret
+	// MigrateDatabaseURL is the migrator role (owner, DDL) for `iam migrate`.
+	// In dev it falls back to DatabaseURL; staging and production require it.
+	MigrateDatabaseURL Secret
 	RedisURL    Secret
 }
 
@@ -64,11 +68,15 @@ func load(getenv func(string) string, readFile func(string) ([]byte, error)) (Co
 			Level:  strings.ToLower(r.lookup("IAM_LOG_LEVEL", "info")),
 			Format: strings.ToLower(r.lookup("IAM_LOG_FORMAT", "json")),
 		},
-		DatabaseURL: Secret(r.lookup("IAM_DB_URL", "")),
+		DatabaseURL:        Secret(r.lookup("IAM_DB_URL", "")),
+		MigrateDatabaseURL: Secret(r.lookup("IAM_MIGRATE_DB_URL", "")),
 		RedisURL:    Secret(r.lookup("IAM_REDIS_URL", "")),
 	}
 	if cfg.Issuer == "" && env == EnvDev {
 		cfg.Issuer = "http://localhost:8080"
+	}
+	if !cfg.MigrateDatabaseURL.IsSet() && env == EnvDev {
+		cfg.MigrateDatabaseURL = cfg.DatabaseURL
 	}
 
 	if err := errors.Join(r.err, cfg.validate()); err != nil {

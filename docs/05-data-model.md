@@ -540,21 +540,31 @@ SET LOCAL app.tenant_id = '<uuid>';   -- tenant-scoped requests
 SET LOCAL app.scope     = 'tenant';   -- or 'platform' / 'account'
 ```
 
-Policy applied to every table with a `tenant_id`:
+Policy applied to every table with a `tenant_id`. The predicate lives in one
+function, `public.tenant_visible()`, created by the baseline migration
+(`db/migrations/00001_baseline.sql`) together with `public.app_scope()` and
+`public.app_tenant_id()`:
 
 ```sql
 ALTER TABLE memberships ENABLE ROW LEVEL SECURITY;
 ALTER TABLE memberships FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON memberships
-  USING (
-    current_setting('app.scope', true) IN ('platform','account')
-    OR tenant_id = current_setting('app.tenant_id', true)::uuid
-  );
+  USING (public.tenant_visible(tenant_id))
+  WITH CHECK (public.tenant_visible(tenant_id));
+
+-- tenant_visible(t) is:
+--   app_scope() IN ('platform','account')
+--   OR (app_scope() = 'tenant' AND t = app_tenant_id())
 ```
+
+An unset scope or tenant matches nothing, and `WITH CHECK` stops a Tenant
+from writing another Tenant's rows. The application sets both with
+`set_config(..., true)` (parameterised `SET LOCAL`) through
+`db.Pool.InTenantTx`, `InAccountTx` and `InPlatformTx`.
 
 - `account` scope (account portal, login) is limited in the app layer to rows of the signed-in Account.
 - `platform` scope is set only by the Platform console / worker code paths, which are audited.
-- Database roles: `iam_app` (RLS enforced; no UPDATE/DELETE on `audit_events`), `iam_worker` (same plus the purge jobs), `iam_migrator` (DDL). The application never connects as a superuser or as the table owner.
+- Database roles: `iam_app` (RLS enforced; no UPDATE/DELETE on `audit_events`), `iam_worker` (same plus the purge jobs), `iam_migrator` (DDL). The application never connects as a superuser or as the table owner. `serve`/`worker` use `IAM_DB_URL` (app role) and `iam migrate` uses `IAM_MIGRATE_DB_URL` (migrator). The dev stack creates `iam_app` in `deploy/compose/postgres-init/`; production roles are provisioned with the production deployment (M8).
 - A tenant-scoped API listing users **joins through `memberships`** (which RLS filters) to `accounts`, so a Tenant never sees Accounts that are not its Members.
 
 ## 4. Redis keys
