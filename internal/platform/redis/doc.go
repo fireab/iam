@@ -1,2 +1,2 @@
-// Package redis is part of the platform layer (config, db, redis, telemetry, crypto) shared by every module.
+// Package redis owns the Redis/Valkey client and the key conventions for disposable hot state (docs/05-data-model.md, Redis keys).
 package redis

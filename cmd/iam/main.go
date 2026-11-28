@@ -24,12 +24,22 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go func() {
+		// After the first signal, restore default handling so a second
+		// Ctrl-C or SIGTERM kills the process instead of waiting for shutdown.
+		<-ctx.Done()
+		stop()
+	}()
 
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// errUsage marks errors caused by wrong command-line usage.
+// errUsage marks errors caused by wrong command-line usage; they print the
+// usage text and exit 2.
 var errUsage = errors.New("usage error")
+
+// errNotImplemented marks commands that exist but are not built yet.
+var errNotImplemented = errors.New("not implemented yet")
 
 // run dispatches a subcommand and returns the process exit code.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -45,11 +55,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "worker":
 		err = worker.Run(ctx, rest)
 	case "migrate":
-		err = fmt.Errorf("%w: migrate is not implemented yet (M0: PostgreSQL access layer)", errUsage)
+		err = fmt.Errorf("migrate: %w (lands with the M0 PostgreSQL access layer ticket)", errNotImplemented)
 	case "health":
 		err = server.HealthCheck(ctx, rest)
 	case "version":
-		fmt.Fprintln(stdout, buildinfo.String())
+		_, _ = fmt.Fprintln(stdout, buildinfo.String())
 	case "help", "-h", "--help":
 		printUsage(stdout)
 	default:
@@ -60,17 +70,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case err == nil:
 		return 0
 	case errors.Is(err, errUsage):
-		fmt.Fprintln(stderr, "iam:", err)
+		_, _ = fmt.Fprintln(stderr, "iam:", err)
 		printUsage(stderr)
 		return 2
 	default:
-		fmt.Fprintln(stderr, "iam:", err)
+		_, _ = fmt.Fprintln(stderr, "iam:", err)
 		return 1
 	}
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprint(w, `Usage: iam <command> [flags]
+	_, _ = fmt.Fprint(w, `Usage: iam <command> [flags]
 
 Commands:
   serve     run the HTTP server

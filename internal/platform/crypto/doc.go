@@ -1,2 +1,2 @@
-// Package crypto is part of the platform layer (config, db, redis, telemetry, crypto) shared by every module.
+// Package crypto provides envelope encryption under the master key and the Signer used for token signing keys.
 package crypto

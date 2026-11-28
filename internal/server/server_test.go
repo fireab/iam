@@ -63,3 +63,11 @@ func TestHealthCheckFailsOnNon200(t *testing.T) {
 		t.Fatal("HealthCheck succeeded on 503, want error")
 	}
 }
+
+func TestSecurityHeaders(t *testing.T) {
+	rec := httptest.NewRecorder()
+	NewHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, LivenessPath, nil))
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+}

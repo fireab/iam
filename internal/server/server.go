@@ -15,15 +15,23 @@ import (
 )
 
 const (
-	defaultAddr     = ":8080"
-	shutdownTimeout = 15 * time.Second
+	// DefaultPort is the HTTP port `iam serve` listens on and `iam health`
+	// calls by default, so the bare `/iam health` container healthcheck works.
+	DefaultPort = "8080"
+
+	// LivenessPath answers 200 while the process can serve HTTP.
+	LivenessPath = "/health/live"
+
+	// shutdownTimeout stays under Docker's default 10s stop grace period,
+	// so in-flight requests finish before the container is killed.
+	shutdownTimeout = 8 * time.Second
 )
 
 // Run starts the HTTP server and blocks until ctx is cancelled, then shuts
 // down gracefully, letting in-flight requests finish within shutdownTimeout.
 func Run(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	addr := fs.String("addr", defaultAddr, "listen address")
+	addr := fs.String("addr", ":"+DefaultPort, "listen address")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -73,37 +81,19 @@ func serve(ctx context.Context, ln net.Listener, h http.Handler) error {
 // NewHandler builds the root HTTP handler.
 func NewHandler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET "+LivenessPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	return mux
+	return securityHeaders(mux)
 }
 
-// HealthCheck implements `iam health`: it calls the liveness endpoint of a
-// server and fails if it does not answer 200. Used as the container
-// healthcheck, so it must not need a shell or curl in the image.
-func HealthCheck(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("health", flag.ContinueOnError)
-	url := fs.String("url", "http://127.0.0.1:8080/health/live", "health endpoint to call")
-	timeout := fs.Duration("timeout", 3*time.Second, "request timeout")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, *timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, *url, nil)
-	if err != nil {
-		return fmt.Errorf("build health request: %w", err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("health check: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("health check: %s answered %d", *url, resp.StatusCode)
-	}
-	return nil
+// securityHeaders sets the response headers every endpoint carries
+// (docs/08-security.md). Surface-specific headers such as CSP are added by
+// the UI handlers.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
 }

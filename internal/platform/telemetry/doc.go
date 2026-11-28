@@ -1,2 +1,2 @@
-// Package telemetry is part of the platform layer (config, db, redis, telemetry, crypto) shared by every module.
+// Package telemetry sets up OpenTelemetry tracing and Prometheus metrics, and serves the health and readiness endpoints' checks.
 package telemetry

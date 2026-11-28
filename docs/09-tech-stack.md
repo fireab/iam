@@ -82,6 +82,9 @@ iam/
 │   ├── notify/              # Notifier, templates, email/SMS adapters
 │   ├── httpapi/             # Management API handlers (generated + impl)
 │   ├── web/                 # htmx handlers: login, account, console, platform
+│   ├── server/              # `iam serve`: HTTP server lifecycle, route wiring, `iam health`
+│   ├── worker/              # `iam worker`: background job runner
+│   ├── buildinfo/           # version and commit stamped at build time
 │   └── platform/            # config, db, redis, telemetry, crypto (envelope)
 ├── api/openapi.yaml
 ├── db/migrations/  db/queries/
