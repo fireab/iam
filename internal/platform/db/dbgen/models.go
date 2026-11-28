@@ -7,6 +7,7 @@ package dbgen
 import (
 	"database/sql/driver"
 	"fmt"
+	"net/netip"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -54,6 +55,48 @@ func (ns NullKeyStatus) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.KeyStatus), nil
+}
+
+type AuditEvent struct {
+	ID               uuid.UUID
+	OccurredAt       pgtype.Timestamptz
+	ChainKey         string
+	Seq              int64
+	TenantID         uuid.NullUUID
+	ActorType        string
+	ActorID          uuid.NullUUID
+	Action           string
+	TargetType       pgtype.Text
+	TargetID         uuid.NullUUID
+	SubjectAccountID uuid.NullUUID
+	Result           string
+	Reason           pgtype.Text
+	Ip               *netip.Addr
+	UserAgent        pgtype.Text
+	Details          []byte
+	PrevHash         []byte
+	Hash             []byte
+}
+
+type AuditEventsDefault struct {
+	ID               uuid.UUID
+	OccurredAt       pgtype.Timestamptz
+	ChainKey         string
+	Seq              int64
+	TenantID         uuid.NullUUID
+	ActorType        string
+	ActorID          uuid.NullUUID
+	Action           string
+	TargetType       pgtype.Text
+	TargetID         uuid.NullUUID
+	SubjectAccountID uuid.NullUUID
+	Result           string
+	Reason           pgtype.Text
+	Ip               *netip.Addr
+	UserAgent        pgtype.Text
+	Details          []byte
+	PrevHash         []byte
+	Hash             []byte
 }
 
 type SigningKey struct {
