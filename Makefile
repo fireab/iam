@@ -14,6 +14,7 @@ SQLC_VERSION          ?= v1.31.1
 # the owner role for migrate and the integration tests (they create databases).
 DEV_DB_URL       ?= postgres://iam_app:iam_app@localhost:5432/iam?sslmode=disable
 DEV_ADMIN_DB_URL ?= postgres://iam:iam@localhost:5432/iam?sslmode=disable
+DEV_REDIS_URL    ?= redis://localhost:6379/0
 
 .PHONY: build test race test-integration vet lint fmt tidy generate migrate run image up down logs clean
 
@@ -27,7 +28,7 @@ race: ## Run unit tests with the race detector
 	go test -race ./...
 
 test-integration: ## Run all tests including PostgreSQL integration tests (needs `make up`)
-	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" go test -race -count=1 ./...
+	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" go test -race -count=1 ./...
 
 vet: ## Run go vet
 	go vet ./...
@@ -50,7 +51,7 @@ migrate: build ## Apply migrations to the dev database (CMD=status|down|version 
 	IAM_ENV=dev IAM_LOG_FORMAT=text IAM_MIGRATE_DB_URL="$(DEV_ADMIN_DB_URL)" ./bin/iam migrate $(or $(CMD),up)
 
 run: build ## Run the server locally
-	IAM_ENV=dev IAM_LOG_FORMAT=text IAM_DB_URL="$(DEV_DB_URL)" ./bin/iam serve
+	IAM_ENV=dev IAM_LOG_FORMAT=text IAM_DB_URL="$(DEV_DB_URL)" IAM_REDIS_URL="$(DEV_REDIS_URL)" ./bin/iam serve
 
 image: ## Build the iam container image (iam:dev)
 	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t iam:dev .

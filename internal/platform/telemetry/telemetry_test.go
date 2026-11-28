@@ -107,3 +107,22 @@ func TestSetupTracingWithoutExporter(t *testing.T) {
 		t.Fatalf("shutdown: %v", err)
 	}
 }
+
+func TestOptionalCheckDegradesButStaysReady(t *testing.T) {
+	r := NewReadiness(time.Second)
+	r.Add("postgres", func(context.Context) error { return nil })
+	r.AddOptional("redis", func(context.Context) error { return errors.New("connection refused") })
+
+	rec := httptest.NewRecorder()
+	r.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200 when only an optional check fails", rec.Code)
+	}
+	var body readinessResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Status != "degraded" || body.Checks["redis"] != "fail" || body.Checks["postgres"] != "ok" {
+		t.Errorf("body = %+v", body)
+	}
+}
