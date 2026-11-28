@@ -10,6 +10,10 @@ const (
 	// LockSigningKeys serialises signing key creation and rotation.
 	LockSigningKeys int32 = 1
 
+	// Scheduled worker jobs: one lock per job, taken with try-lock.
+	LockJobAuditPartitions int32 = 2
+	LockJobOutboxPurge     int32 = 3
+
 	// LockNamespaceAudit is the namespace of per-chain audit locks; the
 	// second key is hashtext(chain_key), so chains get their own space.
 	LockNamespaceAudit int32 = 0x1A4E

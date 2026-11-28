@@ -155,7 +155,8 @@ type LockAuditChainParams struct {
 	ChainKey  string
 }
 
-// Serialises appends to one chain for the rest of the transaction.
+// Serialises appends to one chain for the rest of the transaction. Chains
+// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 func (q *Queries) LockAuditChain(ctx context.Context, arg LockAuditChainParams) error {
 	_, err := q.db.Exec(ctx, lockAuditChain, arg.Namespace, arg.ChainKey)
 	return err

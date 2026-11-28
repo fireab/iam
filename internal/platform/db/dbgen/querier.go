@@ -6,29 +6,45 @@ package dbgen
 
 import (
 	"context"
+
+	"github.com/google/uuid"
 )
 
 type Querier interface {
 	// Takes an advisory lock for the rest of the transaction (keys: db/locks.go).
 	AdvisoryXactLock(ctx context.Context, arg AdvisoryXactLockParams) error
+	// Due, undelivered events, locked for this transaction. SKIP LOCKED lets
+	// several workers claim disjoint batches.
+	ClaimOutboxEvents(ctx context.Context, batchSize int32) ([]ClaimOutboxEventsRow, error)
 	// The RLS scope and Active Tenant of the current transaction (for tests and
 	// diagnostics). Both are empty strings when unset.
 	CurrentScope(ctx context.Context) (CurrentScopeRow, error)
+	EnsureAuditPartitions(ctx context.Context, monthsAhead int32) error
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
 	GetAuditChainHead(ctx context.Context, chainKey string) (GetAuditChainHeadRow, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
+	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) error
 	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) error
 	// One page of a chain in sequence order, for verification.
 	ListAuditChain(ctx context.Context, arg ListAuditChainParams) ([]AuditEvent, error)
 	// Keys whose public part belongs in JWKS: announced, signing, or retired
 	// within the window in which tokens they signed can still be valid.
 	ListPublishedSigningKeys(ctx context.Context, retiredWindowSeconds float64) ([]ListPublishedSigningKeysRow, error)
-	// Serialises appends to one chain for the rest of the transaction.
+	// Serialises appends to one chain for the rest of the transaction. Chains
+	// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
+	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error
+	MarkOutboxProcessed(ctx context.Context, id uuid.UUID) error
+	// Age of the oldest undelivered event, 0 when none (iam_outbox_lag_seconds).
+	OutboxLagSeconds(ctx context.Context) (float64, error)
 	// Makes the oldest announced key active (used when no key is active).
 	PromoteNextSigningKey(ctx context.Context) (string, error)
+	// Retention: processed events are deleted after the given age (docs/05 §5).
+	PurgeProcessedOutbox(ctx context.Context, olderThanSeconds float64) (int64, error)
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
+	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
+	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
 }
 
 var _ Querier = (*Queries)(nil)
