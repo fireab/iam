@@ -8,6 +8,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Querier interface {
@@ -16,6 +17,7 @@ type Querier interface {
 	// Due, undelivered events, locked for this transaction. SKIP LOCKED lets
 	// several workers claim disjoint batches.
 	ClaimOutboxEvents(ctx context.Context, batchSize int32) ([]ClaimOutboxEventsRow, error)
+	CountDeadOutbox(ctx context.Context) (int64, error)
 	// The RLS scope and Active Tenant of the current transaction (for tests and
 	// diagnostics). Both are empty strings when unset.
 	CurrentScope(ctx context.Context) (CurrentScopeRow, error)
@@ -25,6 +27,7 @@ type Querier interface {
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) error
 	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) error
+	JobLastRun(ctx context.Context, name string) (pgtype.Timestamptz, error)
 	// One page of a chain in sequence order, for verification.
 	ListAuditChain(ctx context.Context, arg ListAuditChainParams) ([]AuditEvent, error)
 	// Keys whose public part belongs in JWKS: announced, signing, or retired
@@ -39,8 +42,12 @@ type Querier interface {
 	OutboxLagSeconds(ctx context.Context) (float64, error)
 	// Makes the oldest announced key active (used when no key is active).
 	PromoteNextSigningKey(ctx context.Context) (string, error)
-	// Retention: processed events are deleted after the given age (docs/05 §5).
-	PurgeProcessedOutbox(ctx context.Context, olderThanSeconds float64) (int64, error)
+	// Retention (docs/05 §5): processed events after the first age, dead-lettered
+	// events after the second.
+	PurgeProcessedOutbox(ctx context.Context, arg PurgeProcessedOutboxParams) (int64, error)
+	RecordJobRun(ctx context.Context, name string) error
+	// Puts a dead-lettered event back in the queue (03 §9: "can be replayed").
+	ReplayOutboxEvent(ctx context.Context, id uuid.UUID) (int64, error)
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).

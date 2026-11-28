@@ -18,8 +18,9 @@ import (
 )
 
 // Run runs the outbox dispatcher, the scheduled jobs and the internal
-// listener (/metrics, /health/*) until ctx is cancelled, then waits for the
-// dispatcher to finish its current batch.
+// listener (/metrics, /health/*) until ctx is cancelled. It then lets the
+// dispatcher finish its current batch and waits for running jobs, so the
+// database pool is not closed under them.
 func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool, args []string) error {
 	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
 	metricsAddr := fs.String("metrics-addr", cfg.MetricsAddr, "internal metrics listen address (overrides IAM_METRICS_ADDR)")
@@ -39,10 +40,11 @@ func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool
 		defer wg.Done()
 		dispatcher.Run(ctx)
 	}()
-	runScheduler(ctx, pool, defaultJobs())
+	waitJobs := runScheduler(ctx, pool, defaultJobs())
 
 	err := server.RunInternal(ctx, *metricsAddr, deps)
 	wg.Wait()
+	waitJobs()
 	slog.Info("worker stopping")
 	return err
 }

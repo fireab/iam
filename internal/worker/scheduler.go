@@ -2,7 +2,9 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,11 +24,14 @@ type Job struct {
 	Run      func(ctx context.Context, tx pgx.Tx) error
 }
 
-// runScheduler runs every job once at start and then on its interval, until
-// ctx is cancelled.
-func runScheduler(ctx context.Context, pool *db.Pool, jobs []Job) {
+// runScheduler checks every job at start and then on its interval, until ctx
+// is cancelled. It returns a function that waits for the job goroutines.
+func runScheduler(ctx context.Context, pool *db.Pool, jobs []Job) (wait func()) {
+	var wg sync.WaitGroup
 	for _, job := range jobs {
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			runJob(ctx, pool, job)
 			ticker := time.NewTicker(job.Interval)
 			defer ticker.Stop()
@@ -40,21 +45,35 @@ func runScheduler(ctx context.Context, pool *db.Pool, jobs []Job) {
 			}
 		}()
 	}
+	return wg.Wait
 }
 
-// runJob runs one job if this worker gets its lock.
+// runJob runs a job if this worker gets its lock and no worker has run it
+// within its interval (last runs are recorded in worker_job_runs), so each
+// job runs once per interval across all workers.
 func runJob(ctx context.Context, pool *db.Pool, job Job) {
 	start := time.Now()
 	ran := false
 	err := pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
-		locked, err := dbgen.New(tx).TryAdvisoryXactLock(ctx, dbgen.TryAdvisoryXactLockParams{
+		q := dbgen.New(tx)
+		locked, err := q.TryAdvisoryXactLock(ctx, dbgen.TryAdvisoryXactLockParams{
 			Namespace: db.LockNamespace, Key: job.LockKey,
 		})
 		if err != nil || !locked {
 			return err
 		}
+		last, err := q.JobLastRun(ctx, job.Name)
+		switch {
+		case err == nil && time.Since(last.Time) < job.Interval-time.Minute:
+			return nil // another worker ran it recently
+		case err != nil && !errors.Is(err, pgx.ErrNoRows):
+			return err
+		}
 		ran = true
-		return job.Run(ctx, tx)
+		if err := job.Run(ctx, tx); err != nil {
+			return err
+		}
+		return q.RecordJobRun(ctx, job.Name)
 	})
 	switch {
 	case err != nil && ctx.Err() == nil:
@@ -64,8 +83,12 @@ func runJob(ctx context.Context, pool *db.Pool, job Job) {
 	}
 }
 
-// outboxRetention is how long processed outbox events are kept (docs/05 §5).
-const outboxRetention = 7 * 24 * time.Hour
+// Outbox retention (docs/05 §5): processed events 7 days, dead-lettered
+// events 30 days (time to inspect and replay them).
+const (
+	outboxRetention     = 7 * 24 * time.Hour
+	outboxDeadRetention = 30 * 24 * time.Hour
+)
 
 // auditMonthsAhead is how many future monthly audit partitions to keep ready.
 const auditMonthsAhead = 3
@@ -82,7 +105,10 @@ func defaultJobs() []Job {
 		{
 			Name: "outbox_purge", LockKey: db.LockJobOutboxPurge, Interval: time.Hour,
 			Run: func(ctx context.Context, tx pgx.Tx) error {
-				n, err := dbgen.New(tx).PurgeProcessedOutbox(ctx, outboxRetention.Seconds())
+				n, err := dbgen.New(tx).PurgeProcessedOutbox(ctx, dbgen.PurgeProcessedOutboxParams{
+					ProcessedOlderThanSeconds: outboxRetention.Seconds(),
+					DeadOlderThanSeconds:      outboxDeadRetention.Seconds(),
+				})
 				if err == nil && n > 0 {
 					slog.InfoContext(ctx, "purged processed outbox events", "count", n)
 				}

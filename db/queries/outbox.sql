@@ -24,6 +24,15 @@ SET attempts = attempts + 1,
     dead_at = CASE WHEN @dead::boolean THEN now() END
 WHERE id = @id;
 
+-- name: ReplayOutboxEvent :execrows
+-- Puts a dead-lettered event back in the queue (03 §9: "can be replayed").
+UPDATE outbox_events
+SET dead_at = NULL, attempts = 0, last_error = NULL, next_attempt_at = now(), created_at = now()
+WHERE id = @id AND dead_at IS NOT NULL;
+
+-- name: CountDeadOutbox :one
+SELECT count(*) AS dead FROM outbox_events WHERE dead_at IS NOT NULL;
+
 -- name: OutboxLagSeconds :one
 -- Age of the oldest undelivered event, 0 when none (iam_outbox_lag_seconds).
 SELECT coalesce(extract(epoch FROM now() - min(created_at)), 0)::float8 AS lag_seconds
@@ -31,9 +40,18 @@ FROM outbox_events
 WHERE processed_at IS NULL AND dead_at IS NULL;
 
 -- name: PurgeProcessedOutbox :execrows
--- Retention: processed events are deleted after the given age (docs/05 §5).
+-- Retention (docs/05 §5): processed events after the first age, dead-lettered
+-- events after the second.
 DELETE FROM outbox_events
-WHERE processed_at < now() - make_interval(secs => @older_than_seconds::float8);
+WHERE processed_at < now() - make_interval(secs => @processed_older_than_seconds::float8)
+   OR dead_at < now() - make_interval(secs => @dead_older_than_seconds::float8);
+
+-- name: JobLastRun :one
+SELECT last_run_at FROM worker_job_runs WHERE name = @name;
+
+-- name: RecordJobRun :exec
+INSERT INTO worker_job_runs (name, last_run_at) VALUES (@name, now())
+ON CONFLICT (name) DO UPDATE SET last_run_at = excluded.last_run_at;
 
 -- name: TryAdvisoryXactLock :one
 -- Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).

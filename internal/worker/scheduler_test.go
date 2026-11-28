@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -88,5 +89,29 @@ func TestJobLockSkipsConcurrentRun(t *testing.T) {
 	runJob(ctx, d.Pool, job)
 	if runs != 1 {
 		t.Fatalf("job ran %d times after release, want 1", runs)
+	}
+}
+
+func TestJobRunsOncePerInterval(t *testing.T) {
+	d := dbtest.New(t)
+	ctx := context.Background()
+	runs := 0
+	job := Job{Name: "hourly", LockKey: db.LockJobOutboxPurge, Interval: time.Hour, Run: func(context.Context, pgx.Tx) error { runs++; return nil }}
+	// Two workers starting one after the other: only the first runs it.
+	runJob(ctx, d.Pool, job)
+	runJob(ctx, d.Pool, job)
+	if runs != 1 {
+		t.Fatalf("job ran %d times within one interval, want 1", runs)
+	}
+}
+
+func TestAuditPartitionArgumentIsBounded(t *testing.T) {
+	d := dbtest.New(t)
+	err := d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `SELECT audit_ensure_partitions(100000)`)
+		return err
+	})
+	if err == nil {
+		t.Fatal("audit_ensure_partitions accepted 100000 months")
 	}
 }

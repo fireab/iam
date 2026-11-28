@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -75,7 +76,7 @@ func TestDeliverCommittedOnly(t *testing.T) {
 
 	var got []Delivery
 	disp := NewDispatcher(d.Pool)
-	disp.Handle("membership.created", func(_ context.Context, del Delivery) error {
+	disp.Handle("membership.created", func(_ context.Context, _ pgx.Tx, del Delivery) error {
 		got = append(got, del)
 		return nil
 	})
@@ -106,8 +107,10 @@ func TestRetryAndDeadLetter(t *testing.T) {
 	panicky := publish(t, d, tenant, "panics", true)
 
 	disp := NewDispatcher(d.Pool)
-	disp.Handle("webhook.send", func(context.Context, Delivery) error { return errors.New("receiver 503") })
-	disp.Handle("panics", func(context.Context, Delivery) error { panic("bug") })
+	disp.Handle("webhook.send", func(context.Context, pgx.Tx, Delivery) error {
+		return errors.New("receiver 503 from https://hook:s3cret@example.com/x?token=abc")
+	})
+	disp.Handle("panics", func(context.Context, pgx.Tx, Delivery) error { panic("bug") })
 	if n, err := disp.DispatchOnce(ctx); err != nil || n != 3 {
 		t.Fatalf("dispatch = %d, %v", n, err)
 	}
@@ -117,22 +120,89 @@ func TestRetryAndDeadLetter(t *testing.T) {
 			t.Errorf("row %s = %+v, want a retry with %q", id, r, wantErr)
 		}
 	}
+	if r, _ := row(t, d, failing); strings.Contains(r.lastError, "s3cret") || strings.Contains(r.lastError, "token=abc") {
+		t.Errorf("last_error stores credentials: %q", r.lastError)
+	}
 	// Not due yet: the backoff keeps them out of the next batch.
 	if n, _ := disp.DispatchOnce(ctx); n != 0 {
 		t.Errorf("retried %d events before their backoff elapsed", n)
 	}
 
-	// With the last attempt reached, a failure dead-letters the event.
+	// Past the retry window, a failure dead-letters the event; Replay
+	// queues it again.
 	d2 := dbtest.New(t)
 	last := publish(t, d2, tenant, "webhook.send", true)
-	disp2 := NewDispatcher(d2.Pool)
-	disp2.MaxAttempts = 1
-	disp2.Handle("webhook.send", func(context.Context, Delivery) error { return errors.New("still down") })
+	disp2 := NewDispatcher(d2.Pool, WithRetryWindow(time.Nanosecond))
+	disp2.Handle("webhook.send", func(context.Context, pgx.Tx, Delivery) error { return errors.New("still down") })
 	if _, err := disp2.DispatchOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ := row(t, d2, last); !r.dead || r.processed {
-		t.Errorf("row after max attempts = %+v, want dead", r)
+		t.Errorf("row after retry window = %+v, want dead", r)
+	}
+	err := d2.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		ok, err := Replay(ctx, tx, last)
+		if err == nil && !ok {
+			err = errors.New("replay found no dead event")
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := row(t, d2, last); r.dead || r.attempts != 0 {
+		t.Errorf("row after replay = %+v, want queued again", r)
+	}
+}
+
+func TestHandlerWritesCommitWithDelivery(t *testing.T) {
+	d := dbtest.New(t)
+	ctx := context.Background()
+	tenant := uuid.New()
+	ok := publish(t, d, tenant, "fanout", true)
+	bad := publish(t, d, tenant, "fanout.fails", true)
+
+	disp := NewDispatcher(d.Pool)
+	fanout := func(fail bool) Handler {
+		return func(ctx context.Context, tx pgx.Tx, del Delivery) error {
+			// The handler's writes go through the dispatch transaction.
+			if _, err := Publish(ctx, tx, Event{TenantID: del.TenantID, Type: "child", Payload: del.ID}); err != nil {
+				return err
+			}
+			if fail {
+				return errors.New("downstream failed")
+			}
+			return nil
+		}
+	}
+	disp.Handle("fanout", fanout(false))
+	disp.Handle("fanout.fails", fanout(true))
+	if _, err := disp.DispatchOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var children int
+	_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE type = 'child'`).Scan(&children)
+	})
+	if children != 1 {
+		t.Errorf("%d child events, want 1 (only the successful handler's write)", children)
+	}
+	if r, _ := row(t, d, ok); !r.processed {
+		t.Error("successful fan-out not marked processed")
+	}
+	if r, _ := row(t, d, bad); r.processed || r.attempts != 1 {
+		t.Errorf("failed fan-out = %+v", r)
+	}
+}
+
+func TestSafeError(t *testing.T) {
+	long := strings.Repeat("é", 400) // 800 bytes; a byte cut would split a rune
+	got := safeError(errors.New(long))
+	if len(got) > maxErrorLen || !utf8.ValidString(got) {
+		t.Fatalf("safeError: %d bytes, valid=%v", len(got), utf8.ValidString(got))
+	}
+	if s := safeError(errors.New("bad \xff byte")); !utf8.ValidString(s) {
+		t.Fatalf("invalid UTF-8 kept: %q", s)
 	}
 }
 
@@ -147,7 +217,7 @@ func TestConcurrentDispatchersDeliverOnce(t *testing.T) {
 
 	var mu sync.Mutex
 	seen := map[uuid.UUID]int{}
-	handler := func(_ context.Context, del Delivery) error {
+	handler := func(_ context.Context, _ pgx.Tx, del Delivery) error {
 		mu.Lock()
 		seen[del.ID]++
 		mu.Unlock()
@@ -158,8 +228,7 @@ func TestConcurrentDispatchersDeliverOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			disp := NewDispatcher(d.Pool)
-			disp.BatchSize = 7
+			disp := NewDispatcher(d.Pool, WithBatchSize(7))
 			disp.Handle("membership.created", handler)
 			for {
 				n, err := disp.DispatchOnce(ctx)

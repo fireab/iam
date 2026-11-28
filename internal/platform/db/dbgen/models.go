@@ -124,3 +124,8 @@ type SigningKey struct {
 	RetiredAt        pgtype.Timestamptz
 	CreatedAt        pgtype.Timestamptz
 }
+
+type WorkerJobRun struct {
+	Name      string
+	LastRunAt pgtype.Timestamptz
+}

@@ -165,6 +165,11 @@ var (
 	bearerRE = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9\-._~+/]+=*`)
 )
 
+// Scrub removes credentials embedded in free text (URL userinfo, token and
+// code parameters, bearer values). Use it before storing text that may
+// contain them, such as errors from outbound calls.
+func Scrub(s string) string { return scrub(s) }
+
 // scrub removes credentials embedded in free text.
 func scrub(s string) string {
 	s = userinfoRE.ReplaceAllString(s, "$1:"+Redacted+"@")

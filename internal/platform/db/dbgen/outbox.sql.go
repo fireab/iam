@@ -59,6 +59,17 @@ func (q *Queries) ClaimOutboxEvents(ctx context.Context, batchSize int32) ([]Cla
 	return items, nil
 }
 
+const countDeadOutbox = `-- name: CountDeadOutbox :one
+SELECT count(*) AS dead FROM outbox_events WHERE dead_at IS NOT NULL
+`
+
+func (q *Queries) CountDeadOutbox(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countDeadOutbox)
+	var dead int64
+	err := row.Scan(&dead)
+	return dead, err
+}
+
 const ensureAuditPartitions = `-- name: EnsureAuditPartitions :exec
 SELECT audit_ensure_partitions($1::int)
 `
@@ -88,6 +99,17 @@ func (q *Queries) InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventPa
 		arg.Payload,
 	)
 	return err
+}
+
+const jobLastRun = `-- name: JobLastRun :one
+SELECT last_run_at FROM worker_job_runs WHERE name = $1
+`
+
+func (q *Queries) JobLastRun(ctx context.Context, name string) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, jobLastRun, name)
+	var last_run_at pgtype.Timestamptz
+	err := row.Scan(&last_run_at)
+	return last_run_at, err
 }
 
 const markOutboxFailed = `-- name: MarkOutboxFailed :exec
@@ -143,11 +165,43 @@ func (q *Queries) OutboxLagSeconds(ctx context.Context) (float64, error) {
 const purgeProcessedOutbox = `-- name: PurgeProcessedOutbox :execrows
 DELETE FROM outbox_events
 WHERE processed_at < now() - make_interval(secs => $1::float8)
+   OR dead_at < now() - make_interval(secs => $2::float8)
 `
 
-// Retention: processed events are deleted after the given age (docs/05 §5).
-func (q *Queries) PurgeProcessedOutbox(ctx context.Context, olderThanSeconds float64) (int64, error) {
-	result, err := q.db.Exec(ctx, purgeProcessedOutbox, olderThanSeconds)
+type PurgeProcessedOutboxParams struct {
+	ProcessedOlderThanSeconds float64
+	DeadOlderThanSeconds      float64
+}
+
+// Retention (docs/05 §5): processed events after the first age, dead-lettered
+// events after the second.
+func (q *Queries) PurgeProcessedOutbox(ctx context.Context, arg PurgeProcessedOutboxParams) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeProcessedOutbox, arg.ProcessedOlderThanSeconds, arg.DeadOlderThanSeconds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const recordJobRun = `-- name: RecordJobRun :exec
+INSERT INTO worker_job_runs (name, last_run_at) VALUES ($1, now())
+ON CONFLICT (name) DO UPDATE SET last_run_at = excluded.last_run_at
+`
+
+func (q *Queries) RecordJobRun(ctx context.Context, name string) error {
+	_, err := q.db.Exec(ctx, recordJobRun, name)
+	return err
+}
+
+const replayOutboxEvent = `-- name: ReplayOutboxEvent :execrows
+UPDATE outbox_events
+SET dead_at = NULL, attempts = 0, last_error = NULL, next_attempt_at = now(), created_at = now()
+WHERE id = $1 AND dead_at IS NOT NULL
+`
+
+// Puts a dead-lettered event back in the queue (03 §9: "can be replayed").
+func (q *Queries) ReplayOutboxEvent(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, replayOutboxEvent, id)
 	if err != nil {
 		return 0, err
 	}
