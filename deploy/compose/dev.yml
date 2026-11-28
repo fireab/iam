@@ -35,8 +35,26 @@ x-iam-service: &iam-service
   depends_on:
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
+    migrate: { condition: service_completed_successfully }
 
 services:
+  # One-off: applies migrations before iam and worker start (in production
+  # this runs as its own container with the migrator role, docs/11 §3).
+  migrate:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: iam:dev
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    command: ["migrate", "up"]
+    environment: *iam-env
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres: { condition: service_healthy }
+
   iam:
     <<: *iam-service
     command: ["serve"]

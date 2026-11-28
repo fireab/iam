@@ -8,8 +8,13 @@ LDFLAGS := -s -w \
 GOLANGCI_LINT_VERSION ?= v2.15.0
 GOSEC_VERSION         ?= v2.30.0
 GOVULNCHECK_VERSION   ?= v1.10.0
+SQLC_VERSION          ?= v1.31.1
 
-.PHONY: build test race vet lint fmt tidy run image up down logs clean
+# The dev stack's Postgres (deploy/compose/dev.yml), used by run, migrate and
+# the integration tests.
+DEV_DB_URL ?= postgres://iam:iam@localhost:5432/iam?sslmode=disable
+
+.PHONY: build test race test-integration vet lint fmt tidy generate migrate run image up down logs clean
 
 build: ## Build bin/iam
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/iam ./cmd/iam
@@ -19,6 +24,9 @@ test: ## Run unit tests
 
 race: ## Run unit tests with the race detector
 	go test -race ./...
+
+test-integration: ## Run all tests including PostgreSQL integration tests (needs `make up`)
+	IAM_TEST_DB_URL="$(DEV_DB_URL)" go test -race -count=1 ./...
 
 vet: ## Run go vet
 	go vet ./...
@@ -34,8 +42,14 @@ fmt: ## Format all Go files
 tidy: ## Tidy go.mod and go.sum
 	go mod tidy
 
+generate: ## Regenerate sqlc code from db/queries and db/migrations
+	go run github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION) generate
+
+migrate: build ## Apply migrations to the dev database (CMD=status|down|version to change)
+	IAM_ENV=dev IAM_LOG_FORMAT=text IAM_DB_URL="$(DEV_DB_URL)" ./bin/iam migrate $(or $(CMD),up)
+
 run: build ## Run the server locally
-	IAM_ENV=dev IAM_LOG_FORMAT=text ./bin/iam serve
+	IAM_ENV=dev IAM_LOG_FORMAT=text IAM_DB_URL="$(DEV_DB_URL)" ./bin/iam serve
 
 image: ## Build the iam container image (iam:dev)
 	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t iam:dev .

@@ -19,7 +19,7 @@ func TestRun(t *testing.T) {
 		{name: "unknown command", args: []string{"nope"}, wantCode: 2, wantStderr: `unknown command "nope"`},
 		{name: "version", args: []string{"version"}, wantCode: 0, wantStdout: "iam dev"},
 		{name: "help", args: []string{"help"}, wantCode: 0, wantStdout: "Commands:"},
-		{name: "migrate not implemented", args: []string{"migrate"}, wantCode: 1, wantStderr: "not implemented"},
+		{name: "migrate needs a command", args: []string{"migrate"}, wantCode: 2, wantStderr: "migrate needs one of"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
