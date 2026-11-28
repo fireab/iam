@@ -15,10 +15,16 @@ type Querier interface {
 	// diagnostics). Both are empty strings when unset.
 	CurrentScope(ctx context.Context) (CurrentScopeRow, error)
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
+	GetAuditChainHead(ctx context.Context, chainKey string) (GetAuditChainHeadRow, error)
+	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
 	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) error
+	// One page of a chain in sequence order, for verification.
+	ListAuditChain(ctx context.Context, arg ListAuditChainParams) ([]AuditEvent, error)
 	// Keys whose public part belongs in JWKS: announced, signing, or retired
 	// within the window in which tokens they signed can still be valid.
 	ListPublishedSigningKeys(ctx context.Context, retiredWindowSeconds float64) ([]ListPublishedSigningKeysRow, error)
+	// Serialises appends to one chain for the rest of the transaction.
+	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
 	// Makes the oldest announced key active (used when no key is active).
 	PromoteNextSigningKey(ctx context.Context) (string, error)
 	// The PostgreSQL server version as an integer (160004 = 16.4).
