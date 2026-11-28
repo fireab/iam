@@ -39,7 +39,8 @@ func Run(ctx context.Context, cfg config.Config, args []string) error {
 		return err
 	}
 
-	ln, err := net.Listen("tcp", *addr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", *addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", *addr, err)
 	}

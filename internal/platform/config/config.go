@@ -14,6 +14,7 @@ import (
 // strict checks; dev relaxes them for local work.
 type Environment string
 
+// The supported environments.
 const (
 	EnvDev        Environment = "dev"
 	EnvStaging    Environment = "staging"
