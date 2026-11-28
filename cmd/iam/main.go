@@ -16,10 +16,12 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/fireab/iam/internal/buildinfo"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/logging"
+	"github.com/fireab/iam/internal/platform/telemetry"
 	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/worker"
 )
@@ -55,10 +57,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var err error
 	switch cmd, rest := args[0], args[1:]; cmd {
 	case "serve":
-		var cfg config.Config
-		if cfg, err = setup(stderr); err == nil {
-			err = server.Run(ctx, cfg, rest)
-		}
+		err = serve(ctx, stderr, rest)
 	case "worker":
 		if _, err = setup(stderr); err == nil {
 			err = worker.Run(ctx, rest)
@@ -86,6 +85,34 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "iam:", err)
 		return 1
 	}
+}
+
+// readinessTimeout bounds one /health/ready call across all checks.
+const readinessTimeout = 2 * time.Second
+
+// serve wires telemetry and runs the HTTP server.
+func serve(ctx context.Context, logOut io.Writer, args []string) error {
+	cfg, err := setup(logOut)
+	if err != nil {
+		return err
+	}
+	shutdownTracing, err := telemetry.SetupTracing(ctx, "iam", buildinfo.Version)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdownTracing(flushCtx); err != nil {
+			slog.Warn("tracing shutdown", "err", err)
+		}
+	}()
+
+	deps := server.Deps{
+		Metrics:   telemetry.NewMetrics(),
+		Readiness: telemetry.NewReadiness(readinessTimeout),
+	}
+	return server.Run(ctx, cfg, deps, args)
 }
 
 // setup loads the configuration and installs the process logger as the slog

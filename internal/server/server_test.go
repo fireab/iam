@@ -2,54 +2,120 @@ package server
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/fireab/iam/internal/platform/telemetry"
 )
+
+func testDeps() Deps {
+	return Deps{Metrics: telemetry.NewMetrics(), Readiness: telemetry.NewReadiness(time.Second)}
+}
 
 func TestLiveness(t *testing.T) {
 	rec := httptest.NewRecorder()
-	NewHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health/live", nil))
+	NewHandler(testDeps()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, LivenessPath, nil))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /health/live = %d, want 200", rec.Code)
+		t.Fatalf("GET %s = %d, want 200", LivenessPath, rec.Code)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
 	}
 }
 
 func TestLivenessRejectsOtherMethods(t *testing.T) {
 	rec := httptest.NewRecorder()
-	NewHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/health/live", nil))
+	NewHandler(testDeps()).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, LivenessPath, nil))
 	if rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("POST /health/live = %d, want 405", rec.Code)
+		t.Fatalf("POST %s = %d, want 405", LivenessPath, rec.Code)
 	}
 }
 
-func TestServeShutsDownOnCancel(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+func TestReadinessReflectsChecks(t *testing.T) {
+	deps := testDeps()
+	h := NewHandler(deps)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ReadinessPath, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ready with no checks = %d, want 200", rec.Code)
+	}
+
+	deps.Readiness.Add("postgres", func(context.Context) error { return errors.New("dial postgres://iam:pw@db") })
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ReadinessPath, nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("ready with failing check = %d, want 503", rec.Code)
+	}
+}
+
+func TestMetricsOnlyOnInternalHandler(t *testing.T) {
+	deps := testDeps()
+
+	rec := httptest.NewRecorder()
+	NewHandler(deps).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, MetricsPath, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("public GET %s = %d, want 404", MetricsPath, rec.Code)
+	}
+
+	// One public request so the HTTP metrics have a sample.
+	NewHandler(deps).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, LivenessPath, nil))
+	rec = httptest.NewRecorder()
+	NewMetricsHandler(deps).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, MetricsPath, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("internal GET %s = %d, want 200", MetricsPath, rec.Code)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `iam_http_requests_total{code="200",method="GET",route="GET /health/live"} 1`) {
+		t.Errorf("metrics missing request sample:\n%s", body)
+	}
+}
+
+func TestServeAllShutsDownOnCancel(t *testing.T) {
+	deps := testDeps()
+	pub, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	met, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, ln, NewHandler()) }()
+	go func() {
+		done <- serveAll(ctx,
+			listener{name: "public", ln: pub, handler: NewHandler(deps)},
+			listener{name: "metrics", ln: met, handler: NewMetricsHandler(deps)},
+		)
+	}()
 
-	url := "http://" + ln.Addr().String() + "/health/live"
-	if err := HealthCheck(context.Background(), []string{"-url", url}); err != nil {
+	liveURL := "http://" + pub.Addr().String() + LivenessPath
+	if err := HealthCheck(context.Background(), []string{"-url", liveURL}); err != nil {
 		t.Fatalf("health check against running server: %v", err)
 	}
+	resp, err := http.Get("http://" + met.Addr().String() + MetricsPath)
+	if err != nil {
+		t.Fatalf("metrics listener: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
 
 	cancel()
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("serve returned %v after cancel, want nil", err)
+			t.Fatalf("serveAll returned %v after cancel, want nil", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("serve did not stop within 5s of cancel")
+		t.Fatal("serveAll did not stop within 5s of cancel")
 	}
-
-	if err := HealthCheck(context.Background(), []string{"-url", url, "-timeout", "500ms"}); err == nil {
+	if err := HealthCheck(context.Background(), []string{"-url", liveURL, "-timeout", "500ms"}); err == nil {
 		t.Fatal("health check succeeded after shutdown, want error")
 	}
 }
@@ -61,13 +127,5 @@ func TestHealthCheckFailsOnNon200(t *testing.T) {
 	defer srv.Close()
 	if err := HealthCheck(context.Background(), []string{"-url", srv.URL}); err == nil {
 		t.Fatal("HealthCheck succeeded on 503, want error")
-	}
-}
-
-func TestSecurityHeaders(t *testing.T) {
-	rec := httptest.NewRecorder()
-	NewHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, LivenessPath, nil))
-	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
-		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
 	}
 }

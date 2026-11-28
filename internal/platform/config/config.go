@@ -27,6 +27,8 @@ const (
 type Config struct {
 	Env      Environment
 	HTTPAddr string
+	// MetricsAddr is the internal listener for /metrics. Never publish it.
+	MetricsAddr string
 	// Issuer is the OIDC issuer URL. It can never change after Clients are
 	// registered, so production requires it explicitly (docs/12-plan.md, Q6).
 	Issuer      string
@@ -54,9 +56,10 @@ func load(getenv func(string) string, readFile func(string) ([]byte, error)) (Co
 	// silently run with the relaxed dev rules.
 	env := Environment(r.lookup("IAM_ENV", ""))
 	cfg := Config{
-		Env:      env,
-		HTTPAddr: r.lookup("IAM_HTTP_ADDR", ":8080"),
-		Issuer:   r.lookup("IAM_ISSUER", ""),
+		Env:         env,
+		HTTPAddr:    r.lookup("IAM_HTTP_ADDR", ":8080"),
+		MetricsAddr: r.lookup("IAM_METRICS_ADDR", ":9090"),
+		Issuer:      r.lookup("IAM_ISSUER", ""),
 		Log: Log{
 			Level:  strings.ToLower(r.lookup("IAM_LOG_LEVEL", "info")),
 			Format: strings.ToLower(r.lookup("IAM_LOG_FORMAT", "json")),
@@ -88,6 +91,9 @@ func (c Config) validate() error {
 	}
 	if c.HTTPAddr == "" {
 		errs = append(errs, errors.New("IAM_HTTP_ADDR must not be empty"))
+	}
+	if c.MetricsAddr == "" {
+		errs = append(errs, errors.New("IAM_METRICS_ADDR must not be empty"))
 	}
 	// The issuer rules depend on the environment, so check them only once the
 	// environment itself is valid.

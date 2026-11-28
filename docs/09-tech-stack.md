@@ -6,7 +6,7 @@
 
 | Concern | Choice | |
 |---|---|---|
-| Language | **Go 1.23+** | ✅ |
+| Language | **Go 1.26+** (minimum set by the OpenTelemetry and Prometheus libraries; images build with 1.27) | ✅ |
 | OIDC/OAuth provider | **`github.com/zitadel/oidc/v3`** (`pkg/op`) | ✅ ADR 0001 |
 | HTTP router | `github.com/go-chi/chi/v5` | ◻ |
 | PostgreSQL driver | `github.com/jackc/pgx/v5` | ◻ |
@@ -22,7 +22,7 @@
 | Validation | `github.com/go-playground/validator/v10` + JSON Schema for policy | ◻ |
 | Config | `IAM_*` environment variables, each also readable from a file via `<NAME>_FILE` (Docker secrets under `/run/secrets`); stdlib only, documented in `.env.example` | ✅ |
 | Logging | `log/slog` (JSON; text allowed outside production) with key-based secret redaction and a `Secret` type that never prints | ✅ |
-| Telemetry | OpenTelemetry SDK (traces), Prometheus client (metrics) | ✅ |
+| Telemetry | OpenTelemetry SDK (traces, OTLP/HTTP export via standard `OTEL_*` vars), Prometheus client (metrics on the internal `IAM_METRICS_ADDR` listener), `/health/live` + `/health/ready` | ✅ |
 | Rate limiting | Redis sliding-window (custom, small) | ◻ |
 | i18n | `github.com/nicksnyder/go-i18n/v2` (en, am) | ✅ languages |
 | Background jobs | Same binary in `worker` mode; Postgres outbox + advisory locks | ✅ |

@@ -40,7 +40,9 @@ services:
   iam:
     <<: *iam-service
     command: ["serve"]
-    ports: ["127.0.0.1:8080:8080"]
+    ports:
+      - "127.0.0.1:8080:8080" # public: OIDC, UIs, API, /health/*
+      - "127.0.0.1:9090:9090" # internal: /metrics
     # Health is checked by the image's HEALTHCHECK (/iam health).
 
   worker:
