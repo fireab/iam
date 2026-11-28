@@ -17,7 +17,7 @@ import (
 type ShutdownFunc func(context.Context) error
 
 // SetupTracing installs the global tracer provider and W3C trace-context
-// propagation. Export is configured with the standard OpenTelemetry
+// propagation (traceparent only: baggage from the internet is not trusted). Export is configured with the standard OpenTelemetry
 // environment variables (OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_TRACES_SAMPLER,
 // ...). Without an endpoint, spans are still created for trace propagation
 // but nothing is exported.
@@ -25,9 +25,7 @@ type ShutdownFunc func(context.Context) error
 // Spans must never carry tokens, codes, passwords or OTPs
 // (docs/11-operations.md §6): record IDs and outcomes, not secrets.
 func SetupTracing(ctx context.Context, serviceName, version string) (ShutdownFunc, error) {
-	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
-		propagation.TraceContext{}, propagation.Baggage{},
-	))
+	otel.SetTextMapPropagator(propagation.TraceContext{})
 
 	// Schemaless, so merging never conflicts with the SDK default's schema.
 	res, err := resource.Merge(resource.Default(), resource.NewSchemaless(

@@ -11,6 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
 	"github.com/fireab/iam/internal/platform/telemetry"
 )
 
@@ -67,7 +71,7 @@ func TestMetricsOnlyOnInternalHandler(t *testing.T) {
 	// One public request so the HTTP metrics have a sample.
 	NewHandler(deps).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, LivenessPath, nil))
 	rec = httptest.NewRecorder()
-	NewMetricsHandler(deps).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, MetricsPath, nil))
+	NewInternalHandler(deps).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, MetricsPath, nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("internal GET %s = %d, want 200", MetricsPath, rec.Code)
 	}
@@ -89,9 +93,9 @@ func TestServeAllShutsDownOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- serveAll(ctx,
-			listener{name: "public", ln: pub, handler: NewHandler(deps)},
-			listener{name: "metrics", ln: met, handler: NewMetricsHandler(deps)},
+		done <- serveAll(ctx, deps.Readiness, 0,
+			endpoint{name: "public", ln: pub, handler: NewHandler(deps)},
+			endpoint{name: "metrics", ln: met, handler: NewInternalHandler(deps)},
 		)
 	}()
 
@@ -127,5 +131,54 @@ func TestHealthCheckFailsOnNon200(t *testing.T) {
 	defer srv.Close()
 	if err := HealthCheck(context.Background(), []string{"-url", srv.URL}); err == nil {
 		t.Fatal("HealthCheck succeeded on 503, want error")
+	}
+}
+
+func TestSpansCarryNoQuerySecrets(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	prev := otel.GetTracerProvider()
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() { otel.SetTracerProvider(prev) })
+
+	h := NewHandler(testDeps())
+	req := httptest.NewRequest(http.MethodGet, "/cb?code=supersecret-code&state=supersecret-state&login_hint=alice@example.com", nil)
+	req.Header.Set("Authorization", "Bearer supersecret-bearer")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+
+	spans := rec.Ended()
+	if len(spans) == 0 {
+		t.Fatal("no span recorded")
+	}
+	for _, s := range spans {
+		for _, kv := range s.Attributes() {
+			v := kv.Value.String()
+			if strings.Contains(v, "supersecret") || strings.Contains(v, "alice@example.com") {
+				t.Errorf("span %q attribute %s leaks a secret: %q", s.Name(), kv.Key, v)
+			}
+		}
+	}
+}
+
+func TestHealthRequestsAreNotTraced(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	prev := otel.GetTracerProvider()
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() { otel.SetTracerProvider(prev) })
+
+	NewHandler(testDeps()).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, LivenessPath, nil))
+	if n := len(rec.Ended()); n != 0 {
+		t.Errorf("got %d spans for a health probe, want 0", n)
+	}
+}
+
+func TestDrainingFailsReadiness(t *testing.T) {
+	deps := testDeps()
+	deps.Readiness.SetDraining()
+	rec := httptest.NewRecorder()
+	NewInternalHandler(deps).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ReadinessPath, nil))
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "draining") {
+		t.Fatalf("draining readiness = %d %s, want 503 draining", rec.Code, rec.Body.String())
 	}
 }

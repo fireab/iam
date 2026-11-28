@@ -59,9 +59,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "serve":
 		err = serve(ctx, stderr, rest)
 	case "worker":
-		if _, err = setup(stderr); err == nil {
-			err = worker.Run(ctx, rest)
-		}
+		err = runWorker(ctx, stderr, rest)
 	case "migrate":
 		err = fmt.Errorf("migrate: %w (lands with the M0 PostgreSQL access layer ticket)", errNotImplemented)
 	case "health":
@@ -90,13 +88,28 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 // readinessTimeout bounds one /health/ready call across all checks.
 const readinessTimeout = 2 * time.Second
 
-// serve wires telemetry and runs the HTTP server.
+// serve runs the HTTP server.
 func serve(ctx context.Context, logOut io.Writer, args []string) error {
+	return withTelemetry(ctx, logOut, "iam", func(cfg config.Config, deps server.Deps) error {
+		return server.Run(ctx, cfg, deps, args)
+	})
+}
+
+// runWorker runs the background worker.
+func runWorker(ctx context.Context, logOut io.Writer, args []string) error {
+	return withTelemetry(ctx, logOut, "iam-worker", func(cfg config.Config, deps server.Deps) error {
+		return worker.Run(ctx, cfg, deps, args)
+	})
+}
+
+// withTelemetry loads config, installs logging and tracing, builds the shared
+// metrics and readiness, runs fn, then flushes traces.
+func withTelemetry(ctx context.Context, logOut io.Writer, service string, fn func(config.Config, server.Deps) error) error {
 	cfg, err := setup(logOut)
 	if err != nil {
 		return err
 	}
-	shutdownTracing, err := telemetry.SetupTracing(ctx, "iam", buildinfo.Version)
+	shutdownTracing, err := telemetry.SetupTracing(ctx, service, buildinfo.Version)
 	if err != nil {
 		return err
 	}
@@ -108,11 +121,10 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		}
 	}()
 
-	deps := server.Deps{
+	return fn(cfg, server.Deps{
 		Metrics:   telemetry.NewMetrics(),
 		Readiness: telemetry.NewReadiness(readinessTimeout),
-	}
-	return server.Run(ctx, cfg, deps, args)
+	})
 }
 
 // setup loads the configuration and installs the process logger as the slog
