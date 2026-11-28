@@ -12,11 +12,14 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/fireab/iam/internal/platform/config"
 )
 
 const (
-	// DefaultPort is the HTTP port `iam serve` listens on and `iam health`
-	// calls by default, so the bare `/iam health` container healthcheck works.
+	// DefaultPort is the port `iam health` calls by default. It matches the
+	// IAM_HTTP_ADDR default (:8080), so the bare `/iam health` container
+	// healthcheck works.
 	DefaultPort = "8080"
 
 	// LivenessPath answers 200 while the process can serve HTTP.
@@ -29,9 +32,9 @@ const (
 
 // Run starts the HTTP server and blocks until ctx is cancelled, then shuts
 // down gracefully, letting in-flight requests finish within shutdownTimeout.
-func Run(ctx context.Context, args []string) error {
+func Run(ctx context.Context, cfg config.Config, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	addr := fs.String("addr", ":"+DefaultPort, "listen address")
+	addr := fs.String("addr", cfg.HTTPAddr, "listen address (overrides IAM_HTTP_ADDR)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

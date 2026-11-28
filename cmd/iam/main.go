@@ -12,11 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/fireab/iam/internal/buildinfo"
+	"github.com/fireab/iam/internal/platform/config"
+	"github.com/fireab/iam/internal/platform/logging"
 	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/worker"
 )
@@ -51,9 +54,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var err error
 	switch cmd, rest := args[0], args[1:]; cmd {
 	case "serve":
-		err = server.Run(ctx, rest)
+		var cfg config.Config
+		if cfg, err = setup(stderr); err == nil {
+			err = server.Run(ctx, cfg, rest)
+		}
 	case "worker":
-		err = worker.Run(ctx, rest)
+		if _, err = setup(stderr); err == nil {
+			err = worker.Run(ctx, rest)
+		}
 	case "migrate":
 		err = fmt.Errorf("migrate: %w (lands with the M0 PostgreSQL access layer ticket)", errNotImplemented)
 	case "health":
@@ -77,6 +85,24 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "iam:", err)
 		return 1
 	}
+}
+
+// setup loads the configuration and installs the process logger as the slog
+// default. Long-running commands call it; one-shot commands don't need it.
+func setup(logOut io.Writer) (config.Config, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return config.Config{}, err
+	}
+	logger, err := logging.New(logOut, cfg.Log.Format, cfg.Log.Level)
+	if err != nil {
+		return config.Config{}, err
+	}
+	slog.SetDefault(logger.With("service", "iam", "version", buildinfo.Version))
+	slog.Info("configuration loaded", "env", cfg.Env, "issuer", cfg.Issuer,
+		"database_configured", cfg.DatabaseURL.IsSet(),
+		"redis_configured", cfg.RedisURL.IsSet())
+	return cfg, nil
 }
 
 func printUsage(w io.Writer) {
