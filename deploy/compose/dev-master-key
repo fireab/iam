@@ -1,0 +1,4 @@
+# DEV ONLY: local development master key for deploy/compose/dev.yml.
+# It protects nothing real. Keyrings containing this marker are refused
+# outside IAM_ENV=dev. Production keys: docs/11-operations.md §5.
+1:61imoQmhrwjWPUpzBHc4Bcpuelpu85ZV+QB5vVsL+fY=
