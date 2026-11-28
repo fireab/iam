@@ -569,6 +569,8 @@ from writing another Tenant's rows. The application sets both with
 
 ## 4. Redis keys
 
+Every key carries the prefix `iam:` and is built by the helpers in `internal/platform/redis/keys.go`. The Identifier in OTP keys is a SHA-256 of the normalised value, so key listings never show emails or phone numbers.
+
 | Key | Value | TTL |
 |---|---|---|
 | `ar:{id}` | OIDC AuthRequest (client, redirect, PKCE challenge, nonce, scopes, tenant hint) | 10 min |

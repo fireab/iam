@@ -22,6 +22,7 @@ import (
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/logging"
+	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/platform/telemetry"
 	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/worker"
@@ -132,6 +133,14 @@ func withDeps(ctx context.Context, logOut io.Writer, service string, fn func(con
 	}
 	deps.Metrics.Registry.MustRegister(pool.Collectors()...)
 	deps.Readiness.Add("postgres", pool.Ping)
+
+	rdb, err := redis.Open(ctx, cfg.RedisURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rdb.Close() }()
+	deps.Metrics.Registry.MustRegister(rdb.Collectors()...)
+	deps.Readiness.Add("redis", rdb.Ping)
 	return fn(cfg, deps)
 }
 
