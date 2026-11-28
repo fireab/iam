@@ -20,8 +20,8 @@
 | Phone parsing | `github.com/nyaruka/phonenumbers` | ◻ |
 | OpenAPI codegen | `github.com/oapi-codegen/oapi-codegen` (server stubs + Go client) | ◻ |
 | Validation | `github.com/go-playground/validator/v10` + JSON Schema for policy | ◻ |
-| Config | env + file (`github.com/knadh/koanf`) ; secrets from `/run/secrets` | ◻ |
-| Logging | `log/slog` (JSON) with secret redaction | ◻ |
+| Config | `IAM_*` environment variables, each also readable from a file via `<NAME>_FILE` (Docker secrets under `/run/secrets`); stdlib only, documented in `.env.example` | ✅ |
+| Logging | `log/slog` (JSON; text allowed outside production) with key-based secret redaction and a `Secret` type that never prints | ✅ |
 | Telemetry | OpenTelemetry SDK (traces), Prometheus client (metrics) | ✅ |
 | Rate limiting | Redis sliding-window (custom, small) | ◻ |
 | i18n | `github.com/nicksnyder/go-i18n/v2` (en, am) | ✅ languages |
@@ -85,7 +85,7 @@ iam/
 │   ├── server/              # `iam serve`: HTTP server lifecycle, route wiring, `iam health`
 │   ├── worker/              # `iam worker`: background job runner
 │   ├── buildinfo/           # version and commit stamped at build time
-│   └── platform/            # config, db, redis, telemetry, crypto (envelope)
+│   └── platform/            # config, logging, db, redis, telemetry, crypto (envelope)
 ├── api/openapi.yaml
 ├── db/migrations/  db/queries/
 ├── web/templates/  web/static/

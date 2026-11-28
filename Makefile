@@ -30,7 +30,7 @@ tidy: ## Tidy go.mod and go.sum
 	go mod tidy
 
 run: build ## Run the server locally
-	./bin/iam serve
+	IAM_ENV=dev IAM_LOG_FORMAT=text ./bin/iam serve
 
 clean: ## Remove build output
 	rm -rf bin
