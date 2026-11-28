@@ -1,0 +1,89 @@
+# Local development environment (docs/11-operations.md §1).
+#
+#   docker compose -f deploy/compose/dev.yml up --build
+#
+# iam (serve) and worker run the same image, as in production. Postgres and
+# Redis are exposed on localhost so `go run ./cmd/iam serve` also works
+# against them. Mailpit catches all email: UI at http://localhost:8025.
+#
+# Dev credentials below are for this local stack only. Production reads
+# secrets from Docker secrets (<NAME>_FILE), never from this file.
+
+x-iam-env: &iam-env
+  IAM_ENV: dev
+  IAM_ISSUER: http://localhost:8080
+  IAM_LOG_LEVEL: debug
+  IAM_LOG_FORMAT: text
+  IAM_DB_URL: postgres://iam:iam@postgres:5432/iam?sslmode=disable
+  IAM_REDIS_URL: redis://redis:6379/0
+
+x-iam-service: &iam-service
+  build:
+    context: ../..
+    dockerfile: Dockerfile
+  image: iam:dev
+  read_only: true
+  user: "65532:65532"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  environment: *iam-env
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+  restart: unless-stopped
+
+services:
+  iam:
+    <<: *iam-service
+    command: ["serve"]
+    ports: ["8080:8080"]
+    healthcheck:
+      test: ["CMD", "/iam", "health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  worker:
+    <<: *iam-service
+    command: ["worker"]
+    # The worker serves no HTTP, so the image's /iam health check does not apply.
+    healthcheck:
+      disable: true
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: iam
+      POSTGRES_PASSWORD: iam
+      POSTGRES_DB: iam
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iam -d iam"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    # Disposable hot state only (ADR 0006): no persistence.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:v1.21
+    ports:
+      - "127.0.0.1:8025:8025" # web UI
+      - "127.0.0.1:1025:1025" # SMTP
+
+  # The SMS sink arrives with the Notifier in M3 (phone Identifier + SMS OTP
+  # ticket), together with the SMS adapter it receives from.
+
+volumes:
+  pgdata:
