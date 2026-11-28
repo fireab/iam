@@ -1,0 +1,131 @@
+openapi: 3.1.0
+info:
+  title: Central IAM API
+  version: 0.1.0
+  summary: Management API and operational endpoints of the Central IAM.
+  description: |
+    Contract-first specification (CLAUDE.md rule 4). The Management API
+    (`/api/v1`, docs/07-management-api.md) is added here as it is built; the
+    OIDC/OAuth protocol endpoints are documented in `api/oidc.yaml`.
+
+    The operational endpoints below are served on the public listener
+    (`IAM_HTTP_ADDR`, default :8080). The same `/health/*` endpoints and
+    Prometheus `/metrics` are also served on the internal listener
+    (`IAM_METRICS_ADDR`, default :9090), which must never be published.
+servers:
+  - url: http://localhost:8080
+    description: Local development stack (deploy/compose/dev.yml)
+tags:
+  - name: Operations
+    description: Liveness and readiness probes for load balancers and orchestrators.
+paths:
+  /health/live:
+    get:
+      tags: [Operations]
+      operationId: getLiveness
+      summary: Liveness probe
+      description: |
+        Answers 200 while the process can serve HTTP. It checks no
+        dependencies, so a failing database never restarts healthy
+        containers. Used by the container healthcheck (`iam health`).
+      security: []
+      responses:
+        "200":
+          description: The process is alive.
+          headers:
+            X-Content-Type-Options:
+              $ref: "#/components/headers/NoSniff"
+          content:
+            text/plain:
+              schema:
+                type: string
+                const: "ok\n"
+              example: "ok\n"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+  /health/ready:
+    get:
+      tags: [Operations]
+      operationId: getReadiness
+      summary: Readiness probe
+      description: |
+        Runs every registered dependency check (for example `postgres` and
+        `redis`) concurrently, bounded by a 2 second timeout. Answers 200 only
+        when all pass. During shutdown it answers 503 with status `draining`
+        so load balancers stop routing before the listeners close. Rolling
+        restarts are gated on it (docs/11-operations.md §3).
+
+        A failed check reports only `fail`; error details are logged, never
+        returned, because they can contain hostnames or connection strings.
+        Not tenant-scoped: no `tenant_id` applies.
+      security: []
+      responses:
+        "200":
+          description: Every dependency check passed.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+              example:
+                status: ready
+                checks: { postgres: ok, redis: ok }
+        "503":
+          description: A dependency check failed or timed out, or the process is draining.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+              examples:
+                dependencyDown:
+                  summary: A dependency is unavailable
+                  value:
+                    status: not_ready
+                    checks: { postgres: fail, redis: ok }
+                draining:
+                  summary: The process is shutting down
+                  value:
+                    status: draining
+                    checks: { postgres: ok, redis: ok }
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+components:
+  schemas:
+    Readiness:
+      type: object
+      required: [status, checks]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready, draining]
+        checks:
+          type: object
+          description: Result per registered check, keyed by check name.
+          additionalProperties:
+            type: string
+            enum: [ok, fail]
+  headers:
+    NoSniff:
+      description: Set on every response.
+      schema:
+        type: string
+        const: nosniff
+    NoStore:
+      description: Probe results must not be cached.
+      schema:
+        type: string
+        const: no-store
+  responses:
+    MethodNotAllowed:
+      description: Only GET is supported.
+      headers:
+        Allow:
+          schema:
+            type: string
+          example: GET, HEAD

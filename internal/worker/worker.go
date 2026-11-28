@@ -9,17 +9,22 @@ import (
 	"context"
 	"flag"
 	"log/slog"
+
+	"github.com/fireab/iam/internal/platform/config"
+	"github.com/fireab/iam/internal/server"
 )
 
-// Run blocks until ctx is cancelled.
-func Run(ctx context.Context, args []string) error {
+// Run serves the worker's internal listener (/metrics, /health/*) and blocks
+// until ctx is cancelled. Jobs will run alongside it.
+func Run(ctx context.Context, cfg config.Config, deps server.Deps, args []string) error {
 	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
+	metricsAddr := fs.String("metrics-addr", cfg.MetricsAddr, "internal metrics listen address (overrides IAM_METRICS_ADDR)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
 	slog.InfoContext(ctx, "worker started")
-	<-ctx.Done()
+	err := server.RunInternal(ctx, *metricsAddr, deps)
 	slog.Info("worker stopping")
-	return nil
+	return err
 }

@@ -2,11 +2,14 @@ package logging
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
 func TestNewRejectsBadInput(t *testing.T) {
@@ -116,5 +119,27 @@ func TestRedactsStructuredValuesAndText(t *testing.T) {
 		if !strings.Contains(out, kept) {
 			t.Errorf("harmless value %q was lost:\n%s", kept, out)
 		}
+	}
+}
+
+func TestTraceIDsInLogs(t *testing.T) {
+	var buf bytes.Buffer
+	logger, err := New(&buf, "json", "info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp := sdktrace.NewTracerProvider()
+	ctx, span := tp.Tracer("test").Start(context.Background(), "op")
+	logger.InfoContext(ctx, "inside span")
+	span.End()
+	logger.Info("outside span")
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	want := span.SpanContext().TraceID().String()
+	if !strings.Contains(lines[0], `"trace_id":"`+want+`"`) || !strings.Contains(lines[0], `"span_id":"`) {
+		t.Errorf("line inside span lacks trace ids: %s", lines[0])
+	}
+	if strings.Contains(lines[1], "trace_id") {
+		t.Errorf("line outside span has trace ids: %s", lines[1])
 	}
 }

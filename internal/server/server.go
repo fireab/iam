@@ -1,6 +1,7 @@
 // Package server runs the HTTP side of the IAM (`iam serve`): OIDC endpoints,
-// htmx UIs, the Management API and health endpoints. Handlers from the domain
-// modules are mounted here as they are built.
+// htmx UIs, the Management API and health endpoints on the public listener,
+// and Prometheus metrics on a separate internal listener. Handlers from the
+// domain modules are mounted here as they are built.
 package server
 
 import (
@@ -11,9 +12,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/fireab/iam/internal/platform/config"
+	"github.com/fireab/iam/internal/platform/telemetry"
 )
 
 const (
@@ -25,71 +31,175 @@ const (
 	// LivenessPath answers 200 while the process can serve HTTP.
 	LivenessPath = "/health/live"
 
-	// shutdownTimeout stays under Docker's default 10s stop grace period,
-	// so in-flight requests finish before the container is killed.
-	shutdownTimeout = 8 * time.Second
+	// ReadinessPath answers 200 only when every dependency check passes.
+	ReadinessPath = "/health/ready"
+
+	// MetricsPath serves Prometheus metrics on the internal listener.
+	MetricsPath = "/metrics"
+
+	// drainDelay is how long readiness reports "draining" before the
+	// listeners close, so load balancers stop routing new requests first.
+	drainDelay = 2 * time.Second
+
+	// shutdownTimeout bounds the graceful shutdown after draining. Drain plus
+	// shutdown stays under Docker's default 10s stop grace period.
+	shutdownTimeout = 6 * time.Second
 )
 
-// Run starts the HTTP server and blocks until ctx is cancelled, then shuts
-// down gracefully, letting in-flight requests finish within shutdownTimeout.
-func Run(ctx context.Context, cfg config.Config, args []string) error {
+// Deps are the shared components the HTTP surfaces need.
+type Deps struct {
+	Metrics   *telemetry.Metrics
+	Readiness *telemetry.Readiness
+}
+
+// Run starts the public and internal (metrics) listeners and blocks until
+// ctx is cancelled, then shuts both down gracefully.
+func Run(ctx context.Context, cfg config.Config, deps Deps, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	addr := fs.String("addr", cfg.HTTPAddr, "listen address (overrides IAM_HTTP_ADDR)")
+	addr := fs.String("addr", cfg.HTTPAddr, "public listen address (overrides IAM_HTTP_ADDR)")
+	metricsAddr := fs.String("metrics-addr", cfg.MetricsAddr, "internal metrics listen address (overrides IAM_METRICS_ADDR)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
 	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp", *addr)
+	publicLn, err := lc.Listen(ctx, "tcp", *addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", *addr, err)
 	}
-	return serve(ctx, ln, NewHandler())
-}
-
-// serve runs srv on ln until ctx is done. Split from Run so tests can use a
-// random port.
-func serve(ctx context.Context, ln net.Listener, h http.Handler) error {
-	srv := &http.Server{
-		Handler:           h,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       120 * time.Second,
+	metricsLn, err := lc.Listen(ctx, "tcp", *metricsAddr)
+	if err != nil {
+		_ = publicLn.Close()
+		return fmt.Errorf("listen on %s: %w", *metricsAddr, err)
 	}
 
-	errCh := make(chan error, 1)
-	go func() {
-		slog.InfoContext(ctx, "http server listening", "addr", ln.Addr().String())
-		errCh <- srv.Serve(ln)
-	}()
+	return serveAll(ctx, deps.Readiness, drainDelay,
+		endpoint{name: "public", ln: publicLn, handler: NewHandler(deps)},
+		endpoint{name: "internal", ln: metricsLn, handler: NewInternalHandler(deps)},
+	)
+}
 
+// RunInternal serves only the internal listener (/metrics and health). The
+// worker uses it, so it is observable like the server (same binary).
+func RunInternal(ctx context.Context, addr string, deps Deps) error {
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", addr, err)
+	}
+	return serveAll(ctx, deps.Readiness, 0, endpoint{name: "internal", ln: ln, handler: NewInternalHandler(deps)})
+}
+
+// endpoint pairs a bound socket with the handler served on it.
+type endpoint struct {
+	name    string
+	ln      net.Listener
+	handler http.Handler
+}
+
+// serveAll serves every endpoint until ctx is done or one of them fails. On
+// shutdown it first marks readiness as draining and waits drain, then shuts
+// all servers down. Split from Run so tests can use random ports.
+func serveAll(ctx context.Context, readiness *telemetry.Readiness, drain time.Duration, listeners ...endpoint) error {
+	servers := make([]*http.Server, len(listeners))
+	errCh := make(chan error, len(listeners))
+	for i, l := range listeners {
+		servers[i] = &http.Server{
+			Handler:           l.handler,
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       120 * time.Second,
+		}
+		go func() {
+			slog.InfoContext(ctx, "http server listening", "listener", l.name, "addr", l.ln.Addr().String())
+			if err := servers[i].Serve(l.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("%s http server: %w", l.name, err)
+				return
+			}
+			errCh <- nil
+		}()
+	}
+
+	var runErr error
 	select {
-	case err := <-errCh:
-		return fmt.Errorf("http server: %w", err)
+	case runErr = <-errCh: // a listener failed (a nil here means it stopped unexpectedly)
+		if runErr == nil {
+			runErr = errors.New("http server stopped unexpectedly")
+		}
 	case <-ctx.Done():
 	}
 
-	slog.Info("http server shutting down")
+	if runErr == nil && drain > 0 {
+		readiness.SetDraining()
+		slog.Info("draining before shutdown", "delay", drain.String())
+		time.Sleep(drain)
+	}
+	slog.Info("http servers shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("http server shutdown: %w", err)
+	var wg sync.WaitGroup
+	shutdownErrs := make([]error, len(servers))
+	for i, srv := range servers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := srv.Shutdown(shutdownCtx); err != nil {
+				shutdownErrs[i] = fmt.Errorf("%s http server shutdown: %w", listeners[i].name, err)
+			}
+		}()
 	}
-	if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("http server: %w", err)
-	}
-	return nil
+	wg.Wait()
+	return errors.Join(append([]error{runErr}, shutdownErrs...)...)
 }
 
-// NewHandler builds the root HTTP handler.
-func NewHandler() http.Handler {
+// NewHandler builds the public HTTP handler. Every request gets a trace span,
+// request metrics and the baseline security headers.
+func NewHandler(deps Deps) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+LivenessPath, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte("ok\n"))
+	mux.HandleFunc("GET "+LivenessPath, liveness)
+	mux.Handle("GET "+ReadinessPath, deps.Readiness.Handler())
+
+	var h http.Handler = mux
+	h = routeSpanName(h)
+	h = deps.Metrics.Middleware(h)
+	h = securityHeaders(h)
+	return otelhttp.NewHandler(h, "http.request",
+		// Incoming traceparent headers come from the internet: start a new
+		// trace and only link to theirs, so callers cannot force sampling.
+		otelhttp.WithPublicEndpointFn(func(*http.Request) bool { return true }),
+		// Health probes every few seconds would drown real traces.
+		otelhttp.WithFilter(func(r *http.Request) bool {
+			return r.URL.Path != LivenessPath && r.URL.Path != ReadinessPath
+		}),
+	)
+}
+
+// routeSpanName renames the request span to the matched route pattern once
+// the mux has routed the request (the span is started before routing).
+func routeSpanName(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r)
+		if r.Pattern != "" {
+			trace.SpanFromContext(r.Context()).SetName(r.Pattern)
+		}
 	})
+}
+
+// NewInternalHandler builds the internal handler: /metrics plus the health
+// endpoints. It must not be exposed publicly: metrics reveal Tenant and
+// Client activity.
+func NewInternalHandler(deps Deps) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET "+MetricsPath, deps.Metrics.Handler())
+	mux.HandleFunc("GET "+LivenessPath, liveness)
+	mux.Handle("GET "+ReadinessPath, deps.Readiness.Handler())
 	return securityHeaders(mux)
+}
+
+func liveness(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte("ok\n"))
 }
 
 // securityHeaders sets the response headers every endpoint carries

@@ -40,15 +40,21 @@ services:
   iam:
     <<: *iam-service
     command: ["serve"]
-    ports: ["127.0.0.1:8080:8080"]
+    ports:
+      - "127.0.0.1:8080:8080" # public: OIDC, UIs, API, /health/*
+      - "127.0.0.1:9090:9090" # internal: /metrics
     # Health is checked by the image's HEALTHCHECK (/iam health).
 
   worker:
     <<: *iam-service
     command: ["worker"]
-    # The worker serves no HTTP, so the image's /iam health check does not apply.
+    # The worker serves only its internal listener (/metrics, /health/*).
     healthcheck:
-      disable: true
+      test: ["CMD", "/iam", "health", "-url", "http://127.0.0.1:9090/health/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
 
   postgres:
     image: postgres:16-alpine
