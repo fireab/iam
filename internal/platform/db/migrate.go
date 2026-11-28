@@ -9,6 +9,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib" // database/sql driver "pgx" for goose
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/lock"
 
 	"github.com/fireab/iam/db/migrations"
 	"github.com/fireab/iam/internal/platform/config"
@@ -18,22 +19,28 @@ import (
 var MigrateCommands = []string{"up", "down", "status", "version"}
 
 // Migrate runs a goose command ("up", "down", "status" or "version") with the
-// embedded migrations. It should connect as the migrator role (DDL rights),
-// never as the application role.
+// embedded migrations. url is the migrator role's connection (DDL rights,
+// table owner), IAM_MIGRATE_DB_URL; the application role cannot run DDL.
 func Migrate(ctx context.Context, url config.Secret, command string, out io.Writer) error {
 	if !url.IsSet() {
-		return errors.New("migrate: IAM_DB_URL (or IAM_DB_URL_FILE) is required")
+		return errors.New("migrate: IAM_MIGRATE_DB_URL (or IAM_MIGRATE_DB_URL_FILE) is required")
 	}
 	sqlDB, err := sql.Open("pgx", url.Reveal())
 	if err != nil {
-		return errors.New("migrate: invalid IAM_DB_URL")
+		return errors.New("migrate: invalid IAM_MIGRATE_DB_URL")
 	}
 	defer func() { _ = sqlDB.Close() }()
 	if err := sqlDB.PingContext(ctx); err != nil {
 		return fmt.Errorf("migrate: connect: %w", err)
 	}
 
-	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	// The advisory lock serialises concurrent `migrate` runs (e.g. two
+	// deploys starting at once).
+	locker, err := lock.NewPostgresSessionLocker()
+	if err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS, goose.WithSessionLocker(locker))
 	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}

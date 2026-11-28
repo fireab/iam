@@ -88,21 +88,22 @@ const readinessTimeout = 2 * time.Second
 
 // serve runs the HTTP server.
 func serve(ctx context.Context, logOut io.Writer, args []string) error {
-	return withTelemetry(ctx, logOut, "iam", func(cfg config.Config, deps server.Deps) error {
+	return withDeps(ctx, logOut, "iam", func(cfg config.Config, deps server.Deps) error {
 		return server.Run(ctx, cfg, deps, args)
 	})
 }
 
 // runWorker runs the background worker.
 func runWorker(ctx context.Context, logOut io.Writer, args []string) error {
-	return withTelemetry(ctx, logOut, "iam-worker", func(cfg config.Config, deps server.Deps) error {
+	return withDeps(ctx, logOut, "iam-worker", func(cfg config.Config, deps server.Deps) error {
 		return worker.Run(ctx, cfg, deps, args)
 	})
 }
 
-// withTelemetry loads config, installs logging and tracing, builds the shared
-// metrics and readiness, runs fn, then flushes traces.
-func withTelemetry(ctx context.Context, logOut io.Writer, service string, fn func(config.Config, server.Deps) error) error {
+// withDeps builds what serve and worker share: config, logging, tracing,
+// the database pool, metrics and readiness. It runs fn, then closes the pool
+// and flushes traces.
+func withDeps(ctx context.Context, logOut io.Writer, service string, fn func(config.Config, server.Deps) error) error {
 	cfg, err := setup(logOut)
 	if err != nil {
 		return err
@@ -128,7 +129,6 @@ func withTelemetry(ctx context.Context, logOut io.Writer, service string, fn fun
 	deps := server.Deps{
 		Metrics:   telemetry.NewMetrics(),
 		Readiness: telemetry.NewReadiness(readinessTimeout),
-		DB:        pool,
 	}
 	deps.Metrics.Registry.MustRegister(pool.Collectors()...)
 	deps.Readiness.Add("postgres", pool.Ping)
@@ -144,7 +144,7 @@ func migrate(ctx context.Context, stdout, logOut io.Writer, args []string) error
 	if err != nil {
 		return err
 	}
-	return db.Migrate(ctx, cfg.DatabaseURL, args[0], stdout)
+	return db.Migrate(ctx, cfg.MigrateDatabaseURL, args[0], stdout)
 }
 
 // setup loads the configuration and installs the process logger as the slog

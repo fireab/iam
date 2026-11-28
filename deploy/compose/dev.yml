@@ -14,7 +14,9 @@ x-iam-env: &iam-env
   IAM_ISSUER: http://localhost:8080
   IAM_LOG_LEVEL: debug
   IAM_LOG_FORMAT: text
-  IAM_DB_URL: postgres://iam:iam@postgres:5432/iam?sslmode=disable
+  # App role (RLS applies) for serve/worker; owner role for migrations.
+  IAM_DB_URL: postgres://iam_app:iam_app@postgres:5432/iam?sslmode=disable
+  IAM_MIGRATE_DB_URL: postgres://iam:iam@postgres:5432/iam?sslmode=disable
   IAM_REDIS_URL: redis://redis:6379/0
 
 # Both services carry the build so `up --build` never tries to pull iam:dev
@@ -81,7 +83,10 @@ services:
       POSTGRES_PASSWORD: iam
       POSTGRES_DB: iam
     ports: ["127.0.0.1:5432:5432"]
-    volumes: ["pgdata:/var/lib/postgresql/data"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Creates the iam_app role on first start (recreate with `make down V=1`).
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U iam -d iam"]
       interval: 5s

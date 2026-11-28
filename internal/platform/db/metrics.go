@@ -9,7 +9,7 @@ func (p *Pool) Collectors() []prometheus.Collector {
 		return prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: name, Help: help}, value)
 	}
 	return []prometheus.Collector{
-		gauge("iam_db_pool_connections_total", "Open connections in the PostgreSQL pool.",
+		gauge("iam_db_pool_connections_open", "Open connections in the PostgreSQL pool.",
 			func() float64 { return float64(p.Stats().TotalConns()) }),
 		gauge("iam_db_pool_connections_acquired", "Pool connections currently in use.",
 			func() float64 { return float64(p.Stats().AcquiredConns()) }),

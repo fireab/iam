@@ -220,6 +220,24 @@ func TestRowLevelSecurityIsolatesTenants(t *testing.T) {
 	if err := pool.InTenantTx(ctx, uuid.Nil, func(pgx.Tx) error { return nil }); err == nil {
 		t.Error("tenant tx with nil tenant ID accepted")
 	}
+
+	// A panic inside fn rolls back and returns the connection to the pool.
+	func() {
+		defer func() { _ = recover() }()
+		_ = pool.InTenantTx(ctx, tenantA, func(tx pgx.Tx) error {
+			_ = insert(tx, tenantA, "panicked")
+			panic("handler bug")
+		})
+	}()
+	if n := pool.Stats().AcquiredConns(); n != 0 {
+		t.Errorf("%d connections still acquired after a panic, want 0", n)
+	}
+	_ = pool.InTenantTx(ctx, tenantA, func(tx pgx.Tx) error {
+		if n := count(tx); n != 1 {
+			t.Errorf("after panic tenant A sees %d rows, want 1", n)
+		}
+		return nil
+	})
 }
 
 func mustExec(t *testing.T, conn *pgx.Conn, sql string) {

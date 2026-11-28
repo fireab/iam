@@ -35,7 +35,9 @@ type Pool struct {
 }
 
 // Open connects to PostgreSQL and checks the server version. Errors never
-// include the connection string.
+// include the password; connection errors can name the user, database and
+// host. Connect as the application role, never the table owner or a
+// superuser: RLS does not apply to them (docs/05-data-model.md §3).
 func Open(ctx context.Context, url config.Secret) (*Pool, error) {
 	if !url.IsSet() {
 		return nil, errors.New("database: IAM_DB_URL (or IAM_DB_URL_FILE) is required")
@@ -112,11 +114,9 @@ func (p *Pool) inTx(ctx context.Context, scope Scope, tenantID string, fn func(p
 	if err != nil {
 		return fmt.Errorf("database: begin: %w", err)
 	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback(context.WithoutCancel(ctx))
-		}
-	}()
+	// Always roll back on exit: a no-op after Commit, and it also releases the
+	// connection when fn panics.
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
 	if _, err = tx.Exec(ctx,
 		"SELECT set_config('app.scope', $1, true), set_config('app.tenant_id', $2, true)",

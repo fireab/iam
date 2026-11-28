@@ -19,7 +19,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/fireab/iam/internal/platform/config"
-	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/telemetry"
 )
 
@@ -51,7 +50,6 @@ const (
 type Deps struct {
 	Metrics   *telemetry.Metrics
 	Readiness *telemetry.Readiness
-	DB        *db.Pool
 }
 
 // Run starts the public and internal (metrics) listeners and blocks until

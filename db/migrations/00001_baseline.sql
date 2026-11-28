@@ -17,13 +17,18 @@ CREATE FUNCTION app_tenant_id() RETURNS uuid
   AS $$ SELECT nullif(current_setting('app.tenant_id', true), '')::uuid $$;
 
 -- tenant_visible(tenant_id) is the USING/WITH CHECK expression of the
--- standard tenant_isolation policy:
---   CREATE POLICY tenant_isolation ON <table>
---     USING (tenant_visible(tenant_id)) WITH CHECK (tenant_visible(tenant_id));
+-- standard policy. Every tenant-scoped table gets (docs/05-data-model.md §3):
+--   ALTER TABLE <t> ENABLE ROW LEVEL SECURITY;
+--   ALTER TABLE <t> FORCE ROW LEVEL SECURITY;
+--   CREATE POLICY tenant_isolation ON <t>
+--     USING (public.tenant_visible(tenant_id))
+--     WITH CHECK (public.tenant_visible(tenant_id));
+-- Calls are schema-qualified so a role that can create objects in another
+-- schema on the search_path cannot shadow them.
 CREATE FUNCTION tenant_visible(row_tenant uuid) RETURNS boolean
   LANGUAGE sql STABLE PARALLEL SAFE
-  AS $$ SELECT app_scope() IN ('platform', 'account')
-            OR (app_scope() = 'tenant' AND row_tenant = app_tenant_id()) $$;
+  AS $$ SELECT public.app_scope() IN ('platform', 'account')
+            OR (public.app_scope() = 'tenant' AND row_tenant = public.app_tenant_id()) $$;
 
 -- +goose Down
 DROP FUNCTION tenant_visible(uuid);
