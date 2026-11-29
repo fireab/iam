@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -189,10 +190,14 @@ func migrate(ctx context.Context, stdout, logOut io.Writer, args []string) error
 	return db.Migrate(ctx, cfg.MigrateDatabaseURL, args[0], stdout)
 }
 
-// seedDev implements `iam seed`: the development Tenant and sample Clients.
+// seedDev implements `iam seed [--reset-secret]`: the development Tenant
+// and sample Clients.
 func seedDev(ctx context.Context, stdout, logOut io.Writer, args []string) error {
-	if len(args) != 0 {
-		return fmt.Errorf("%w: seed takes no arguments", errUsage)
+	fs := flag.NewFlagSet("seed", flag.ContinueOnError)
+	fs.SetOutput(logOut)
+	reset := fs.Bool("reset-secret", false, "give existing seeded client_secret_basic Clients a new secret")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return fmt.Errorf("%w: seed takes only --reset-secret", errUsage)
 	}
 	cfg, err := setup(logOut)
 	if err != nil {
@@ -206,7 +211,7 @@ func seedDev(ctx context.Context, stdout, logOut io.Writer, args []string) error
 		return err
 	}
 	defer pool.Close()
-	return seed.Run(ctx, pool, stdout)
+	return seed.Run(ctx, pool, stdout, *reset)
 }
 
 // setup loads the configuration and installs the process logger as the slog
@@ -234,7 +239,8 @@ Commands:
   serve     run the HTTP server
   worker    run background jobs
   migrate   run database migrations
-  seed      create the dev Tenant and sample Clients (IAM_ENV=dev only)
+  seed      create the dev Tenant and sample Clients (IAM_ENV=dev only;
+            --reset-secret prints a new secret for sample-web)
   health    check a running server's health endpoint
   version   print build information
 `)

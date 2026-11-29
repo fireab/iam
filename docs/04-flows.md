@@ -152,7 +152,7 @@ sequenceDiagram
   participant BE as Tenant backend
   participant IAM
   BE->>IAM: POST /oauth/token grant_type=client_credentials<br/>client_assertion (private_key_jwt), scope=users:create
-  IAM->>IAM: verify assertion (iss=sub=client_id, aud=token endpoint, jti unused, exp ≤ 5 min)
+  IAM->>IAM: verify assertion (iss=sub=client_id, aud = exactly the token endpoint or the issuer, jti unused, exp ≤ 5 min ahead)
   IAM-->>BE: access_token (sub=client, tenant_id=its tenant, scope)
   BE->>IAM: POST /api/v1/users (Bearer, Idempotency-Key)
   IAM->>IAM: tenant_id taken from the token only, then scope check

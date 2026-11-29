@@ -41,8 +41,9 @@ func sampleClients() []clients.NewClient {
 
 // Run creates whatever is missing and reports to out. A new
 // client_secret_basic Client's secret is printed once; it cannot be shown
-// again.
-func Run(ctx context.Context, pool *db.Pool, out io.Writer) error {
+// again. With resetSecrets, existing seeded client_secret_basic Clients get
+// a new secret (printed once), for a developer who lost theirs.
+func Run(ctx context.Context, pool *db.Pool, out io.Writer, resetSecrets bool) error {
 	by := audit.Actor{Type: audit.ActorSystem}
 	return pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		t, err := tenancy.GetBySlug(ctx, tx, TenantSlug)
@@ -59,10 +60,19 @@ func Run(ctx context.Context, pool *db.Pool, out io.Writer) error {
 		}
 		for _, nc := range sampleClients() {
 			nc.OwnerTenantID = &t.ID
-			if _, err := clients.Lookup(ctx, tx, nc.ClientID); err == nil {
-				_, _ = fmt.Fprintf(out, "client %s exists (secret not shown again)\n", nc.ClientID)
+			existing, err := clients.Lookup(ctx, tx, nc.ClientID)
+			switch {
+			case err == nil && resetSecrets && existing.AuthMethod == clients.AuthClientSecretBasic:
+				secret, err := clients.ResetSecret(ctx, tx, existing, by)
+				if err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintf(out, "client %s exists; new secret:\n  client_secret: %s  (shown once; store it now)\n", nc.ClientID, secret)
 				continue
-			} else if !errors.Is(err, clients.ErrNotFound) {
+			case err == nil:
+				_, _ = fmt.Fprintf(out, "client %s exists (secret not shown again; use --reset-secret)\n", nc.ClientID)
+				continue
+			case !errors.Is(err, clients.ErrNotFound):
 				return err
 			}
 			c, secret, err := clients.Create(ctx, tx, nc, by)

@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/db"
@@ -28,9 +30,7 @@ func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool
 		return err
 	}
 
-	dispatcher := events.NewDispatcher(pool)
-	// Event handlers (webhooks, notifications, back-channel logout) are
-	// registered here as their milestones land.
+	dispatcher := newDispatcher(pool)
 	deps.Metrics.Registry.MustRegister(dispatcher.Collectors()...)
 
 	slog.InfoContext(ctx, "worker started")
@@ -48,3 +48,27 @@ func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool
 	slog.Info("worker stopping")
 	return err
 }
+
+// newDispatcher returns the outbox dispatcher with every handler registered.
+// Handlers (webhooks, notifications, back-channel logout) are added here as
+// their milestones land. Until webhook fan-out exists (M5), events with no
+// consumer yet are acknowledged, so they do not retry for a day and
+// dead-letter; an unlisted type still fails loudly ("no handler").
+func newDispatcher(pool *db.Pool) *events.Dispatcher {
+	dispatcher := events.NewDispatcher(pool)
+	for _, t := range unconsumedEventTypes {
+		dispatcher.Handle(t, acknowledge)
+	}
+	return dispatcher
+}
+
+// unconsumedEventTypes are published today but have no consumer yet; the
+// webhook fan-out (M5) replaces acknowledge for them.
+var unconsumedEventTypes = []string{
+	"account.created",
+	"tenant.created",
+	"client.created", "client.updated", "client.secret_reset",
+}
+
+// acknowledge marks an event delivered without doing anything.
+func acknowledge(context.Context, pgx.Tx, events.Delivery) error { return nil }

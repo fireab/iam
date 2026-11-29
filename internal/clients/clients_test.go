@@ -179,10 +179,10 @@ func TestRegistryCacheFollowsVersion(t *testing.T) {
 	reg := NewRegistry(d.Pool, rdb)
 
 	got, err := reg.Get(ctx, c.ClientID)
-	if err != nil || got.Version != 1 || !got.RedirectURIAllowed("https://spa.example.com/cb") {
+	if err != nil || got.Version != c.Version || !got.RedirectURIAllowed("https://spa.example.com/cb") {
 		t.Fatalf("get = %+v, %v", got, err)
 	}
-	key := redis.ClientKey(c.ClientID, 1)
+	key := redis.ClientKey(c.ClientID, c.Version)
 	if n, _ := rdb.Exists(ctx, key).Result(); n != 1 {
 		t.Fatal("client not cached")
 	}
@@ -203,12 +203,21 @@ func TestRegistryCacheFollowsVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh, err := reg.Get(ctx, c.ClientID)
-	if err != nil || fresh.Version != 2 || fresh.Name != "SPA" || fresh.RedirectURIAllowed("https://spa.example.com/cb") || !fresh.RedirectURIAllowed("https://spa.example.com/new") {
+	if err != nil || fresh.Version <= c.Version || fresh.Name != "SPA" || fresh.RedirectURIAllowed("https://spa.example.com/cb") || !fresh.RedirectURIAllowed("https://spa.example.com/new") {
 		t.Fatalf("after change = %+v, %v", fresh, err)
 	}
 
+	// Any write bumps the version, even manual SQL (trigger), so the cache
+	// never serves the old configuration.
+	_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE clients SET name = 'Renamed' WHERE id = $1`, c.ID)
+		return err
+	})
+	if renamed, err := reg.Get(ctx, c.ClientID); err != nil || renamed.Name != "Renamed" || renamed.Version <= fresh.Version {
+		t.Fatalf("after manual SQL = %+v, %v", renamed, err)
+	}
 	// Without Redis the registry still works.
-	if c2, err := NewRegistry(d.Pool, nil).Get(ctx, c.ClientID); err != nil || c2.Version != 2 {
+	if c2, err := NewRegistry(d.Pool, nil).Get(ctx, c.ClientID); err != nil || c2.Name != "Renamed" {
 		t.Fatalf("no-cache get = %+v, %v", c2, err)
 	}
 	if _, err := reg.Get(ctx, "nope-"+p); !errors.Is(err, ErrNotFound) {
@@ -237,6 +246,10 @@ func TestAuthenticateNoneAndSecret(t *testing.T) {
 	if c, err := auth.Authenticate(ctx, Credentials{ClientID: web.ClientID, Secret: secret}); err != nil || c.ID != web.ID {
 		t.Fatalf("right secret: %v", err)
 	}
+	// A failed authentication returns no Client.
+	if c, err := auth.Authenticate(ctx, Credentials{ClientID: web.ClientID, Secret: "wrong"}); err == nil || c.ID != uuid.Nil {
+		t.Fatalf("wrong secret returned %+v, %v", c, err)
+	}
 	for name, cr := range map[string]Credentials{
 		"public with secret":  {ClientID: pub.ClientID, Secret: "x"},
 		"wrong secret":        {ClientID: web.ClientID, Secret: secret + "x"},
@@ -251,12 +264,52 @@ func TestAuthenticateNoneAndSecret(t *testing.T) {
 	}
 	// A disabled Client fails even with the right secret.
 	_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE clients SET enabled = false, version = version + 1 WHERE id = $1`, web.ID)
+		_, err := tx.Exec(ctx, `UPDATE clients SET enabled = false WHERE id = $1`, web.ID)
 		return err
 	})
 	if _, err := auth.Authenticate(ctx, Credentials{ClientID: web.ClientID, Secret: secret}); !errors.Is(err, ErrInvalidClient) {
 		t.Errorf("disabled client: %v", err)
 	}
+}
+
+func TestChangesWriteAuditAndOutbox(t *testing.T) {
+	d, tenant, p := setup(t)
+	ctx := context.Background()
+	in := publicClient(p+"-web", tenant)
+	in.Type, in.AuthMethod = TypeConfidential, AuthClientSecretBasic
+	c, oldSecret := create(t, d, in)
+	var newSecret string
+	err := d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		newSecret, err = ResetSecret(ctx, tx, c, system)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, _ := NewAuthenticator(NewRegistry(d.Pool, nil), d.Pool, tokenEndpoint)
+	if _, err := auth.Authenticate(ctx, Credentials{ClientID: c.ClientID, Secret: oldSecret}); !errors.Is(err, ErrInvalidClient) {
+		t.Errorf("old secret after reset: %v", err)
+	}
+	if _, err := auth.Authenticate(ctx, Credentials{ClientID: c.ClientID, Secret: newSecret}); err != nil {
+		t.Errorf("new secret: %v", err)
+	}
+	_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		for _, typ := range []string{"tenant.created", "client.created", "client.secret_reset"} {
+			var events, audits int
+			_ = tx.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE type = $1`, typ).Scan(&events)
+			_ = tx.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action = $1`, typ).Scan(&audits)
+			if events != 1 || audits != 1 {
+				t.Errorf("%s: %d outbox events, %d audit events; want 1 and 1", typ, events, audits)
+			}
+		}
+		var leaked int
+		_ = tx.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE strpos(payload::text, $1) > 0 OR strpos(payload::text, $2) > 0`, oldSecret, newSecret).Scan(&leaked)
+		if leaked != 0 {
+			t.Error("a secret reached the outbox")
+		}
+		return nil
+	})
 }
 
 func TestAuthenticatePrivateKeyJWT(t *testing.T) {
@@ -329,6 +382,8 @@ func TestAuthenticatePrivateKeyJWT(t *testing.T) {
 	for name, a := range map[string]string{
 		"wrong aud":           sign(key, "k1", func(cl *jwt.Claims) { cl.Audience = jwt.Audience{"https://evil.example.com/token"} }),
 		"exp over 5 min":      sign(key, "k1", func(cl *jwt.Claims) { cl.Expiry = jwt.NewNumericDate(now.Add(6 * time.Minute)) }),
+		"aud array with ours": sign(key, "k1", func(cl *jwt.Claims) { cl.Audience = jwt.Audience{"https://evil.example.com", tokenEndpoint} }),
+		"exp 5m15s ahead":     sign(key, "k1", func(cl *jwt.Claims) { cl.Expiry = jwt.NewNumericDate(now.Add(5*time.Minute + 15*time.Second)) }),
 		"no exp":              sign(key, "k1", func(cl *jwt.Claims) { cl.Expiry = nil }),
 		"expired":             sign(key, "k1", func(cl *jwt.Claims) { cl.Expiry = jwt.NewNumericDate(now.Add(-2 * time.Minute)) }),
 		"no jti":              sign(key, "k1", func(cl *jwt.Claims) { cl.ID = "" }),

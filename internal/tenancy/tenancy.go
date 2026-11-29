@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 )
 
@@ -36,11 +37,16 @@ func CreateTenant(ctx context.Context, tx pgx.Tx, slug, name string, by audit.Ac
 	if err != nil {
 		return Tenant{}, fmt.Errorf("tenancy: insert: %w", err)
 	}
-	if _, err := audit.Append(ctx, tx, audit.Event{
-		TenantID: &row.ID, ActorType: by.Type, ActorID: by.ID, Reason: by.Reason, IP: by.IP, UserAgent: by.UserAgent,
-		Action: "tenant.created", TargetType: "tenant", TargetID: &row.ID, Result: audit.Success,
+	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
+		TenantID: &row.ID, Action: "tenant.created", TargetType: "tenant", TargetID: &row.ID, Result: audit.Success,
 		Details: map[string]any{"slug": slug},
 	}); err != nil {
+		return Tenant{}, fmt.Errorf("tenancy: %w", err)
+	}
+	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &row.ID, Type: "tenant.created", Payload: struct {
+		ID   uuid.UUID `json:"id"`
+		Slug string    `json:"slug"`
+	}{row.ID, row.Slug}}); err != nil {
 		return Tenant{}, fmt.Errorf("tenancy: %w", err)
 	}
 	return Tenant{ID: row.ID, Slug: row.Slug, Name: row.Name}, nil

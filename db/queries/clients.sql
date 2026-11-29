@@ -22,15 +22,17 @@ INSERT INTO client_redirect_uris (client_id, uri) VALUES (@client_id, @uri);
 DELETE FROM client_redirect_uris WHERE client_id = @client_id;
 
 -- name: InsertClientSecret :exec
-INSERT INTO client_secrets (id, client_id, secret_hash, expires_at)
-VALUES (@id, @client_id, @secret_hash, sqlc.narg(expires_at));
+INSERT INTO client_secrets (id, client_id, secret_hash) VALUES (@id, @client_id, @secret_hash);
+
+-- name: DeleteClientSecrets :exec
+DELETE FROM client_secrets WHERE client_id = @client_id;
 
 -- name: InsertClientJWK :exec
 INSERT INTO client_jwks (id, client_id, kid, jwk) VALUES (@id, @client_id, @kid, @jwk);
 
 -- name: GetClientVersion :one
 -- The cheap lookup in front of the Redis cache.
-SELECT id, version FROM clients WHERE client_id = @client_id;
+SELECT version FROM clients WHERE client_id = @client_id;
 
 -- name: GetClient :one
 SELECT * FROM clients WHERE client_id = @client_id;
@@ -45,11 +47,6 @@ SELECT kid, jwk FROM client_jwks WHERE client_id = @client_id ORDER BY kid;
 SELECT secret_hash FROM client_secrets
 WHERE client_id = @client_id AND (expires_at IS NULL OR expires_at > now());
 
--- name: BumpClientVersion :one
-UPDATE clients SET version = version + 1, updated_at = now()
-WHERE id = @id
-RETURNING version;
-
 -- name: UseClientAssertion :execrows
 -- Records a private_key_jwt jti; 0 rows means it was used before.
 INSERT INTO used_client_assertions (client_id, jti, expires_at)
@@ -57,4 +54,5 @@ VALUES (@client_id, @jti, @expires_at)
 ON CONFLICT DO NOTHING;
 
 -- name: PurgeUsedClientAssertions :execrows
-DELETE FROM used_client_assertions WHERE expires_at < now();
+-- The margin covers clock differences between app servers and the database.
+DELETE FROM used_client_assertions WHERE expires_at < now() - interval '5 minutes';

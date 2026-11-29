@@ -63,9 +63,6 @@ type Identifier struct {
 // Verified reports whether the Identifier has been verified.
 func (i Identifier) Verified() bool { return i.VerifiedAt != nil }
 
-// Actor is who performs a change, for its audit event.
-type Actor = audit.Actor
-
 // NewAccount describes an Account to create.
 type NewAccount struct {
 	Email       string // required; normalised by CreateAccount
@@ -77,7 +74,7 @@ type NewAccount struct {
 // CreateAccount creates an Account with its email as the primary (not yet
 // verified) Identifier, and writes the account.created audit event, all in
 // tx. It returns ErrIdentifierTaken if another Account has the email.
-func CreateAccount(ctx context.Context, tx pgx.Tx, in NewAccount, by Actor) (Account, Identifier, error) {
+func CreateAccount(ctx context.Context, tx pgx.Tx, in NewAccount, by audit.Actor) (Account, Identifier, error) {
 	email, err := NormalizeEmail(in.Email)
 	if err != nil {
 		return Account{}, Identifier{}, err
@@ -132,7 +129,7 @@ func GetAccount(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Account, error) {
 
 // AddEmail adds an unverified, non-primary email Identifier to an Account and
 // writes the identifier.added audit event.
-func AddEmail(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, rawEmail string, by Actor) (Identifier, error) {
+func AddEmail(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, rawEmail string, by audit.Actor) (Identifier, error) {
 	email, err := NormalizeEmail(rawEmail)
 	if err != nil {
 		return Identifier{}, err
@@ -179,7 +176,7 @@ func ListIdentifiers(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) ([]Ide
 // control of it and writes the identifier.verified audit event. Verifying
 // twice (even concurrently, or from a stale copy) keeps the first time and
 // writes no second event.
-func MarkVerified(ctx context.Context, tx pgx.Tx, identifierID uuid.UUID, by Actor) (Identifier, error) {
+func MarkVerified(ctx context.Context, tx pgx.Tx, identifierID uuid.UUID, by audit.Actor) (Identifier, error) {
 	q := dbgen.New(tx)
 	row, err := q.MarkIdentifierVerified(ctx, identifierID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -204,7 +201,7 @@ func MarkVerified(ctx context.Context, tx pgx.Tx, identifierID uuid.UUID, by Act
 // kind and writes the identifier.primary_changed audit event. It returns
 // ErrNotVerified for an unverified Identifier and ErrNotFound if the
 // Identifier is not the Account's.
-func SetPrimary(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, ident Identifier, by Actor) error {
+func SetPrimary(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, ident Identifier, by audit.Actor) error {
 	if ident.AccountID != accountID {
 		return ErrNotFound
 	}
@@ -247,9 +244,8 @@ func insertIdentifier(ctx context.Context, q *dbgen.Queries, accountID uuid.UUID
 
 // record appends the audit event for a change to an Account. Identifier
 // values are personal data and never go into the audit details.
-func record(ctx context.Context, tx pgx.Tx, by Actor, action, targetType string, targetID, accountID uuid.UUID, details map[string]any) error {
-	_, err := audit.Append(ctx, tx, audit.Event{
-		ActorType: by.Type, ActorID: by.ID, Reason: by.Reason, IP: by.IP, UserAgent: by.UserAgent,
+func record(ctx context.Context, tx pgx.Tx, by audit.Actor, action, targetType string, targetID, accountID uuid.UUID, details map[string]any) error {
+	_, err := audit.AppendBy(ctx, tx, by, audit.Event{
 		Action: action, TargetType: targetType, TargetID: &targetID, SubjectAccountID: &accountID,
 		Result: audit.Success, Details: details,
 	})

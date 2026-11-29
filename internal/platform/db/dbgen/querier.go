@@ -14,7 +14,6 @@ import (
 type Querier interface {
 	// Takes an advisory lock for the rest of the transaction (keys: db/locks.go).
 	AdvisoryXactLock(ctx context.Context, arg AdvisoryXactLockParams) error
-	BumpClientVersion(ctx context.Context, id uuid.UUID) (int64, error)
 	// Due, undelivered events, locked for this transaction. SKIP LOCKED lets
 	// several workers claim disjoint batches.
 	ClaimOutboxEvents(ctx context.Context, batchSize int32) ([]ClaimOutboxEventsRow, error)
@@ -24,13 +23,14 @@ type Querier interface {
 	// diagnostics). Both are empty strings when unset.
 	CurrentScope(ctx context.Context) (CurrentScopeRow, error)
 	DeleteClientRedirectURIs(ctx context.Context, clientID uuid.UUID) error
+	DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) error
 	EnsureAuditPartitions(ctx context.Context, monthsAhead int32) error
 	GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
 	GetAuditChainHead(ctx context.Context, chainKey string) (GetAuditChainHeadRow, error)
 	GetClient(ctx context.Context, clientID string) (Client, error)
 	// The cheap lookup in front of the Redis cache.
-	GetClientVersion(ctx context.Context, clientID string) (GetClientVersionRow, error)
+	GetClientVersion(ctx context.Context, clientID string) (int64, error)
 	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
 	GetTenantBySlug(ctx context.Context, slug string) (Tenant, error)
@@ -69,6 +69,7 @@ type Querier interface {
 	// Retention (docs/05 §5): processed events after the first age, dead-lettered
 	// events after the second.
 	PurgeProcessedOutbox(ctx context.Context, arg PurgeProcessedOutboxParams) (int64, error)
+	// The margin covers clock differences between app servers and the database.
 	PurgeUsedClientAssertions(ctx context.Context) (int64, error)
 	RecordJobRun(ctx context.Context, name string) error
 	// Puts a dead-lettered event back in the queue (03 §9: "can be replayed").

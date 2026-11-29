@@ -52,6 +52,33 @@ CREATE TABLE clients (
     (type <> 'public' AND token_endpoint_auth IN ('private_key_jwt', 'client_secret_basic')))
 );
 
+-- Every change to a Client or the configuration cached with it (redirect
+-- URIs, keys) bumps clients.version, so a cache entry keyed by the old
+-- version is never used again (cli:{client_id}:{version}, docs/05 §4). The
+-- trigger makes this hold for every writer, including manual SQL.
+-- +goose StatementBegin
+CREATE FUNCTION clients_bump_version() RETURNS trigger
+  LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.version := OLD.version + 1;
+  NEW.updated_at := now();
+  RETURN NEW;
+END $$;
+-- +goose StatementEnd
+CREATE TRIGGER clients_version BEFORE UPDATE ON clients
+  FOR EACH ROW EXECUTE FUNCTION clients_bump_version();
+
+-- Child rows touch their Client, which fires clients_version.
+-- +goose StatementBegin
+CREATE FUNCTION clients_touch_parent() RETURNS trigger
+  LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE clients SET updated_at = now()
+  WHERE id = CASE WHEN TG_OP = 'DELETE' THEN OLD.client_id ELSE NEW.client_id END;
+  RETURN NULL;
+END $$;
+-- +goose StatementEnd
+
 CREATE TABLE client_redirect_uris (
   client_id uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
   uri       text NOT NULL,                  -- exact match
@@ -66,6 +93,8 @@ CREATE TABLE client_secrets (
   created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX client_secrets_client ON client_secrets (client_id);
+CREATE TRIGGER client_redirect_uris_touch AFTER INSERT OR UPDATE OR DELETE ON client_redirect_uris
+  FOR EACH ROW EXECUTE FUNCTION clients_touch_parent();
 
 CREATE TABLE client_jwks (                  -- public keys for private_key_jwt
   id        uuid PRIMARY KEY,
@@ -74,6 +103,8 @@ CREATE TABLE client_jwks (                  -- public keys for private_key_jwt
   jwk       jsonb NOT NULL,
   CONSTRAINT client_jwks_kid_unique UNIQUE (client_id, kid)
 );
+CREATE TRIGGER client_jwks_touch AFTER INSERT OR UPDATE OR DELETE ON client_jwks
+  FOR EACH ROW EXECUTE FUNCTION clients_touch_parent();
 
 -- private_key_jwt replay protection: each (client, jti) is accepted once.
 -- Scoped per Client so one Client cannot burn another's jti values.
@@ -91,6 +122,8 @@ DROP TABLE client_jwks;
 DROP TABLE client_secrets;
 DROP TABLE client_redirect_uris;
 DROP TABLE clients;
+DROP FUNCTION clients_touch_parent();
+DROP FUNCTION clients_bump_version();
 DROP TYPE client_owner;
 DROP TYPE client_type;
 DROP TABLE tenants;

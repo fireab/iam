@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -57,9 +58,10 @@ type Authenticator struct {
 	now       func() time.Time
 }
 
-// NewAuthenticator returns an Authenticator. audiences are the values a
-// client assertion's aud may contain: the token endpoint URL, and the
-// issuer (RFC 7523 allows either; conformance suites use both).
+// NewAuthenticator returns an Authenticator. audiences are the accepted
+// values of a client assertion's aud: the token endpoint URL (docs/04 F6)
+// and the issuer, which RFC 7523 also allows and newer guidance prefers.
+// The aud must be exactly one of them (see checkAssertion).
 func NewAuthenticator(registry *Registry, pool *db.Pool, audiences ...string) (*Authenticator, error) {
 	if len(audiences) == 0 {
 		return nil, errors.New("clients: at least one assertion audience is required")
@@ -119,12 +121,18 @@ func (a *Authenticator) Authenticate(ctx context.Context, cr Credentials) (Clien
 		if assertion != nil || cr.Secret == "" {
 			return Client{}, fail("client_secret_basic client did not present its secret")
 		}
-		return c, a.checkSecret(ctx, c, cr.Secret)
+		if err := a.checkSecret(ctx, c, cr.Secret); err != nil {
+			return Client{}, err
+		}
+		return c, nil
 	case AuthPrivateKeyJWT:
 		if assertion == nil || cr.Secret != "" {
 			return Client{}, fail("private_key_jwt client did not present an assertion")
 		}
-		return c, a.checkAssertion(ctx, c, assertion)
+		if err := a.checkAssertion(ctx, c, assertion); err != nil {
+			return Client{}, err
+		}
+		return c, nil
 	default:
 		return Client{}, fail("unknown auth method %q", c.AuthMethod)
 	}
@@ -185,13 +193,18 @@ func (a *Authenticator) checkAssertion(ctx context.Context, c Client, tok *jwt.J
 	switch {
 	case claims.Expiry == nil:
 		return fail("assertion has no exp")
-	case claims.Expiry.Time().After(now.Add(maxAssertionLifetime + assertionLeeway)):
+	case claims.Expiry.Time().After(now.Add(maxAssertionLifetime)):
+		// No leeway on this bound: exp at most five minutes ahead.
 		return fail("assertion exp is more than %v ahead", maxAssertionLifetime)
 	case claims.ID == "" || len(claims.ID) > maxJTILen:
 		return fail("assertion jti missing or too long")
+	case len(claims.Audience) != 1 || !slices.Contains(a.audiences, claims.Audience[0]):
+		// A single audience: an array that merely includes ours could be a
+		// token minted for another server too (audience injection).
+		return fail("assertion aud must be exactly the token endpoint or the issuer")
 	}
 	if err := claims.ValidateWithLeeway(jwt.Expected{
-		Issuer: c.ClientID, Subject: c.ClientID, AnyAudience: a.audiences, Time: now,
+		Issuer: c.ClientID, Subject: c.ClientID, Time: now,
 	}, assertionLeeway); err != nil {
 		return fail("assertion claims: %v", err)
 	}

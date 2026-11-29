@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -56,20 +57,11 @@ func isLoopback(host string) bool {
 // redirect URIs, compared byte for byte: a different case, a trailing slash,
 // an added query or a different port is a different URI.
 func (c *Client) RedirectURIAllowed(uri string) bool {
-	return contains(c.RedirectURIs, uri)
+	return slices.Contains(c.RedirectURIs, uri)
 }
 
 // PostLogoutRedirectURIAllowed is RedirectURIAllowed for RP-initiated
 // logout's post_logout_redirect_uri.
 func (c *Client) PostLogoutRedirectURIAllowed(uri string) bool {
-	return contains(c.PostLogoutRedirectURIs, uri)
-}
-
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(c.PostLogoutRedirectURIs, uri)
 }

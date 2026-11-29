@@ -38,12 +38,11 @@ func (r *Registry) Get(ctx context.Context, clientID string) (Client, error) {
 	var c Client
 	err := r.pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		v, err := q.GetClientVersion(ctx, clientID)
+		version, err := q.GetClientVersion(ctx, clientID)
 		if err != nil {
 			return dbErr("get version", err)
 		}
-		key := redis.ClientKey(clientID, v.Version)
-		if cached, ok := r.cached(ctx, key); ok {
+		if cached, ok := r.cached(ctx, redis.ClientKey(clientID, version)); ok {
 			c = cached
 			return nil
 		}
@@ -54,10 +53,15 @@ func (r *Registry) Get(ctx context.Context, clientID string) (Client, error) {
 		if c, err = load(ctx, q, row); err != nil {
 			return err
 		}
-		r.store(ctx, key, c)
+		// Key by the version of the row actually loaded: it may be newer
+		// than the one read above if the Client changed in between.
+		r.store(ctx, redis.ClientKey(clientID, c.Version), c)
 		return nil
 	})
-	return c, err
+	if err != nil {
+		return Client{}, err
+	}
+	return c, nil
 }
 
 func (r *Registry) cached(ctx context.Context, key string) (Client, bool) {

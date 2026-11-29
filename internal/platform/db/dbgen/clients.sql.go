@@ -12,25 +12,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const bumpClientVersion = `-- name: BumpClientVersion :one
-UPDATE clients SET version = version + 1, updated_at = now()
-WHERE id = $1
-RETURNING version
-`
-
-func (q *Queries) BumpClientVersion(ctx context.Context, id uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, bumpClientVersion, id)
-	var version int64
-	err := row.Scan(&version)
-	return version, err
-}
-
 const deleteClientRedirectURIs = `-- name: DeleteClientRedirectURIs :exec
 DELETE FROM client_redirect_uris WHERE client_id = $1
 `
 
 func (q *Queries) DeleteClientRedirectURIs(ctx context.Context, clientID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteClientRedirectURIs, clientID)
+	return err
+}
+
+const deleteClientSecrets = `-- name: DeleteClientSecrets :exec
+DELETE FROM client_secrets WHERE client_id = $1
+`
+
+func (q *Queries) DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteClientSecrets, clientID)
 	return err
 }
 
@@ -65,20 +61,15 @@ func (q *Queries) GetClient(ctx context.Context, clientID string) (Client, error
 }
 
 const getClientVersion = `-- name: GetClientVersion :one
-SELECT id, version FROM clients WHERE client_id = $1
+SELECT version FROM clients WHERE client_id = $1
 `
 
-type GetClientVersionRow struct {
-	ID      uuid.UUID
-	Version int64
-}
-
 // The cheap lookup in front of the Redis cache.
-func (q *Queries) GetClientVersion(ctx context.Context, clientID string) (GetClientVersionRow, error) {
+func (q *Queries) GetClientVersion(ctx context.Context, clientID string) (int64, error) {
 	row := q.db.QueryRow(ctx, getClientVersion, clientID)
-	var i GetClientVersionRow
-	err := row.Scan(&i.ID, &i.Version)
-	return i, err
+	var version int64
+	err := row.Scan(&version)
+	return version, err
 }
 
 const getTenantBySlug = `-- name: GetTenantBySlug :one
@@ -200,24 +191,17 @@ func (q *Queries) InsertClientRedirectURI(ctx context.Context, arg InsertClientR
 }
 
 const insertClientSecret = `-- name: InsertClientSecret :exec
-INSERT INTO client_secrets (id, client_id, secret_hash, expires_at)
-VALUES ($1, $2, $3, $4)
+INSERT INTO client_secrets (id, client_id, secret_hash) VALUES ($1, $2, $3)
 `
 
 type InsertClientSecretParams struct {
 	ID         uuid.UUID
 	ClientID   uuid.UUID
 	SecretHash []byte
-	ExpiresAt  pgtype.Timestamptz
 }
 
 func (q *Queries) InsertClientSecret(ctx context.Context, arg InsertClientSecretParams) error {
-	_, err := q.db.Exec(ctx, insertClientSecret,
-		arg.ID,
-		arg.ClientID,
-		arg.SecretHash,
-		arg.ExpiresAt,
-	)
+	_, err := q.db.Exec(ctx, insertClientSecret, arg.ID, arg.ClientID, arg.SecretHash)
 	return err
 }
 
@@ -327,9 +311,10 @@ func (q *Queries) ListClientRedirectURIs(ctx context.Context, clientID uuid.UUID
 }
 
 const purgeUsedClientAssertions = `-- name: PurgeUsedClientAssertions :execrows
-DELETE FROM used_client_assertions WHERE expires_at < now()
+DELETE FROM used_client_assertions WHERE expires_at < now() - interval '5 minutes'
 `
 
+// The margin covers clock differences between app servers and the database.
 func (q *Queries) PurgeUsedClientAssertions(ctx context.Context) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeUsedClientAssertions)
 	if err != nil {

@@ -159,7 +159,8 @@ CREATE TYPE tenant_status AS ENUM ('active','suspended','deleted');
 
 CREATE TABLE tenants (
   id            uuid PRIMARY KEY,
-  slug          citext NOT NULL UNIQUE,     -- used in ?tenant= and URLs
+  slug          citext NOT NULL UNIQUE      -- used in ?tenant= and URLs
+                CHECK (slug ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'),
   name          text NOT NULL,
   status        tenant_status NOT NULL DEFAULT 'active',
   suspended_at  timestamptz,
@@ -249,8 +250,14 @@ CREATE TABLE clients (
   created_at           timestamptz NOT NULL DEFAULT now(),
   updated_at           timestamptz NOT NULL DEFAULT now(),
   CHECK ((owner = 'platform') = (owner_tenant_id IS NULL)),
-  CHECK (type <> 'service' OR owner = 'tenant')
+  CHECK (type <> 'service' OR owner = 'tenant'),
+  CHECK (client_id ~ '^[A-Za-z0-9._-]{3,64}$'),
+  CHECK ((type = 'public' AND token_endpoint_auth = 'none') OR
+         (type <> 'public' AND token_endpoint_auth IN ('private_key_jwt','client_secret_basic')))
 );
+-- Triggers: any UPDATE of clients sets version = old + 1; inserting,
+-- changing or deleting client_redirect_uris / client_jwks rows touches the
+-- parent Client, so its version bumps too.
 
 CREATE TABLE client_redirect_uris (
   client_id  uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
@@ -578,7 +585,7 @@ from writing another Tenant's rows. The application sets both with
 `db.Pool.InTenantTx`, `InAccountTx` and `InPlatformTx`.
 
 - `account` scope (account portal, login) is limited in the app layer to rows of the signed-in Account.
-- `platform` scope is set only by the Platform console / worker code paths, which are audited.
+- `platform` scope is set only by the Platform console / worker code paths, which are audited, and for reads of global configuration that no Tenant owns on the protocol path (Clients and signing keys during authorize/token, before an Active Tenant is known). Those tables have no tenant RLS in M1; M2 revisits Client reads when Tenant Clients get ownership rules.
 - Database roles: `iam_app` (RLS enforced; no UPDATE/DELETE on `audit_events`), `iam_worker` (same plus the purge jobs), `iam_migrator` (DDL). The application never connects as a superuser or as the table owner. `serve`/`worker` use `IAM_DB_URL` (app role) and `iam migrate` uses `IAM_MIGRATE_DB_URL` (migrator). The dev stack creates `iam_app` in `deploy/compose/postgres-init/`; production roles are provisioned with the production deployment (M8).
 - A tenant-scoped API listing users **joins through `memberships`** (which RLS filters) to `accounts`, so a Tenant never sees Accounts that are not its Members.
 

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 )
 
@@ -98,7 +100,7 @@ var (
 // event. For client_secret_basic it generates a 256-bit secret, stores only
 // its SHA-256 and returns it: this is the only time it is shown.
 func Create(ctx context.Context, tx pgx.Tx, in NewClient, by audit.Actor) (Client, string, error) {
-	keys, err := in.validate()
+	keys, err := in.normalizeAndValidate()
 	if err != nil {
 		return Client{}, "", err
 	}
@@ -123,10 +125,8 @@ func Create(ctx context.Context, tx pgx.Tx, in NewClient, by audit.Actor) (Clien
 	if err != nil {
 		return Client{}, "", fmt.Errorf("clients: insert: %w", err)
 	}
-	for _, uri := range in.RedirectURIs {
-		if err := q.InsertClientRedirectURI(ctx, dbgen.InsertClientRedirectURIParams{ClientID: row.ID, Uri: uri}); err != nil {
-			return Client{}, "", fmt.Errorf("clients: insert redirect URI: %w", err)
-		}
+	if err := insertRedirectURIs(ctx, q, row.ID, in.RedirectURIs); err != nil {
+		return Client{}, "", err
 	}
 	for _, k := range keys {
 		raw, err := json.Marshal(k)
@@ -139,26 +139,90 @@ func Create(ctx context.Context, tx pgx.Tx, in NewClient, by audit.Actor) (Clien
 	}
 	var secret string
 	if in.AuthMethod == AuthClientSecretBasic {
-		var hash []byte
-		secret, hash = newSecret()
-		if err := q.InsertClientSecret(ctx, dbgen.InsertClientSecretParams{ID: newID(), ClientID: row.ID, SecretHash: hash}); err != nil {
-			return Client{}, "", fmt.Errorf("clients: insert secret: %w", err)
+		if secret, err = addSecret(ctx, q, row.ID); err != nil {
+			return Client{}, "", err
 		}
 	}
-	if _, err := audit.Append(ctx, tx, audit.Event{
-		TenantID: in.OwnerTenantID, ActorType: by.Type, ActorID: by.ID, Reason: by.Reason, IP: by.IP, UserAgent: by.UserAgent,
-		Action: "client.created", TargetType: "client", TargetID: &row.ID, Result: audit.Success,
-		Details: map[string]any{"client_id": row.ClientID, "type": string(row.Type), "auth_method": row.TokenEndpointAuth},
-	}); err != nil {
-		return Client{}, "", fmt.Errorf("clients: %w", err)
+	// Re-read: the child rows above bumped the version (trigger).
+	c, err := Lookup(ctx, tx, row.ClientID)
+	if err != nil {
+		return Client{}, "", err
 	}
-	c, err := load(ctx, q, row)
-	return c, secret, err
+	if err := record(ctx, tx, by, c, "client.created", map[string]any{"type": string(c.Type), "auth_method": string(c.AuthMethod)}); err != nil {
+		return Client{}, "", err
+	}
+	return c, secret, nil
 }
 
-// SetRedirectURIs replaces a Client's redirect URIs, bumps its version (so
-// cached copies are no longer used) and writes the client.updated audit
-// event.
+// ResetSecret replaces every secret of a client_secret_basic Client with a
+// new one, returned once, and writes the client.secret_reset audit event.
+// Callers that hold the old secret stop working at once.
+func ResetSecret(ctx context.Context, tx pgx.Tx, c Client, by audit.Actor) (string, error) {
+	if c.AuthMethod != AuthClientSecretBasic {
+		return "", fmt.Errorf("clients: %s does not use client_secret_basic", c.ClientID)
+	}
+	q := dbgen.New(tx)
+	if err := q.DeleteClientSecrets(ctx, c.ID); err != nil {
+		return "", fmt.Errorf("clients: delete secrets: %w", err)
+	}
+	secret, err := addSecret(ctx, q, c.ID)
+	if err != nil {
+		return "", err
+	}
+	if err := record(ctx, tx, by, c, "client.secret_reset", nil); err != nil {
+		return "", err
+	}
+	return secret, nil
+}
+
+// record writes a Client change's audit event and its outbox event in tx
+// (docs/02 §3). Neither ever contains a secret.
+func record(ctx context.Context, tx pgx.Tx, by audit.Actor, c Client, action string, details map[string]any) error {
+	if details == nil {
+		details = map[string]any{}
+	}
+	details["client_id"] = c.ClientID
+	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
+		TenantID: c.OwnerTenantID, Action: action, TargetType: "client", TargetID: &c.ID,
+		Result: audit.Success, Details: details,
+	}); err != nil {
+		return fmt.Errorf("clients: %w", err)
+	}
+	if _, err := events.Publish(ctx, tx, events.Event{TenantID: c.OwnerTenantID, Type: action, Payload: clientEvent{
+		ID: c.ID, ClientID: c.ClientID, Version: c.Version,
+	}}); err != nil {
+		return fmt.Errorf("clients: %w", err)
+	}
+	return nil
+}
+
+// clientEvent is the payload of client.* events.
+type clientEvent struct {
+	ID       uuid.UUID `json:"id"`
+	ClientID string    `json:"client_id"`
+	Version  int64     `json:"version"`
+}
+
+func insertRedirectURIs(ctx context.Context, q *dbgen.Queries, id uuid.UUID, uris []string) error {
+	for _, uri := range uris {
+		if err := q.InsertClientRedirectURI(ctx, dbgen.InsertClientRedirectURIParams{ClientID: id, Uri: uri}); err != nil {
+			return fmt.Errorf("clients: insert redirect URI: %w", err)
+		}
+	}
+	return nil
+}
+
+func addSecret(ctx context.Context, q *dbgen.Queries, id uuid.UUID) (string, error) {
+	secret, hash := newSecret()
+	if err := q.InsertClientSecret(ctx, dbgen.InsertClientSecretParams{ID: newID(), ClientID: id, SecretHash: hash}); err != nil {
+		return "", fmt.Errorf("clients: insert secret: %w", err)
+	}
+	return secret, nil
+}
+
+// SetRedirectURIs replaces a Client's redirect URIs and writes the
+// client.updated audit and outbox events. The version bumps (trigger), so
+// cached copies are no longer used.
 func SetRedirectURIs(ctx context.Context, tx pgx.Tx, c Client, uris []string, by audit.Actor) (Client, error) {
 	if len(uris) == 0 {
 		return Client{}, fmt.Errorf("%w: at least one redirect URI is required", ErrInvalidRedirectURI)
@@ -172,22 +236,17 @@ func SetRedirectURIs(ctx context.Context, tx pgx.Tx, c Client, uris []string, by
 	if err := q.DeleteClientRedirectURIs(ctx, c.ID); err != nil {
 		return Client{}, fmt.Errorf("clients: delete redirect URIs: %w", err)
 	}
-	for _, uri := range dedupe(uris) {
-		if err := q.InsertClientRedirectURI(ctx, dbgen.InsertClientRedirectURIParams{ClientID: c.ID, Uri: uri}); err != nil {
-			return Client{}, fmt.Errorf("clients: insert redirect URI: %w", err)
-		}
+	if err := insertRedirectURIs(ctx, q, c.ID, dedupe(uris)); err != nil {
+		return Client{}, err
 	}
-	if _, err := q.BumpClientVersion(ctx, c.ID); err != nil {
-		return Client{}, dbErr("bump version", err)
+	updated, err := Lookup(ctx, tx, c.ClientID)
+	if err != nil {
+		return Client{}, err
 	}
-	if _, err := audit.Append(ctx, tx, audit.Event{
-		TenantID: c.OwnerTenantID, ActorType: by.Type, ActorID: by.ID, Reason: by.Reason, IP: by.IP, UserAgent: by.UserAgent,
-		Action: "client.updated", TargetType: "client", TargetID: &c.ID, Result: audit.Success,
-		Details: map[string]any{"client_id": c.ClientID, "changed": []string{"redirect_uris"}},
-	}); err != nil {
-		return Client{}, fmt.Errorf("clients: %w", err)
+	if err := record(ctx, tx, by, updated, "client.updated", map[string]any{"changed": []string{"redirect_uris"}}); err != nil {
+		return Client{}, err
 	}
-	return Lookup(ctx, tx, c.ClientID)
+	return updated, nil
 }
 
 // Lookup reads a Client from the database, bypassing the cache.
@@ -229,8 +288,18 @@ func load(ctx context.Context, q *dbgen.Queries, row dbgen.Client) (Client, erro
 	return c, nil
 }
 
-// validate checks a NewClient and parses its keys.
-func (in *NewClient) validate() ([]jose.JSONWebKey, error) {
+// authMethods lists the methods each Client type may use (docs/03 §4). The
+// clients_auth_method CHECK in the migration enforces the same rule as a
+// second guard. Service Clients are registered through the Management API
+// (M5), so none are accepted here yet.
+var authMethods = map[Type][]AuthMethod{
+	TypePublic:       {AuthNone},
+	TypeConfidential: {AuthPrivateKeyJWT, AuthClientSecretBasic},
+}
+
+// normalizeAndValidate de-duplicates the URI lists, checks the NewClient
+// and parses its keys.
+func (in *NewClient) normalizeAndValidate() ([]jose.JSONWebKey, error) {
 	var errs []error
 	if in.ClientID != "" && !clientIDPattern.MatchString(in.ClientID) {
 		errs = append(errs, fmt.Errorf("client_id must be 3–64 characters of A-Z, a-z, 0-9, '.', '_', '-'"))
@@ -238,13 +307,8 @@ func (in *NewClient) validate() ([]jose.JSONWebKey, error) {
 	if strings.TrimSpace(in.Name) == "" {
 		errs = append(errs, errors.New("name is required"))
 	}
-	switch {
-	case in.Type == TypePublic && in.AuthMethod == AuthNone:
-	case in.Type == TypeConfidential && (in.AuthMethod == AuthPrivateKeyJWT || in.AuthMethod == AuthClientSecretBasic):
-	case in.Type == TypeService:
-		errs = append(errs, errors.New("service Clients are registered through the Management API (M5)"))
-	default:
-		errs = append(errs, fmt.Errorf("type %q cannot use auth method %q (docs/03 §4)", in.Type, in.AuthMethod))
+	if !slices.Contains(authMethods[in.Type], in.AuthMethod) {
+		errs = append(errs, fmt.Errorf("type %q cannot use auth method %q (docs/03 §4; service Clients come with the Management API)", in.Type, in.AuthMethod))
 	}
 	if len(in.RedirectURIs) == 0 {
 		errs = append(errs, errors.New("at least one redirect URI is required"))
@@ -349,7 +413,7 @@ func nonNil(s []string) []string {
 func dedupe(in []string) []string {
 	out := make([]string, 0, len(in))
 	for _, s := range in {
-		if !contains(out, s) {
+		if !slices.Contains(out, s) {
 			out = append(out, s)
 		}
 	}

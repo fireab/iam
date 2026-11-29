@@ -121,6 +121,12 @@ func (e Event) validate() error {
 	return errors.Join(errs...)
 }
 
+// AppendBy is Append with the actor fields of e taken from by.
+func AppendBy(ctx context.Context, tx pgx.Tx, by Actor, e Event) (Recorded, error) {
+	e.ActorType, e.ActorID, e.Reason, e.IP, e.UserAgent = by.Type, by.ID, by.Reason, by.IP, by.UserAgent
+	return Append(ctx, tx, e)
+}
+
 // Append writes e to its chain inside tx, the caller's transaction, so the
 // audit record commits or rolls back with the change it describes. Appends to
 // one chain are serialised; different chains do not block each other.
