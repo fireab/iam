@@ -595,8 +595,8 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 
 | Key | Value | TTL |
 |---|---|---|
-| `ar:{id}` | OIDC AuthRequest (client, redirect, PKCE challenge, nonce, scopes, tenant hint) | 10 min |
-| `code:{sha256}` | Auth code → AuthRequest + session + grant | 60 s, consumed with `GETDEL` |
+| `ar:{id}` | OIDC AuthRequest (client, redirect, PKCE challenge, nonce, scopes, tenant hint; then the login result). The ID is 128 random bits (it travels in the login URL). Completed once; one code per request | 10 min; shortened to the code's 60 s once the code is issued |
+| `code:{sha256}` | SHA-256 of the auth code → AuthRequest ID (session and grant join in later tickets). zitadel/oidc builds the code as AES-GCM of the AuthRequest ID under a key derived from the master key | 60 s, consumed with `GETDEL` |
 | `ses:{id}` | Cached IAM Session | ≤ idle timeout |
 | `otp:{purpose}:{identifier}` | HMAC of the email/SMS one-time code, wrong-attempt count, send count, last send time (Redis hash) | 10 min from the last send |
 | `rl:{scope}:{key}` | Sliding-window rate-limit counters (IP, Identifier, Client) | window |
