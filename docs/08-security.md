@@ -21,7 +21,7 @@
 | TOTP seed | Envelope-encrypted; ±1 step window; last-used step stored to block reuse |
 | Passkey | Public key only; sign-count regression is flagged; `rp.id` = IAM host |
 | Recovery codes | 10 × 10 characters, hashed, single use |
-| Email/SMS OTP | 6 digits, hashed in Redis, 5 attempts, 5–15 min TTL, resend throttled |
+| Email/SMS OTP | 6 digits, stored in Redis only as HMAC-SHA256 under a key derived (HKDF) from the master key and bound to purpose + Identifier, 5 attempts then locked until expiry, 10 min TTL, resend throttled (1 per minute, 5 per entry); emailed directly, never through the outbox, so the plain code is never written to PostgreSQL |
 | Client secrets | 256-bit random, shown once, SHA-256 stored, optional expiry |
 | Refresh tokens / codes / invitation tokens | 256-bit random, SHA-256 stored |
 

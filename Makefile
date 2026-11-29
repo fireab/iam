@@ -15,6 +15,8 @@ SQLC_VERSION          ?= v1.31.1
 DEV_DB_URL       ?= postgres://iam_app:iam_app@localhost:5432/iam?sslmode=disable
 DEV_ADMIN_DB_URL ?= postgres://iam:iam@localhost:5432/iam?sslmode=disable
 DEV_REDIS_URL    ?= redis://localhost:6379/0
+DEV_SMTP_URL     ?= smtp://localhost:1025
+DEV_MAILPIT_URL  ?= http://localhost:8025
 
 .PHONY: build test race test-integration vet lint fmt tidy generate migrate run image up down logs clean
 
@@ -28,7 +30,8 @@ race: ## Run unit tests with the race detector
 	go test -race ./...
 
 test-integration: ## Run all tests including PostgreSQL integration tests (needs `make up`)
-	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" go test -race -count=1 ./...
+	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" \
+	IAM_TEST_SMTP_URL="$(DEV_SMTP_URL)" IAM_TEST_MAILPIT_URL="$(DEV_MAILPIT_URL)" go test -race -count=1 ./...
 
 vet: ## Run go vet
 	go vet ./...

@@ -13,6 +13,93 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AccountStatus string
+
+const (
+	AccountStatusPending         AccountStatus = "pending"
+	AccountStatusActive          AccountStatus = "active"
+	AccountStatusDisabled        AccountStatus = "disabled"
+	AccountStatusPendingDeletion AccountStatus = "pending_deletion"
+)
+
+func (e *AccountStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = AccountStatus(s)
+	case string:
+		*e = AccountStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for AccountStatus: %T", src)
+	}
+	return nil
+}
+
+type NullAccountStatus struct {
+	AccountStatus AccountStatus
+	Valid         bool // Valid is true if AccountStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullAccountStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.AccountStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.AccountStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullAccountStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.AccountStatus), nil
+}
+
+type IdentifierKind string
+
+const (
+	IdentifierKindEmail    IdentifierKind = "email"
+	IdentifierKindPhone    IdentifierKind = "phone"
+	IdentifierKindUsername IdentifierKind = "username"
+)
+
+func (e *IdentifierKind) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = IdentifierKind(s)
+	case string:
+		*e = IdentifierKind(s)
+	default:
+		return fmt.Errorf("unsupported scan type for IdentifierKind: %T", src)
+	}
+	return nil
+}
+
+type NullIdentifierKind struct {
+	IdentifierKind IdentifierKind
+	Valid          bool // Valid is true if IdentifierKind is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullIdentifierKind) Scan(value interface{}) error {
+	if value == nil {
+		ns.IdentifierKind, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.IdentifierKind.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullIdentifierKind) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.IdentifierKind), nil
+}
+
 type KeyStatus string
 
 const (
@@ -55,6 +142,31 @@ func (ns NullKeyStatus) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.KeyStatus), nil
+}
+
+type Account struct {
+	ID                  uuid.UUID
+	Status              AccountStatus
+	DisplayName         pgtype.Text
+	GivenName           pgtype.Text
+	FamilyName          pgtype.Text
+	Locale              string
+	PictureUrl          pgtype.Text
+	LastLoginAt         pgtype.Timestamptz
+	DeletionRequestedAt pgtype.Timestamptz
+	DisabledReason      pgtype.Text
+	CreatedAt           pgtype.Timestamptz
+	UpdatedAt           pgtype.Timestamptz
+}
+
+type AccountIdentifier struct {
+	ID         uuid.UUID
+	AccountID  uuid.UUID
+	Kind       IdentifierKind
+	ValueNorm  string
+	VerifiedAt pgtype.Timestamptz
+	IsPrimary  bool
+	CreatedAt  pgtype.Timestamptz
 }
 
 type AuditEvent struct {

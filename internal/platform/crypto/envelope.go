@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -58,6 +59,7 @@ var ErrDecrypt = errors.New("crypto: cannot decrypt")
 // old and the new version are present.
 type Keyring struct {
 	aeads   map[int]cipher.AEAD
+	prks    map[int][]byte // HKDF pseudorandom keys, for DeriveKey
 	current int
 	dev     bool
 }
@@ -79,7 +81,7 @@ func LoadKeyringFile(path string) (*Keyring, error) {
 // ParseKeyring parses key file contents (see LoadKeyringFile). Errors never
 // include key material.
 func ParseKeyring(content []byte) (*Keyring, error) {
-	kr := &Keyring{aeads: map[int]cipher.AEAD{}, dev: bytes.Contains(content, []byte(DevMarker))}
+	kr := &Keyring{aeads: map[int]cipher.AEAD{}, prks: map[int][]byte{}, dev: bytes.Contains(content, []byte(DevMarker))}
 	sc := bufio.NewScanner(bytes.NewReader(content))
 	for line := 1; sc.Scan(); line++ {
 		text := strings.TrimSpace(sc.Text())
@@ -105,11 +107,16 @@ func ParseKeyring(content []byte) (*Keyring, error) {
 			kr.dev = true
 		}
 		aead, err := newAEAD(key)
+		prk, perr := hkdf.Extract(sha256.New, key, []byte(deriveSalt))
 		clear(key)
+		if err == nil {
+			err = perr
+		}
 		if err != nil {
 			return nil, err
 		}
 		kr.aeads[version] = aead
+		kr.prks[version] = prk
 		if version > kr.current {
 			kr.current = version
 		}
