@@ -1,0 +1,59 @@
+package tenancy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/platform/db/dbgen"
+)
+
+// ErrNotFound is returned when no Tenant matches.
+var ErrNotFound = errors.New("tenancy: tenant not found")
+
+// Tenant is a customer organization. M1 has one seeded Tenant; full
+// tenancy (policies, Memberships, isolation) arrives in M2.
+type Tenant struct {
+	ID   uuid.UUID
+	Slug string
+	Name string
+}
+
+var slugPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// CreateTenant creates a Tenant in tx and writes the tenant.created audit
+// event on the new Tenant's chain.
+func CreateTenant(ctx context.Context, tx pgx.Tx, slug, name string, by audit.Actor) (Tenant, error) {
+	if !slugPattern.MatchString(slug) || name == "" {
+		return Tenant{}, fmt.Errorf("tenancy: slug must be lowercase letters, digits and inner hyphens (1–63), name is required")
+	}
+	row, err := dbgen.New(tx).InsertTenant(ctx, dbgen.InsertTenantParams{ID: uuid.Must(uuid.NewV7()), Slug: slug, Name: name})
+	if err != nil {
+		return Tenant{}, fmt.Errorf("tenancy: insert: %w", err)
+	}
+	if _, err := audit.Append(ctx, tx, audit.Event{
+		TenantID: &row.ID, ActorType: by.Type, ActorID: by.ID, Reason: by.Reason, IP: by.IP, UserAgent: by.UserAgent,
+		Action: "tenant.created", TargetType: "tenant", TargetID: &row.ID, Result: audit.Success,
+		Details: map[string]any{"slug": slug},
+	}); err != nil {
+		return Tenant{}, fmt.Errorf("tenancy: %w", err)
+	}
+	return Tenant{ID: row.ID, Slug: row.Slug, Name: row.Name}, nil
+}
+
+// GetBySlug returns the Tenant with this slug.
+func GetBySlug(ctx context.Context, tx pgx.Tx, slug string) (Tenant, error) {
+	row, err := dbgen.New(tx).GetTenantBySlug(ctx, slug)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Tenant{}, ErrNotFound
+	}
+	if err != nil {
+		return Tenant{}, fmt.Errorf("tenancy: get: %w", err)
+	}
+	return Tenant{ID: row.ID, Slug: row.Slug, Name: row.Name}, nil
+}

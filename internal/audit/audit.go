@@ -69,6 +69,16 @@ type Event struct {
 	Details          map[string]any
 }
 
+// Actor is who performs an action, as modules pass it around before building
+// the Event for it.
+type Actor struct {
+	Type      ActorType
+	ID        *uuid.UUID
+	Reason    string // required for Platform Admins
+	IP        *netip.Addr
+	UserAgent string
+}
+
 // Recorded identifies an appended event.
 type Recorded struct {
 	ID       uuid.UUID

@@ -57,6 +57,91 @@ func (ns NullAccountStatus) Value() (driver.Value, error) {
 	return string(ns.AccountStatus), nil
 }
 
+type ClientOwner string
+
+const (
+	ClientOwnerPlatform ClientOwner = "platform"
+	ClientOwnerTenant   ClientOwner = "tenant"
+)
+
+func (e *ClientOwner) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ClientOwner(s)
+	case string:
+		*e = ClientOwner(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ClientOwner: %T", src)
+	}
+	return nil
+}
+
+type NullClientOwner struct {
+	ClientOwner ClientOwner
+	Valid       bool // Valid is true if ClientOwner is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullClientOwner) Scan(value interface{}) error {
+	if value == nil {
+		ns.ClientOwner, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ClientOwner.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullClientOwner) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ClientOwner), nil
+}
+
+type ClientType string
+
+const (
+	ClientTypePublic       ClientType = "public"
+	ClientTypeConfidential ClientType = "confidential"
+	ClientTypeService      ClientType = "service"
+)
+
+func (e *ClientType) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ClientType(s)
+	case string:
+		*e = ClientType(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ClientType: %T", src)
+	}
+	return nil
+}
+
+type NullClientType struct {
+	ClientType ClientType
+	Valid      bool // Valid is true if ClientType is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullClientType) Scan(value interface{}) error {
+	if value == nil {
+		ns.ClientType, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ClientType.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullClientType) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ClientType), nil
+}
+
 type IdentifierKind string
 
 const (
@@ -144,6 +229,49 @@ func (ns NullKeyStatus) Value() (driver.Value, error) {
 	return string(ns.KeyStatus), nil
 }
 
+type TenantStatus string
+
+const (
+	TenantStatusActive    TenantStatus = "active"
+	TenantStatusSuspended TenantStatus = "suspended"
+	TenantStatusDeleted   TenantStatus = "deleted"
+)
+
+func (e *TenantStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = TenantStatus(s)
+	case string:
+		*e = TenantStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for TenantStatus: %T", src)
+	}
+	return nil
+}
+
+type NullTenantStatus struct {
+	TenantStatus TenantStatus
+	Valid        bool // Valid is true if TenantStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullTenantStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.TenantStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.TenantStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullTenantStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.TenantStatus), nil
+}
+
 type Account struct {
 	ID                  uuid.UUID
 	Status              AccountStatus
@@ -211,6 +339,47 @@ type AuditEventsDefault struct {
 	Hash             []byte
 }
 
+type Client struct {
+	ID                     uuid.UUID
+	ClientID               string
+	Version                int64
+	Owner                  ClientOwner
+	OwnerTenantID          uuid.NullUUID
+	Type                   ClientType
+	Name                   string
+	FirstParty             bool
+	Development            bool
+	TokenEndpointAuth      string
+	BackchannelLogoutUri   pgtype.Text
+	PostLogoutRedirectUris []string
+	Audience               pgtype.Text
+	IntrospectionEnabled   bool
+	AllowedScopes          []string
+	Enabled                bool
+	CreatedAt              pgtype.Timestamptz
+	UpdatedAt              pgtype.Timestamptz
+}
+
+type ClientJwk struct {
+	ID       uuid.UUID
+	ClientID uuid.UUID
+	Kid      string
+	Jwk      []byte
+}
+
+type ClientRedirectUri struct {
+	ClientID uuid.UUID
+	Uri      string
+}
+
+type ClientSecret struct {
+	ID         uuid.UUID
+	ClientID   uuid.UUID
+	SecretHash []byte
+	ExpiresAt  pgtype.Timestamptz
+	CreatedAt  pgtype.Timestamptz
+}
+
 type OutboxEvent struct {
 	ID            uuid.UUID
 	TenantID      uuid.NullUUID
@@ -235,6 +404,23 @@ type SigningKey struct {
 	ActivatedAt      pgtype.Timestamptz
 	RetiredAt        pgtype.Timestamptz
 	CreatedAt        pgtype.Timestamptz
+}
+
+type Tenant struct {
+	ID          uuid.UUID
+	Slug        string
+	Name        string
+	Status      TenantStatus
+	SuspendedAt pgtype.Timestamptz
+	PurgeAfter  pgtype.Timestamptz
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+}
+
+type UsedClientAssertion struct {
+	ClientID  string
+	Jti       string
+	ExpiresAt pgtype.Timestamptz
 }
 
 type WorkerJobRun struct {

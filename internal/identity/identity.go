@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/netip"
 	"time"
 
 	"github.com/google/uuid"
@@ -65,13 +64,7 @@ type Identifier struct {
 func (i Identifier) Verified() bool { return i.VerifiedAt != nil }
 
 // Actor is who performs a change, for its audit event.
-type Actor struct {
-	Type      audit.ActorType
-	ID        *uuid.UUID
-	Reason    string // required for Platform Admins
-	IP        *netip.Addr
-	UserAgent string
-}
+type Actor = audit.Actor
 
 // NewAccount describes an Account to create.
 type NewAccount struct {

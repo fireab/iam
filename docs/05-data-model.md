@@ -232,11 +232,13 @@ CREATE TYPE client_owner AS ENUM ('platform','tenant');
 CREATE TABLE clients (
   id                   uuid PRIMARY KEY,
   client_id            text NOT NULL UNIQUE,      -- public identifier used in OAuth
+  version              bigint NOT NULL DEFAULT 1, -- bumped on every change; part of the Redis cache key cli:{client_id}:{version}
   owner                client_owner NOT NULL,
   owner_tenant_id      uuid REFERENCES tenants(id) ON DELETE CASCADE,  -- NULL for platform
   type                 client_type NOT NULL,
   name                 text NOT NULL,
   first_party          boolean NOT NULL DEFAULT false,   -- only Platform Admin may set
+  development          boolean NOT NULL DEFAULT false,   -- may register http://localhost / 127.0.0.1 / [::1] redirect URIs
   token_endpoint_auth  text NOT NULL,           -- none | private_key_jwt | client_secret_basic
   backchannel_logout_uri text,
   post_logout_redirect_uris text[] NOT NULL DEFAULT '{}',
@@ -412,10 +414,13 @@ CREATE TABLE consents (
   PRIMARY KEY (account_id, client_id, tenant_id)
 );
 
--- private_key_jwt replay protection
+-- private_key_jwt replay protection, per Client (one Client cannot burn
+-- another's jti values); purged hourly once expired
 CREATE TABLE used_client_assertions (
-  jti        text PRIMARY KEY,
-  expires_at timestamptz NOT NULL
+  client_id  text NOT NULL,
+  jti        text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  PRIMARY KEY (client_id, jti)
 );
 ```
 

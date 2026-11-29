@@ -69,3 +69,6 @@ func (c *Client) Collectors() []prometheus.Collector {
 			func(s *goredis.PoolStats) float64 { return float64(s.Timeouts) }),
 	}
 }
+
+// IsNil reports whether err means "no such key".
+func IsNil(err error) bool { return errors.Is(err, goredis.Nil) }

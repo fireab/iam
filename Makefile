@@ -18,7 +18,7 @@ DEV_REDIS_URL    ?= redis://localhost:6379/0
 DEV_SMTP_URL     ?= smtp://localhost:1025
 DEV_MAILPIT_URL  ?= http://localhost:8025
 
-.PHONY: build test race test-integration vet lint fmt tidy generate migrate run image up down logs clean
+.PHONY: build test race test-integration vet lint fmt tidy generate migrate seed run image up down logs clean
 
 build: ## Build bin/iam
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/iam ./cmd/iam
@@ -38,7 +38,7 @@ vet: ## Run go vet
 
 lint: ## Run golangci-lint, gosec and govulncheck (CI additionally runs tidy, race tests and Trivy)
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
-	go run github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) -quiet ./...
+	go run github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) -quiet -exclude-generated ./...
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 fmt: ## Format all Go files
@@ -58,6 +58,9 @@ run: build ## Run the server locally
 
 image: ## Build the iam container image (iam:dev)
 	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t iam:dev .
+
+seed: build ## Create the dev Tenant and sample Clients (prints the sample-web secret once)
+	IAM_ENV=dev IAM_LOG_FORMAT=text IAM_DB_URL="$(DEV_DB_URL)" ./bin/iam seed
 
 up: ## Start the local stack (iam, worker, Postgres, Redis, Mailpit)
 	docker compose -f deploy/compose/dev.yml up --build -d
