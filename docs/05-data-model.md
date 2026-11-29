@@ -586,7 +586,7 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | `ar:{id}` | OIDC AuthRequest (client, redirect, PKCE challenge, nonce, scopes, tenant hint) | 10 min |
 | `code:{sha256}` | Auth code → AuthRequest + session + grant | 60 s, consumed with `GETDEL` |
 | `ses:{id}` | Cached IAM Session | ≤ idle timeout |
-| `otp:{purpose}:{identifier}` | Hash of the email/SMS one-time code + attempt count | 5–15 min |
+| `otp:{purpose}:{identifier}` | HMAC of the email/SMS one-time code, wrong-attempt count, send count, last send time (Redis hash) | 10 min from the last send |
 | `rl:{scope}:{key}` | Sliding-window rate-limit counters (IP, Identifier, Client) | window |
 | `pol:{tenant}:{client}:{ver}` | Effective policy | 10 min |
 | `cli:{client_id}:{ver}` | Client config | 10 min |

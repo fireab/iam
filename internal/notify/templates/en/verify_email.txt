@@ -1,0 +1,9 @@
+Subject: Verify your email address
+
+Your verification code is:
+
+    {{.Code}}
+
+It expires in {{.Minutes}} minutes and can be used once.
+
+If you did not ask for this code, you can ignore this email.

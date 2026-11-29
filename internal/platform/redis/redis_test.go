@@ -32,16 +32,9 @@ func TestKeys(t *testing.T) {
 	}
 }
 
-func TestOTPKeyHidesIdentifier(t *testing.T) {
-	k := OTPKey(OTPLogin, "Alice@Example.com ")
-	if strings.Contains(strings.ToLower(k), "alice") || strings.Contains(k, "example") {
-		t.Errorf("OTP key leaks the identifier: %s", k)
-	}
-	if !strings.HasPrefix(k, "iam:otp:login:") {
+func TestOTPKeyUsesPseudonym(t *testing.T) {
+	if k := OTPKey(OTPLogin, []byte{0xab, 0x01}); k != "iam:otp:login:ab01" {
 		t.Errorf("OTP key = %s", k)
-	}
-	if OTPKey(OTPLogin, "alice@example.com") != k {
-		t.Error("OTP key must not depend on case or surrounding spaces")
 	}
 }
 

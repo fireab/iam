@@ -17,17 +17,24 @@ type Querier interface {
 	// Due, undelivered events, locked for this transaction. SKIP LOCKED lets
 	// several workers claim disjoint batches.
 	ClaimOutboxEvents(ctx context.Context, batchSize int32) ([]ClaimOutboxEventsRow, error)
+	ClearPrimaryIdentifier(ctx context.Context, arg ClearPrimaryIdentifierParams) error
 	CountDeadOutbox(ctx context.Context) (int64, error)
 	// The RLS scope and Active Tenant of the current transaction (for tests and
 	// diagnostics). Both are empty strings when unset.
 	CurrentScope(ctx context.Context) (CurrentScopeRow, error)
 	EnsureAuditPartitions(ctx context.Context, monthsAhead int32) error
+	GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
 	GetAuditChainHead(ctx context.Context, chainKey string) (GetAuditChainHeadRow, error)
+	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
+	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
+	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
+	InsertIdentifier(ctx context.Context, arg InsertIdentifierParams) (AccountIdentifier, error)
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) error
 	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) error
 	JobLastRun(ctx context.Context, name string) (pgtype.Timestamptz, error)
+	ListAccountIdentifiers(ctx context.Context, accountID uuid.UUID) ([]AccountIdentifier, error)
 	// One page of a chain in sequence order, for verification.
 	ListAuditChain(ctx context.Context, arg ListAuditChainParams) ([]AuditEvent, error)
 	// Keys whose public part belongs in JWKS: announced, signing, or retired
@@ -36,6 +43,9 @@ type Querier interface {
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
+	// Sets verified_at once. No row comes back if it was already verified (or
+	// does not exist), so exactly one caller records the verification.
+	MarkIdentifierVerified(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error
 	MarkOutboxProcessed(ctx context.Context, id uuid.UUID) error
 	// Age of the oldest undelivered event, 0 when none (iam_outbox_lag_seconds).
@@ -50,6 +60,8 @@ type Querier interface {
 	ReplayOutboxEvent(ctx context.Context, id uuid.UUID) (int64, error)
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
+	// Only a verified Identifier can become primary.
+	SetPrimaryIdentifier(ctx context.Context, arg SetPrimaryIdentifierParams) (int64, error)
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
 }
