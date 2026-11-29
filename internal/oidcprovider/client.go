@@ -68,6 +68,7 @@ func (c client) IDTokenLifetime() time.Duration      { return idTokenLifetime }
 // DevMode allows the http loopback redirect URIs of development Clients.
 func (c client) DevMode() bool { return c.c.Development }
 
+//nolint:revive // the name is fixed by op.Client
 func (c client) RestrictAdditionalIdTokenScopes() func([]string) []string {
 	return func(s []string) []string { return s }
 }

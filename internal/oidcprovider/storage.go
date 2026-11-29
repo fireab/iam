@@ -90,7 +90,7 @@ func (s *Storage) GetKeyByIDAndClientID(ctx context.Context, keyID, clientID str
 // the Client, the exact redirect URI, response_type against the Client's
 // (code only) and the PKCE method if one was sent. Errors here are sent to
 // the redirect URI with the request's state.
-func (s *Storage) CreateAuthRequest(ctx context.Context, r *oidc.AuthRequest, userID string) (op.AuthRequest, error) {
+func (s *Storage) CreateAuthRequest(ctx context.Context, r *oidc.AuthRequest, _ string) (op.AuthRequest, error) {
 	if err := checkBaseline(r); err != nil {
 		return nil, err
 	}
@@ -134,6 +134,7 @@ func checkBaseline(r *oidc.AuthRequest) error {
 	return nil
 }
 
+// AuthRequestByID returns a stored AuthRequest.
 func (s *Storage) AuthRequestByID(ctx context.Context, id string) (op.AuthRequest, error) {
 	ar, err := s.requests.get(ctx, id)
 	if err != nil {
@@ -151,15 +152,17 @@ func (s *Storage) AuthRequestByCode(ctx context.Context, code string) (op.AuthRe
 	return ar, nil
 }
 
+// SaveAuthCode binds the code the library issued to an authenticated AuthRequest (one code per request, 60 s).
 func (s *Storage) SaveAuthCode(ctx context.Context, id, code string) error {
 	return s.requests.saveCode(ctx, id, code)
 }
 
+// DeleteAuthRequest removes an AuthRequest once its code was exchanged.
 func (s *Storage) DeleteAuthRequest(ctx context.Context, id string) error {
 	return s.requests.delete(ctx, id)
 }
 
-// CompleteAuthRequest records a finished login on the AuthRequest; the
+// CompleteAuthRequest records a finished login on the authRequest; the
 // login UI calls it before redirecting to the provider's callback.
 func (s *Storage) CompleteAuthRequest(ctx context.Context, id string, l Login) error {
 	return s.requests.complete(ctx, id, l)
@@ -167,14 +170,17 @@ func (s *Storage) CompleteAuthRequest(ctx context.Context, id string, l Login) e
 
 // --- Keys ---
 
+// SigningKey returns the active key as an opaque signer over our Signer.
 func (s *Storage) SigningKey(context.Context) (op.SigningKey, error) {
 	return signingKey{s.signer}, nil
 }
 
+// SignatureAlgorithms lists the algorithms tokens are signed with.
 func (s *Storage) SignatureAlgorithms(context.Context) ([]jose.SignatureAlgorithm, error) {
 	return []jose.SignatureAlgorithm{s.signer.Algorithm()}, nil
 }
 
+// KeySet returns the published public keys (JWKS).
 func (s *Storage) KeySet(context.Context) ([]op.Key, error) {
 	return keySet(s.signer), nil
 }
@@ -189,22 +195,28 @@ func (s *Storage) Health(ctx context.Context) error {
 
 // --- Later M1 tickets (token, userinfo, revocation, logout) ---
 
+// CreateAccessToken is implemented by the token endpoint ticket.
 func (s *Storage) CreateAccessToken(context.Context, op.TokenRequest) (string, time.Time, error) {
 	return "", time.Time{}, errNotYet
 }
 
+// CreateAccessAndRefreshTokens is implemented by the token endpoint ticket.
 func (s *Storage) CreateAccessAndRefreshTokens(context.Context, op.TokenRequest, string) (string, string, time.Time, error) {
 	return "", "", time.Time{}, errNotYet
 }
 
+// TokenRequestByRefreshToken is implemented by the token endpoint ticket.
 func (s *Storage) TokenRequestByRefreshToken(context.Context, string) (op.RefreshTokenRequest, error) {
 	return nil, errNotYet
 }
 
+// TerminateSession is implemented by the logout ticket.
 func (s *Storage) TerminateSession(context.Context, string, string) error { return errNotYet }
 
+// RevokeToken is implemented by the revocation ticket.
 func (s *Storage) RevokeToken(context.Context, string, string, string) *oidc.Error { return errNotYet }
 
+// GetRefreshTokenInfo knows no refresh tokens until the token endpoint ticket.
 func (s *Storage) GetRefreshTokenInfo(context.Context, string, string) (string, string, error) {
 	return "", "", op.ErrInvalidRefreshToken
 }
@@ -214,20 +226,23 @@ func (s *Storage) SetUserinfoFromScopes(context.Context, *oidc.UserInfo, string,
 	return nil
 }
 
+// SetUserinfoFromToken is implemented by the userinfo ticket.
 func (s *Storage) SetUserinfoFromToken(context.Context, *oidc.UserInfo, string, string, string) error {
 	return errNotYet
 }
 
+// SetIntrospectionFromToken is implemented with introspection (opt-in, later).
 func (s *Storage) SetIntrospectionFromToken(context.Context, *oidc.IntrospectionResponse, string, string, string) error {
 	return errNotYet
 }
 
+// GetPrivateClaimsFromScopes is implemented with the token claims.
 func (s *Storage) GetPrivateClaimsFromScopes(context.Context, string, string, []string) (map[string]any, error) {
 	return nil, errNotYet
 }
 
-// ValidateJWTProfileScopes: the JWT profile grant is not offered
-// (docs/03 §3), so it never succeeds.
+// ValidateJWTProfileScopes never succeeds: the JWT profile grant is not
+// offered (docs/03 §3).
 func (s *Storage) ValidateJWTProfileScopes(context.Context, string, []string) ([]string, error) {
 	return nil, fmt.Errorf("oidcprovider: jwt-bearer grant not supported")
 }

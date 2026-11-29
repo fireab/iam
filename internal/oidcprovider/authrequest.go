@@ -17,7 +17,7 @@ import (
 	"github.com/fireab/iam/internal/platform/redis"
 )
 
-// Errors of the AuthRequest store.
+// Errors of the authRequest store.
 var (
 	errAuthRequestNotFound = errors.New("oidcprovider: auth request not found or expired")
 	errCodeNotFound        = errors.New("oidcprovider: authorization code invalid, expired or used")
@@ -25,11 +25,11 @@ var (
 	errNotDone             = errors.New("oidcprovider: auth request not authenticated")
 )
 
-// AuthRequest is an authorization request between /oauth/authorize and the
+// authRequest is an authorization request between /oauth/authorize and the
 // code exchange (docs/04 F1). It lives only in Redis (ar:{id}, 10 min,
 // docs/05 §4): losing Redis interrupts logins in progress and nothing else
 // (ADR 0006).
-type AuthRequest struct {
+type authRequest struct {
 	ID                  string                   `json:"id"`
 	CreatedAt           time.Time                `json:"created_at"`
 	ClientID            string                   `json:"client_id"`
@@ -58,25 +58,25 @@ type AuthRequest struct {
 	CodeIssued bool `json:"code_issued,omitempty"`
 }
 
-var _ op.AuthRequest = (*AuthRequest)(nil)
+var _ op.AuthRequest = (*authRequest)(nil)
 
-func (a *AuthRequest) GetID() string                      { return a.ID }
-func (a *AuthRequest) GetACR() string                     { return a.ACR }
-func (a *AuthRequest) GetAMR() []string                   { return a.AMR }
-func (a *AuthRequest) GetAudience() []string              { return []string{a.ClientID} }
-func (a *AuthRequest) GetAuthTime() time.Time             { return a.AuthTime }
-func (a *AuthRequest) GetClientID() string                { return a.ClientID }
-func (a *AuthRequest) GetNonce() string                   { return a.Nonce }
-func (a *AuthRequest) GetRedirectURI() string             { return a.RedirectURI }
-func (a *AuthRequest) GetScopes() []string                { return a.Scopes }
-func (a *AuthRequest) GetState() string                   { return a.State }
-func (a *AuthRequest) GetSubject() string                 { return a.Subject }
-func (a *AuthRequest) Done() bool                         { return a.Subject != "" }
-func (a *AuthRequest) GetResponseType() oidc.ResponseType { return a.ResponseType }
-func (a *AuthRequest) GetResponseMode() oidc.ResponseMode { return a.ResponseMode }
+func (a *authRequest) GetID() string                      { return a.ID }
+func (a *authRequest) GetACR() string                     { return a.ACR }
+func (a *authRequest) GetAMR() []string                   { return a.AMR }
+func (a *authRequest) GetAudience() []string              { return []string{a.ClientID} }
+func (a *authRequest) GetAuthTime() time.Time             { return a.AuthTime }
+func (a *authRequest) GetClientID() string                { return a.ClientID }
+func (a *authRequest) GetNonce() string                   { return a.Nonce }
+func (a *authRequest) GetRedirectURI() string             { return a.RedirectURI }
+func (a *authRequest) GetScopes() []string                { return a.Scopes }
+func (a *authRequest) GetState() string                   { return a.State }
+func (a *authRequest) GetSubject() string                 { return a.Subject }
+func (a *authRequest) Done() bool                         { return a.Subject != "" }
+func (a *authRequest) GetResponseType() oidc.ResponseType { return a.ResponseType }
+func (a *authRequest) GetResponseMode() oidc.ResponseMode { return a.ResponseMode }
 
 // GetCodeChallenge returns the PKCE challenge the code is bound to.
-func (a *AuthRequest) GetCodeChallenge() *oidc.CodeChallenge {
+func (a *authRequest) GetCodeChallenge() *oidc.CodeChallenge {
 	if a.CodeChallenge == "" {
 		return nil
 	}
@@ -84,8 +84,8 @@ func (a *AuthRequest) GetCodeChallenge() *oidc.CodeChallenge {
 }
 
 // fromOIDC copies a validated authorization request.
-func fromOIDC(r *oidc.AuthRequest, now time.Time) *AuthRequest {
-	return &AuthRequest{
+func fromOIDC(r *oidc.AuthRequest, now time.Time) *authRequest {
+	return &authRequest{
 		ID: newRequestID(), CreatedAt: now,
 		ClientID: r.ClientID, RedirectURI: r.RedirectURI, Scopes: r.Scopes,
 		State: r.State, Nonce: r.Nonce, ResponseType: r.ResponseType, ResponseMode: r.ResponseMode,
@@ -113,8 +113,8 @@ type Login struct {
 
 // authRequests stores AuthRequests and authorization codes in Redis.
 //
-//	ar:{id}          AuthRequest JSON, 10 min (redis.AuthRequestTTL)
-//	code:{sha256}    the AuthRequest ID, 60 s (redis.CodeTTL), taken with
+//	ar:{id}          authRequest JSON, 10 min (redis.AuthRequestTTL)
+//	code:{sha256}    the authRequest ID, 60 s (redis.CodeTTL), taken with
 //	                 GETDEL so a code works once; only its hash is a key
 type authRequests struct {
 	rdb *redis.Client
@@ -125,8 +125,8 @@ func newAuthRequests(rdb *redis.Client) *authRequests {
 	return &authRequests{rdb: rdb, now: time.Now}
 }
 
-// create stores a new AuthRequest for a validated authorization request.
-func (s *authRequests) create(ctx context.Context, r *oidc.AuthRequest) (*AuthRequest, error) {
+// create stores a new authRequest for a validated authorization request.
+func (s *authRequests) create(ctx context.Context, r *oidc.AuthRequest) (*authRequest, error) {
 	ar := fromOIDC(r, s.now())
 	b, err := json.Marshal(ar)
 	if err != nil {
@@ -142,8 +142,8 @@ func (s *authRequests) create(ctx context.Context, r *oidc.AuthRequest) (*AuthRe
 	return ar, nil
 }
 
-// get returns the AuthRequest, or errAuthRequestNotFound once it expired.
-func (s *authRequests) get(ctx context.Context, id string) (*AuthRequest, error) {
+// get returns the authRequest, or errAuthRequestNotFound once it expired.
+func (s *authRequests) get(ctx context.Context, id string) (*authRequest, error) {
 	b, err := s.rdb.Get(ctx, redis.AuthRequestKey(id)).Bytes()
 	if redis.IsNil(err) {
 		return nil, errAuthRequestNotFound
@@ -151,7 +151,7 @@ func (s *authRequests) get(ctx context.Context, id string) (*AuthRequest, error)
 	if err != nil {
 		return nil, fmt.Errorf("oidcprovider: read auth request: %w", err)
 	}
-	var ar AuthRequest
+	var ar authRequest
 	if err := json.Unmarshal(b, &ar); err != nil {
 		return nil, fmt.Errorf("oidcprovider: decode auth request: %w", err)
 	}
@@ -164,7 +164,7 @@ func (s *authRequests) complete(ctx context.Context, id string, l Login) error {
 	if l.Subject == "" {
 		return errors.New("oidcprovider: login without subject")
 	}
-	return s.update(ctx, id, func(ar *AuthRequest) (time.Duration, error) {
+	return s.update(ctx, id, func(ar *authRequest) (time.Duration, error) {
 		if ar.Done() {
 			return 0, errors.New("oidcprovider: auth request already completed")
 		}
@@ -176,7 +176,7 @@ func (s *authRequests) complete(ctx context.Context, id string, l Login) error {
 // saveCode binds a new authorization code to an authenticated request. The
 // request then lives only as long as its code.
 func (s *authRequests) saveCode(ctx context.Context, id, code string) error {
-	return s.update(ctx, id, func(ar *AuthRequest) (time.Duration, error) {
+	return s.update(ctx, id, func(ar *authRequest) (time.Duration, error) {
 		switch {
 		case !ar.Done():
 			return 0, errNotDone
@@ -190,8 +190,8 @@ func (s *authRequests) saveCode(ctx context.Context, id, code string) error {
 	})
 }
 
-// byCode consumes a code (GETDEL) and returns its AuthRequest.
-func (s *authRequests) byCode(ctx context.Context, code string) (*AuthRequest, error) {
+// byCode consumes a code (GETDEL) and returns its authRequest.
+func (s *authRequests) byCode(ctx context.Context, code string) (*authRequest, error) {
 	id, err := s.rdb.GetDel(ctx, redis.CodeKey(codeHash(code))).Result()
 	if redis.IsNil(err) {
 		return nil, errCodeNotFound
@@ -216,10 +216,10 @@ func (s *authRequests) delete(ctx context.Context, id string) error {
 // keepTTL tells update to keep the entry's remaining lifetime.
 const keepTTL = time.Duration(-1)
 
-// update changes an AuthRequest atomically (WATCH/MULTI). fn returns the
+// update changes an authRequest atomically (WATCH/MULTI). fn returns the
 // entry's new TTL (keepTTL to keep it) or a refusal; extra adds writes to
 // the same transaction.
-func (s *authRequests) update(ctx context.Context, id string, fn func(*AuthRequest) (time.Duration, error), extra ...func(goredis.Pipeliner)) error {
+func (s *authRequests) update(ctx context.Context, id string, fn func(*authRequest) (time.Duration, error), extra ...func(goredis.Pipeliner)) error {
 	key := redis.AuthRequestKey(id)
 	for range 3 {
 		var refusal error
@@ -232,7 +232,7 @@ func (s *authRequests) update(ctx context.Context, id string, fn func(*AuthReque
 			if err != nil {
 				return err
 			}
-			var ar AuthRequest
+			var ar authRequest
 			if err := json.Unmarshal(b, &ar); err != nil {
 				return err
 			}
