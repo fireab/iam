@@ -14,12 +14,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/fireab/iam/internal/buildinfo"
+	"github.com/fireab/iam/internal/clients"
+	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/crypto"
 	"github.com/fireab/iam/internal/platform/db"
@@ -29,6 +33,7 @@ import (
 	"github.com/fireab/iam/internal/seed"
 	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/token"
+	"github.com/fireab/iam/internal/web"
 	"github.com/fireab/iam/internal/worker"
 )
 
@@ -107,6 +112,13 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 			return err
 		}
 		slog.Info("signing key loaded", "kid", signer.KeyID(), "created", created, "jwks_keys", len(signer.JWKS().Keys))
+
+		provider, err := newProvider(cfg, infra, signer)
+		if err != nil {
+			return err
+		}
+		deps.OIDC = provider.Handler()
+		deps.Login = http.HandlerFunc(web.LoginPlaceholder)
 		return server.Run(ctx, cfg, deps, args)
 	})
 }
@@ -124,6 +136,7 @@ func runWorker(ctx context.Context, logOut io.Writer, args []string) error {
 // infra are the connections and keys domain wiring needs.
 type infra struct {
 	pool    *db.Pool
+	rdb     *redis.Client
 	keyring *crypto.Keyring
 }
 
@@ -175,7 +188,7 @@ func withDeps(ctx context.Context, logOut io.Writer, service string, fn func(con
 	}
 	deps.Metrics.Registry.MustRegister(rdb.Collectors()...)
 	deps.Readiness.AddOptional("redis", rdb.Ping)
-	return fn(cfg, deps, infra{pool: pool, keyring: keyring})
+	return fn(cfg, deps, infra{pool: pool, rdb: rdb, keyring: keyring})
 }
 
 // migrate implements `iam migrate <up|down|status|version>`.
@@ -188,6 +201,23 @@ func migrate(ctx context.Context, stdout, logOut io.Writer, args []string) error
 		return err
 	}
 	return db.Migrate(ctx, cfg.MigrateDatabaseURL, args[0], stdout)
+}
+
+// newProvider builds the OpenID Provider on the domain modules.
+func newProvider(cfg config.Config, in infra, signer token.Signer) (*oidcprovider.Provider, error) {
+	registry := clients.NewRegistry(in.pool, in.rdb)
+	issuer := strings.TrimSuffix(cfg.Issuer, "/")
+	auth, err := clients.NewAuthenticator(registry, in.pool, issuer+oidcprovider.TokenPath, issuer)
+	if err != nil {
+		return nil, err
+	}
+	key, err := in.keyring.DeriveKey(crypto.PurposeOIDCCode)
+	if err != nil {
+		return nil, err
+	}
+	pc := oidcprovider.ProviderConfig{Issuer: issuer, AllowInsecure: cfg.Env == config.EnvDev}
+	copy(pc.CryptoKey[:], key)
+	return oidcprovider.NewProvider(pc, oidcprovider.NewStorage(in.pool, in.rdb, registry, auth, signer))
 }
 
 // seedDev implements `iam seed [--reset-secret]`: the development Tenant

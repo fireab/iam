@@ -50,6 +50,11 @@ const (
 type Deps struct {
 	Metrics   *telemetry.Metrics
 	Readiness *telemetry.Readiness
+	// OIDC serves discovery and the protocol endpoints (/.well-known/,
+	// /oauth/, /oidc/); nil leaves them unmounted.
+	OIDC http.Handler
+	// Login serves the login UI (/login); nil leaves it unmounted.
+	Login http.Handler
 }
 
 // Run starts the public and internal (metrics) listeners and blocks until
@@ -159,6 +164,14 @@ func NewHandler(deps Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+LivenessPath, liveness)
 	mux.Handle("GET "+ReadinessPath, deps.Readiness.Handler())
+	if deps.OIDC != nil {
+		for _, prefix := range []string{"/.well-known/", "/oauth/", "/oidc/"} {
+			mux.Handle(prefix, deps.OIDC)
+		}
+	}
+	if deps.Login != nil {
+		mux.Handle("/login", deps.Login)
+	}
 
 	var h http.Handler = mux
 	h = routeSpanName(h)
