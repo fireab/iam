@@ -17,11 +17,15 @@ SELECT * FROM account_identifiers WHERE kind = @kind AND value_norm = @value_nor
 -- name: ListAccountIdentifiers :many
 SELECT * FROM account_identifiers WHERE account_id = @account_id ORDER BY kind, created_at;
 
+-- name: GetIdentifier :one
+SELECT * FROM account_identifiers WHERE id = @id;
+
 -- name: MarkIdentifierVerified :one
--- Sets verified_at once; verifying again keeps the first time.
+-- Sets verified_at once. No row comes back if it was already verified (or
+-- does not exist), so exactly one caller records the verification.
 UPDATE account_identifiers
-SET verified_at = coalesce(verified_at, now())
-WHERE id = @id
+SET verified_at = now()
+WHERE id = @id AND verified_at IS NULL
 RETURNING *;
 
 -- name: ClearPrimaryIdentifier :exec

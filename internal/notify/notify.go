@@ -24,9 +24,10 @@ type Email struct {
 	Text    string
 }
 
-// EmailSender delivers email. Implementations: SMTP (Mailpit in dev); a
-// transactional API adapter comes later (docs/09-tech-stack.md).
-type EmailSender interface {
+// Notifier delivers notifications (docs/09-tech-stack.md). Email only for
+// now: SMTP (Mailpit in dev); a transactional API adapter and SMS arrive
+// later.
+type Notifier interface {
 	SendEmail(ctx context.Context, e Email) error
 }
 

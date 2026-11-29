@@ -27,45 +27,51 @@ var (
 	ErrTooManyResends = errors.New("identity: too many codes requested; try again later")
 )
 
-// OTP limits (docs/08-security.md §2: 6 digits, hashed, 5 attempts, 5–15 min
-// TTL, resend throttled).
+// OTP limits (docs/08-security.md §2: 6 digits, 5 wrong attempts then locked,
+// resend throttled; the TTL is redis.OTPTTL).
 const (
 	otpDigits      = 6
-	otpTTL         = 10 * time.Minute
 	otpMaxAttempts = 5
 	otpResendAfter = time.Minute
 	otpMaxSends    = 5
 )
 
-// OTPs issues and checks email/SMS one-time codes. A code lives in Redis
-// under redis.OTPKey(purpose, identifier) as a hash with the fields
+// OTPs issues and checks email/SMS one-time codes. An entry lives in Redis
+// under redis.OTPKey(purpose, pseudonym of the Identifier) as a hash:
 //
-//	h  HMAC-SHA256 of the code (never the code itself)
-//	a  wrong attempts against the current code
+//	h  HMAC-SHA256 of the current code (never the code itself)
+//	a  wrong attempts while the entry lives, across resends
 //	s  codes sent while the entry lives
 //	t  Unix time of the last send
 //
-// The HMAC key is derived from the master key, so a Redis dump does not let
-// anyone recover a code by trying all 10^6 of them. Each send extends the
-// entry's life to the TTL; the send counter and a lock outlive single codes,
-// so asking for a new code never resets the lock or the throttle.
+// Both HMAC keys are derived from the master key, so a Redis dump reveals
+// neither the codes (10^6 candidates are easy to try against a plain hash)
+// nor which Identifiers have entries. Each send extends the entry to
+// redis.OTPTTL; wrong attempts do not. The counters belong to the entry, not
+// the code, so asking for a new code never buys more guesses: after five
+// wrong attempts the entry is locked until it expires.
 type OTPs struct {
-	rdb *redis.Client
-	key []byte
-	now func() time.Time
+	rdb     *redis.Client
+	codeKey []byte
+	idKey   []byte
+	now     func() time.Time
 }
 
 // NewOTPs returns the code store.
 func NewOTPs(rdb *redis.Client, keyring *crypto.Keyring) (*OTPs, error) {
-	key, err := keyring.DeriveKey(crypto.PurposeOTP)
+	codeKey, err := keyring.DeriveKey(crypto.PurposeOTPCode)
 	if err != nil {
 		return nil, err
 	}
-	return &OTPs{rdb: rdb, key: key, now: time.Now}, nil
+	idKey, err := keyring.DeriveKey(crypto.PurposeOTPIdentifier)
+	if err != nil {
+		return nil, err
+	}
+	return &OTPs{rdb: rdb, codeKey: codeKey, idKey: idKey, now: time.Now}, nil
 }
 
 // TTL is how long a new code stays valid.
-func (o *OTPs) TTL() time.Duration { return otpTTL }
+func (o *OTPs) TTL() time.Duration { return redis.OTPTTL }
 
 // Issue creates a new code for identifier (already normalised) and returns
 // it for delivery; the previous code stops working. It refuses while the
@@ -75,9 +81,23 @@ func (o *OTPs) Issue(ctx context.Context, purpose redis.OTPPurpose, identifier s
 	if err != nil {
 		return "", err
 	}
-	key := redis.OTPKey(purpose, identifier)
-	sum := o.mac(purpose, identifier, code)
-	err = o.update(ctx, key, func(e otpEntry) (func(goredis.Pipeliner), error) {
+	if err := o.send(ctx, purpose, identifier, o.mac(purpose, identifier, code)); err != nil {
+		return "", err
+	}
+	return code, nil
+}
+
+// Throttle applies the same limits and records a send as Issue does, but
+// stores no code. Callers use it for Identifiers that get no code (unknown
+// or already verified), so throttling and locking behave the same whether or
+// not an Account exists (docs/08 §5).
+func (o *OTPs) Throttle(ctx context.Context, purpose redis.OTPPurpose, identifier string) error {
+	return o.send(ctx, purpose, identifier, nil)
+}
+
+func (o *OTPs) send(ctx context.Context, purpose redis.OTPPurpose, identifier string, sum []byte) error {
+	key := o.key(purpose, identifier)
+	return o.update(ctx, key, func(e otpEntry) (func(goredis.Pipeliner), error) {
 		now := o.now()
 		switch {
 		case e.attempts >= otpMaxAttempts:
@@ -88,42 +108,35 @@ func (o *OTPs) Issue(ctx context.Context, purpose redis.OTPPurpose, identifier s
 			return nil, ErrTooManyResends
 		}
 		return func(p goredis.Pipeliner) {
-			p.HSet(ctx, key, "h", hex.EncodeToString(sum), "a", 0, "s", e.sends+1, "t", now.Unix())
-			p.Expire(ctx, key, otpTTL)
+			p.HSet(ctx, key, "h", hex.EncodeToString(sum), "s", e.sends+1, "t", now.Unix())
+			p.Expire(ctx, key, redis.OTPTTL)
 		}, nil
 	})
-	if err != nil {
-		return "", err
-	}
-	return code, nil
 }
 
 // Check consumes code if it is the current one. A wrong code counts an
-// attempt; the fifth wrong attempt locks the entry until it expires.
+// attempt, also on an entry that holds no code (see Throttle); the fifth
+// wrong attempt locks the entry until it expires.
 func (o *OTPs) Check(ctx context.Context, purpose redis.OTPPurpose, identifier, code string) error {
-	key := redis.OTPKey(purpose, identifier)
+	key := o.key(purpose, identifier)
 	sum := o.mac(purpose, identifier, code)
 	var result error
 	err := o.update(ctx, key, func(e otpEntry) (func(goredis.Pipeliner), error) {
 		switch {
-		case !e.exists || len(e.sum) == 0:
+		case !e.exists:
 			return nil, ErrCodeInvalid
 		case e.attempts >= otpMaxAttempts:
 			return nil, ErrCodeLocked
-		case hmac.Equal(e.sum, sum):
-			// Single use: the entry goes, with its counters. The resend
-			// throttle no longer matters once the code was right.
+		case len(e.sum) > 0 && hmac.Equal(e.sum, sum):
+			// Single use: the entry goes, with its counters.
 			return func(p goredis.Pipeliner) { p.Del(ctx, key) }, nil
 		}
 		result = ErrCodeInvalid
 		if e.attempts+1 >= otpMaxAttempts {
 			result = ErrCodeLocked
 		}
-		return func(p goredis.Pipeliner) {
-			p.HIncrBy(ctx, key, "a", 1)
-			// Keep the lock until the entry expires; a failed guess must not
-			// extend it, so no EXPIRE here.
-		}, nil
+		// No EXPIRE: a wrong guess must not extend the entry or its lock.
+		return func(p goredis.Pipeliner) { p.HIncrBy(ctx, key, "a", 1) }, nil
 	})
 	if err != nil {
 		return err
@@ -141,7 +154,7 @@ type otpEntry struct {
 
 // update runs fn on the current entry and applies its writes atomically
 // (WATCH/MULTI), retrying a few times if a concurrent request changed the
-// entry in between. fn returns a refusal or the writes to apply.
+// entry in between. fn returns the writes to apply or a refusal.
 func (o *OTPs) update(ctx context.Context, key string, fn func(otpEntry) (func(goredis.Pipeliner), error)) error {
 	for range 5 {
 		var refusal error
@@ -174,10 +187,17 @@ func (o *OTPs) update(ctx context.Context, key string, fn func(otpEntry) (func(g
 	return errors.New("identity: otp store: too much contention")
 }
 
+// key is the entry's Redis key: the Identifier appears only as an HMAC.
+func (o *OTPs) key(purpose redis.OTPPurpose, identifier string) string {
+	m := hmac.New(sha256.New, o.idKey)
+	m.Write([]byte(identifier))
+	return redis.OTPKey(purpose, m.Sum(nil))
+}
+
 // mac binds the code to its purpose and Identifier, so a code issued for one
-// cannot be replayed against another even if the keys were swapped.
+// cannot be replayed against another even if entries were swapped.
 func (o *OTPs) mac(purpose redis.OTPPurpose, identifier, code string) []byte {
-	m := hmac.New(sha256.New, o.key)
+	m := hmac.New(sha256.New, o.codeKey)
 	for _, part := range []string{string(purpose), identifier, code} {
 		m.Write([]byte(strconv.Itoa(len(part))))
 		m.Write([]byte{':'})

@@ -52,6 +52,25 @@ func (q *Queries) GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
 	return i, err
 }
 
+const getIdentifier = `-- name: GetIdentifier :one
+SELECT id, account_id, kind, value_norm, verified_at, is_primary, created_at FROM account_identifiers WHERE id = $1
+`
+
+func (q *Queries) GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error) {
+	row := q.db.QueryRow(ctx, getIdentifier, id)
+	var i AccountIdentifier
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.Kind,
+		&i.ValueNorm,
+		&i.VerifiedAt,
+		&i.IsPrimary,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getIdentifierByValue = `-- name: GetIdentifierByValue :one
 SELECT id, account_id, kind, value_norm, verified_at, is_primary, created_at FROM account_identifiers WHERE kind = $1 AND value_norm = $2
 `
@@ -183,12 +202,13 @@ func (q *Queries) ListAccountIdentifiers(ctx context.Context, accountID uuid.UUI
 
 const markIdentifierVerified = `-- name: MarkIdentifierVerified :one
 UPDATE account_identifiers
-SET verified_at = coalesce(verified_at, now())
-WHERE id = $1
+SET verified_at = now()
+WHERE id = $1 AND verified_at IS NULL
 RETURNING id, account_id, kind, value_norm, verified_at, is_primary, created_at
 `
 
-// Sets verified_at once; verifying again keeps the first time.
+// Sets verified_at once. No row comes back if it was already verified (or
+// does not exist), so exactly one caller records the verification.
 func (q *Queries) MarkIdentifierVerified(ctx context.Context, id uuid.UUID) (AccountIdentifier, error) {
 	row := q.db.QueryRow(ctx, markIdentifierVerified, id)
 	var i AccountIdentifier

@@ -24,7 +24,7 @@ func TestRenderVerifyEmail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(subject, "042133") || !strings.Contains(body, "042133") || !strings.Contains(body, "10 minutes") {
+	if strings.Contains(subject, "042133") || !strings.Contains(body, "042133") || !strings.Contains(body, "10 minutes") {
 		t.Errorf("subject %q body %q", subject, body)
 	}
 	if _, _, err := Render(KindVerifyEmail, "en", struct{ Code string }{"1"}); err == nil {

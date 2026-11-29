@@ -26,6 +26,7 @@ type Querier interface {
 	GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
 	GetAuditChainHead(ctx context.Context, chainKey string) (GetAuditChainHeadRow, error)
+	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
@@ -42,7 +43,8 @@ type Querier interface {
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
-	// Sets verified_at once; verifying again keeps the first time.
+	// Sets verified_at once. No row comes back if it was already verified (or
+	// does not exist), so exactly one caller records the verification.
 	MarkIdentifierVerified(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error
 	MarkOutboxProcessed(ctx context.Context, id uuid.UUID) error

@@ -23,11 +23,11 @@ import (
 type EmailVerification struct {
 	pool *db.Pool
 	otps *OTPs
-	mail notify.EmailSender
+	mail notify.Notifier
 }
 
 // NewEmailVerification returns the service.
-func NewEmailVerification(pool *db.Pool, otps *OTPs, mail notify.EmailSender) *EmailVerification {
+func NewEmailVerification(pool *db.Pool, otps *OTPs, mail notify.Notifier) *EmailVerification {
 	return &EmailVerification{pool: pool, otps: otps, mail: mail}
 }
 
@@ -38,10 +38,13 @@ type verifyEmailData struct {
 }
 
 // Send emails a new code to the email Identifier, if it exists and is not
-// verified yet. For an unknown or already verified address it does nothing
-// and returns nil, so the result does not reveal whether an Account exists;
-// HTTP handlers must also keep the response time the same (docs/08 §5).
+// verified yet. For an unknown or already verified address it sends nothing
+// but still applies and records the throttle, so neither the result nor
+// repeated calls reveal whether an Account exists (docs/08 §5).
 // ErrCodeLocked, ErrResendTooSoon and ErrTooManyResends report throttling.
+//
+// Response time still differs (an email is sent only for real Accounts), so
+// the HTTP handler must answer before delivery finishes or pad the time.
 func (v *EmailVerification) Send(ctx context.Context, rawEmail string) error {
 	email, err := NormalizeEmail(rawEmail)
 	if err != nil {
@@ -58,7 +61,7 @@ func (v *EmailVerification) Send(ctx context.Context, rawEmail string) error {
 		return err
 	})
 	if errors.Is(err, ErrNotFound) || (err == nil && ident.Verified()) {
-		return nil
+		return v.otps.Throttle(ctx, redis.OTPVerify, email)
 	}
 	if err != nil {
 		return err
@@ -80,32 +83,40 @@ func (v *EmailVerification) Send(ctx context.Context, rawEmail string) error {
 }
 
 // Verify checks the code for the email and, if it is right, marks the
-// Identifier verified and writes the identifier.verified audit event in one
-// transaction. The actor is the Account that proved control; by supplies the
-// request's IP and user agent. Wrong, expired and unknown codes all return
-// ErrCodeInvalid (ErrCodeLocked after too many wrong attempts).
+// Identifier verified and writes the identifier.verified audit event. The
+// code is consumed inside the same database transaction, last, so a database
+// failure before commit leaves the code usable. The actor is the Account
+// that proved control; by supplies the request's IP and user agent. Wrong,
+// expired and unknown codes all return ErrCodeInvalid (ErrCodeLocked after
+// too many wrong attempts).
 func (v *EmailVerification) Verify(ctx context.Context, rawEmail, code string, by Actor) (Identifier, error) {
 	email, err := NormalizeEmail(rawEmail)
 	if err != nil || len(code) != otpDigits {
 		return Identifier{}, ErrCodeInvalid
 	}
-	if err := v.otps.Check(ctx, redis.OTPVerify, email, code); err != nil {
-		return Identifier{}, err
-	}
 	var out Identifier
 	err = v.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		ident, err := LookupEmail(ctx, tx, email)
+		if errors.Is(err, ErrNotFound) {
+			// Count the attempt exactly as for a real Account.
+			if err := v.otps.Check(ctx, redis.OTPVerify, email, code); err != nil {
+				return err
+			}
+			return ErrCodeInvalid // removed after the code was sent
+		}
 		if err != nil {
 			return err
 		}
 		accountID := ident.AccountID
 		by.Type, by.ID, by.Reason = audit.ActorAccount, &accountID, ""
-		out, err = MarkVerified(ctx, tx, ident, by)
-		return err
+		if out, err = MarkVerified(ctx, tx, ident.ID, by); err != nil {
+			return err
+		}
+		// Wrong code: the error rolls back the verification and its event.
+		return v.otps.Check(ctx, redis.OTPVerify, email, code)
 	})
-	if errors.Is(err, ErrNotFound) {
-		// The Identifier was removed after the code was sent.
-		return Identifier{}, ErrCodeInvalid
+	if err != nil {
+		return Identifier{}, err
 	}
-	return out, err
+	return out, nil
 }

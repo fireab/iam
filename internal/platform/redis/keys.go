@@ -1,10 +1,8 @@
 package redis
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -18,7 +16,7 @@ const Prefix = "iam:"
 const (
 	AuthRequestTTL = 10 * time.Minute
 	CodeTTL        = 60 * time.Second
-	OTPTTL         = 15 * time.Minute // upper bound; flows may use as little as 5 minutes
+	OTPTTL         = 10 * time.Minute // from the last send (docs/08 §2: 5–15 min)
 	PolicyTTL      = 10 * time.Minute
 	ClientTTL      = 10 * time.Minute
 	WebAuthnTTL    = 5 * time.Minute
@@ -46,14 +44,12 @@ const (
 	OTPRecovery OTPPurpose = "recovery"
 )
 
-// OTPKey holds the hash of an email/SMS one-time code and its attempt count.
-// The Identifier (an email or phone number) is pseudonymised with an unsalted
-// SHA-256, so it is not readable in key listings; it could still be guessed
-// by someone with Redis access, for whom the keys live at most 15 minutes.
-// TODO(M3): switch to an HMAC under a key derived from the master key.
-func OTPKey(purpose OTPPurpose, identifier string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(identifier))))
-	return Prefix + "otp:" + string(purpose) + ":" + hex.EncodeToString(sum[:])
+// OTPKey holds the hash of an email/SMS one-time code and its counters.
+// pseudonym is a keyed hash (HMAC) of the normalised Identifier, made by the
+// identity package with a key derived from the master key, so neither the
+// Identifier nor a guess of it can be checked against a key listing.
+func OTPKey(purpose OTPPurpose, pseudonym []byte) string {
+	return Prefix + "otp:" + string(purpose) + ":" + hex.EncodeToString(pseudonym)
 }
 
 // RateLimitScope is what a rate limit counts. Only these values build keys.

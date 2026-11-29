@@ -30,10 +30,10 @@ CREATE TABLE account_identifiers (
   verified_at timestamptz,
   is_primary  boolean NOT NULL DEFAULT false,
   created_at  timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (kind, value_norm),             -- globally unique
+  CONSTRAINT account_identifiers_value_unique UNIQUE (kind, value_norm), -- globally unique
   -- Normalisation happens in the app; the database refuses anything that
   -- escaped it, so two spellings of one email can never both exist.
-  CHECK (kind <> 'email' OR (value_norm = lower(value_norm) AND value_norm = btrim(value_norm)
+  CONSTRAINT account_identifiers_email_normalised CHECK (kind <> 'email' OR (value_norm = lower(value_norm) AND value_norm = btrim(value_norm)
                              AND length(value_norm) <= 254 AND value_norm LIKE '_%@_%'))
 );
 CREATE INDEX account_identifiers_account ON account_identifiers (account_id);

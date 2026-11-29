@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 )
 
@@ -111,17 +112,27 @@ func CreateAccount(ctx context.Context, tx pgx.Tx, in NewAccount, by Actor) (Acc
 		map[string]any{"status": string(acc.Status), "identifier_kind": string(KindEmail)}); err != nil {
 		return Account{}, Identifier{}, err
 	}
+	// The state change, its audit event and its outbox event commit together
+	// (docs/02 §3). The payload carries IDs only, no personal data.
+	if _, err := events.Publish(ctx, tx, events.Event{Type: "account.created", Payload: accountCreated{
+		AccountID: acc.ID, Status: string(acc.Status),
+	}}); err != nil {
+		return Account{}, Identifier{}, fmt.Errorf("identity: %w", err)
+	}
 	return acc, ident, nil
+}
+
+// accountCreated is the account.created event payload (docs/03 §webhooks).
+type accountCreated struct {
+	AccountID uuid.UUID `json:"account_id"`
+	Status    string    `json:"status"`
 }
 
 // GetAccount returns an Account by ID.
 func GetAccount(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Account, error) {
 	row, err := dbgen.New(tx).GetAccount(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Account{}, ErrNotFound
-	}
 	if err != nil {
-		return Account{}, fmt.Errorf("identity: get account: %w", err)
+		return Account{}, dbErr("get account", err)
 	}
 	return toAccount(row), nil
 }
@@ -152,11 +163,8 @@ func LookupEmail(ctx context.Context, tx pgx.Tx, rawEmail string) (Identifier, e
 		return Identifier{}, ErrNotFound
 	}
 	row, err := dbgen.New(tx).GetIdentifierByValue(ctx, dbgen.GetIdentifierByValueParams{Kind: KindEmail, ValueNorm: email})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Identifier{}, ErrNotFound
-	}
 	if err != nil {
-		return Identifier{}, fmt.Errorf("identity: lookup identifier: %w", err)
+		return Identifier{}, dbErr("lookup identifier", err)
 	}
 	return toIdentifier(row), nil
 }
@@ -174,19 +182,23 @@ func ListIdentifiers(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) ([]Ide
 	return out, nil
 }
 
-// MarkVerified records that the Identifier's owner proved control of it and
-// writes the identifier.verified audit event. Verifying twice keeps the first
-// time and writes no second event.
-func MarkVerified(ctx context.Context, tx pgx.Tx, ident Identifier, by Actor) (Identifier, error) {
-	if ident.Verified() {
-		return ident, nil
-	}
-	row, err := dbgen.New(tx).MarkIdentifierVerified(ctx, ident.ID)
+// MarkVerified records that the owner of the Identifier with this ID proved
+// control of it and writes the identifier.verified audit event. Verifying
+// twice (even concurrently, or from a stale copy) keeps the first time and
+// writes no second event.
+func MarkVerified(ctx context.Context, tx pgx.Tx, identifierID uuid.UUID, by Actor) (Identifier, error) {
+	q := dbgen.New(tx)
+	row, err := q.MarkIdentifierVerified(ctx, identifierID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Identifier{}, ErrNotFound
+		// Already verified, or gone.
+		row, err = q.GetIdentifier(ctx, identifierID)
+		if err != nil {
+			return Identifier{}, dbErr("get identifier", err)
+		}
+		return toIdentifier(row), nil
 	}
 	if err != nil {
-		return Identifier{}, fmt.Errorf("identity: mark verified: %w", err)
+		return Identifier{}, dbErr("mark verified", err)
 	}
 	if err := record(ctx, tx, by, "identifier.verified", "identifier", row.ID, row.AccountID,
 		map[string]any{"identifier_kind": string(row.Kind)}); err != nil {
@@ -231,7 +243,7 @@ func insertIdentifier(ctx context.Context, q *dbgen.Queries, accountID uuid.UUID
 		ID: newID(), AccountID: accountID, Kind: kind, ValueNorm: value, IsPrimary: primary,
 	})
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "account_identifiers_kind_value_norm_key" {
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "account_identifiers_value_unique" {
 		return Identifier{}, ErrIdentifierTaken
 	}
 	if err != nil {
@@ -252,6 +264,14 @@ func record(ctx context.Context, tx pgx.Tx, by Actor, action, targetType string,
 		return fmt.Errorf("identity: %w", err)
 	}
 	return nil
+}
+
+// dbErr maps "no rows" to ErrNotFound and wraps anything else.
+func dbErr(op string, err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return fmt.Errorf("identity: %s: %w", op, err)
 }
 
 func newID() uuid.UUID { return uuid.Must(uuid.NewV7()) }

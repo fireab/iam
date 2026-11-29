@@ -1,4 +1,4 @@
-Subject: Your verification code: {{.Code}}
+Subject: Verify your email address
 
 Your verification code is:
 

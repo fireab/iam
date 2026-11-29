@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -133,6 +134,17 @@ func TestCreateAccountAuditedInSameTransaction(t *testing.T) {
 	if n := auditCount(t, d, "account.created", acc.ID); n != 1 {
 		t.Fatalf("%d account.created events, want 1", n)
 	}
+	// The outbox event commits with it, carrying no email.
+	_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		var payload string
+		if err := tx.QueryRow(ctx, `SELECT payload::text FROM outbox_events WHERE type = 'account.created' AND payload->>'account_id' = $1`, acc.ID.String()).Scan(&payload); err != nil {
+			t.Fatalf("account.created outbox event: %v", err)
+		}
+		if strings.Contains(payload, "audited@") {
+			t.Errorf("outbox payload contains the email: %s", payload)
+		}
+		return nil
+	})
 	// A rolled-back creation leaves neither the Account nor its event.
 	var rolled uuid.UUID
 	errAbort := errors.New("abort")
@@ -150,6 +162,14 @@ func TestCreateAccountAuditedInSameTransaction(t *testing.T) {
 	if n := auditCount(t, d, "account.created", rolled); n != 0 {
 		t.Errorf("rolled-back account left %d audit events", n)
 	}
+	_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		var n int
+		_ = tx.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE payload->>'account_id' = $1`, rolled.String()).Scan(&n)
+		if n != 0 {
+			t.Errorf("rolled-back account left %d outbox events", n)
+		}
+		return nil
+	})
 	_ = d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		if _, err := GetAccount(ctx, tx, rolled); !errors.Is(err, ErrNotFound) {
 			t.Errorf("rolled-back account exists: %v", err)
@@ -184,10 +204,10 @@ func TestVerifyAndSetPrimary(t *testing.T) {
 		if err := SetPrimary(ctx, tx, acc.ID, second, system); !errors.Is(err, ErrNotVerified) {
 			t.Errorf("SetPrimary unverified = %v", err)
 		}
-		if second, err = MarkVerified(ctx, tx, second, system); err != nil {
+		if second, err = MarkVerified(ctx, tx, second.ID, system); err != nil {
 			return err
 		}
-		if _, err := MarkVerified(ctx, tx, second, system); err != nil { // idempotent
+		if _, err := MarkVerified(ctx, tx, second.ID, system); err != nil { // idempotent, even from a stale copy
 			return err
 		}
 		if err := SetPrimary(ctx, tx, uuid.New(), second, system); !errors.Is(err, ErrNotFound) {
@@ -264,7 +284,7 @@ func TestCodeIsSingleUseAndHashed(t *testing.T) {
 	if err != nil || len(code) != 6 {
 		t.Fatalf("issue = %q, %v", code, err)
 	}
-	stored, err := rdb.HGetAll(ctx, redis.OTPKey(redis.OTPVerify, email)).Result()
+	stored, err := rdb.HGetAll(ctx, o.key(redis.OTPVerify, email)).Result()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +293,7 @@ func TestCodeIsSingleUseAndHashed(t *testing.T) {
 			t.Errorf("field %s stores the code: %q", k, v)
 		}
 	}
-	if ttl := rdb.TTL(ctx, redis.OTPKey(redis.OTPVerify, email)).Val(); ttl <= 0 || ttl > otpTTL {
+	if ttl := rdb.TTL(ctx, o.key(redis.OTPVerify, email)).Val(); ttl <= 0 || ttl > redis.OTPTTL {
 		t.Errorf("ttl = %v", ttl)
 	}
 	// Bound to purpose: the same code does not work for login.
@@ -297,7 +317,7 @@ func TestCodeExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Fast-forward expiry.
-	rdb.PExpire(ctx, redis.OTPKey(redis.OTPVerify, email), time.Millisecond)
+	rdb.PExpire(ctx, o.key(redis.OTPVerify, email), time.Millisecond)
 	time.Sleep(20 * time.Millisecond)
 	if err := o.Check(ctx, redis.OTPVerify, email, code); !errors.Is(err, ErrCodeInvalid) {
 		t.Fatalf("expired code: %v", err)
@@ -333,6 +353,39 @@ func TestCodeLocksAfterFiveWrongAttempts(t *testing.T) {
 	o.now = func() time.Time { return time.Now().Add(time.Hour) }
 	if _, err := o.Issue(ctx, redis.OTPVerify, email); !errors.Is(err, ErrCodeLocked) {
 		t.Fatalf("issue while locked: %v", err)
+	}
+}
+
+func TestResendDoesNotResetAttempts(t *testing.T) {
+	o, _ := testOTPs(t)
+	ctx := context.Background()
+	email := uniqueEmail(t)
+	now := time.Now()
+	o.now = func() time.Time { return now }
+	code, err := o.Issue(ctx, redis.OTPVerify, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := "000000"
+	if wrong == code {
+		wrong = "111111"
+	}
+	for range otpMaxAttempts - 1 {
+		_ = o.Check(ctx, redis.OTPVerify, email, wrong)
+	}
+	now = now.Add(otpResendAfter)
+	code, err = o.Issue(ctx, redis.OTPVerify, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code == wrong {
+		wrong = "222222"
+	}
+	if err := o.Check(ctx, redis.OTPVerify, email, wrong); !errors.Is(err, ErrCodeLocked) {
+		t.Fatalf("fifth wrong attempt after a resend: %v, want locked", err)
+	}
+	if err := o.Check(ctx, redis.OTPVerify, email, code); !errors.Is(err, ErrCodeLocked) {
+		t.Fatalf("new code after lock: %v", err)
 	}
 }
 
@@ -429,19 +482,44 @@ func TestEmailVerificationFlow(t *testing.T) {
 	email := uniqueEmail(t)
 	acc, _ := create(t, d, strings.ToUpper(email))
 
-	// Unknown addresses get no email and no error.
-	if err := v.Send(ctx, "nobody-"+email); err != nil || len(mail.sent) != 0 {
+	// Unknown addresses get no email, but the same answers as real ones,
+	// including the throttle on a second request.
+	unknown := "nobody-" + email
+	if err := v.Send(ctx, unknown); err != nil || len(mail.sent) != 0 {
 		t.Fatalf("send to unknown = %v, %d emails", err, len(mail.sent))
+	}
+	if err := v.Send(ctx, unknown); !errors.Is(err, ErrResendTooSoon) {
+		t.Fatalf("second send to unknown = %v, want ErrResendTooSoon", err)
+	}
+	for i := 1; i <= otpMaxAttempts; i++ {
+		_, err := v.Verify(ctx, unknown, "123456", Actor{})
+		if want := map[bool]error{true: ErrCodeLocked, false: ErrCodeInvalid}[i == otpMaxAttempts]; !errors.Is(err, want) {
+			t.Fatalf("verify unknown attempt %d = %v, want %v", i, err, want)
+		}
 	}
 	if err := v.Send(ctx, email); err != nil {
 		t.Fatal(err)
 	}
+	if err := v.Send(ctx, email); !errors.Is(err, ErrResendTooSoon) {
+		t.Fatalf("second send to a real address = %v, want ErrResendTooSoon", err)
+	}
 	if len(mail.sent) != 1 || mail.sent[0].To != email {
 		t.Fatalf("sent %+v", mail.sent)
 	}
-	code := mail.sent[0].Subject[len(mail.sent[0].Subject)-6:]
-	if !strings.Contains(mail.sent[0].Text, code) {
-		t.Fatalf("code %q not in body", code)
+	code := regexp.MustCompile(`\b\d{6}\b`).FindString(mail.sent[0].Text)
+	if code == "" || strings.Contains(mail.sent[0].Subject, code) {
+		t.Fatalf("code %q: must be in the body only (subject %q)", code, mail.sent[0].Subject)
+	}
+	// A wrong code changes nothing in the database.
+	wrong := "000000"
+	if wrong == code {
+		wrong = "111111"
+	}
+	if _, err := v.Verify(ctx, email, wrong, Actor{}); !errors.Is(err, ErrCodeInvalid) {
+		t.Fatalf("wrong code: %v", err)
+	}
+	if n := auditCount(t, d, "identifier.verified", acc.ID); n != 0 {
+		t.Fatalf("wrong code wrote %d identifier.verified events", n)
 	}
 	if _, err := v.Verify(ctx, email, "12345", Actor{}); !errors.Is(err, ErrCodeInvalid) {
 		t.Errorf("short code: %v", err)
@@ -464,7 +542,8 @@ func TestEmailVerificationFlow(t *testing.T) {
 		}
 		return nil
 	})
-	// Once verified, no more codes are sent.
+	// Once verified, no more codes are sent (the entry was consumed, so no
+	// throttle applies).
 	if err := v.Send(ctx, email); err != nil || len(mail.sent) != 1 {
 		t.Errorf("send after verify = %v, %d emails", err, len(mail.sent))
 	}
