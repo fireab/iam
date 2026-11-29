@@ -3,7 +3,10 @@ package token
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"math/big"
 	"strings"
 	"sync"
 	"testing"
@@ -164,5 +167,38 @@ func TestPrivateKeyIsOnlyStoredEncrypted(t *testing.T) {
 	// Another master key cannot load the signer.
 	if _, err := NewKeyStore(d.Pool, testKeyring(t)).LoadSigner(ctx); err == nil {
 		t.Fatal("signer loaded with the wrong master key")
+	}
+}
+
+func TestSignPayloadIsRawES256(t *testing.T) {
+	d := dbtest.New(t)
+	ctx := context.Background()
+	store := NewKeyStore(d.Pool, testKeyring(t))
+	if _, err := store.EnsureActiveKey(ctx); err != nil {
+		t.Fatal(err)
+	}
+	signer, err := store.LoadSigner(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, ok := signer.PublicKey().Key.(*ecdsa.PublicKey)
+	if !ok || signer.Algorithm() != jose.ES256 || signer.PublicKey().KeyID != signer.KeyID() {
+		t.Fatalf("public key %+v alg %s", signer.PublicKey(), signer.Algorithm())
+	}
+	// r and s are each left-padded to 32 bytes (RFC 7518 §3.4), also when
+	// short; many signatures make a short one likely to occur.
+	for range 200 {
+		sig, err := signer.SignPayload(ctx, []byte("header.payload"))
+		if err != nil || len(sig) != 64 {
+			t.Fatalf("signature length %d, %v", len(sig), err)
+		}
+		digest := sha256.Sum256([]byte("header.payload"))
+		if !ecdsa.Verify(pub, digest[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
+			t.Fatal("signature does not verify")
+		}
+	}
+	// The opaque adapter refuses another alg.
+	if _, err := OpaqueSigner(ctx, signer).SignPayload([]byte("x"), jose.RS256); err == nil {
+		t.Error("RS256 signed with an ES256 key")
 	}
 }

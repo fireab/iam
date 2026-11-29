@@ -10,7 +10,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	_ "crypto/sha256" // registers SHA-256 for crypto.SHA256 thumbprints
+	"crypto/sha256" // also registers SHA-256 for crypto.SHA256 thumbprints
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -40,6 +40,15 @@ type Signer interface {
 	// Sign returns a compact JWS over payload, with the active key's kid in
 	// its header.
 	Sign(ctx context.Context, payload []byte) (string, error)
+	// SignPayload returns the raw JWS signature (RFC 7518 form, e.g. the
+	// 64-byte r||s of ES256) over a JWS signing input, made with the active
+	// key. It serves JOSE libraries that assemble the token themselves
+	// (zitadel/oidc via a go-jose OpaqueSigner), so they never hold the key.
+	SignPayload(ctx context.Context, signingInput []byte) ([]byte, error)
+	// Algorithm is the alg of the active signing key.
+	Algorithm() jose.SignatureAlgorithm
+	// PublicKey is the public JWK of the active signing key.
+	PublicKey() jose.JSONWebKey
 	// KeyID is the kid of the active signing key.
 	KeyID() string
 	// JWKS is the public key set (next, active and retired keys).
@@ -175,14 +184,6 @@ func (s *KeyStore) LoadSigner(ctx context.Context) (Signer, error) {
 	if tp, err := thumbprintKID(&key.PublicKey); err != nil || tp != active.Kid {
 		return nil, fmt.Errorf("signing key %s: key does not match its kid", active.Kid)
 	}
-	signer, err := jose.NewSigner(
-		jose.SigningKey{Algorithm: jose.SignatureAlgorithm(active.Alg), Key: key},
-		(&jose.SignerOptions{}).WithType("JWT").WithHeader(jose.HeaderKey("kid"), active.Kid),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("signer for %s: %w", active.Kid, err)
-	}
-
 	var jwks jose.JSONWebKeySet
 	for _, k := range published {
 		var jwk jose.JSONWebKey
@@ -200,22 +201,51 @@ func (s *KeyStore) LoadSigner(ctx context.Context) (Signer, error) {
 		pub.Use = "sig"
 		jwks.Keys = append(jwks.Keys, pub)
 	}
-	return &localSigner{kid: active.Kid, signer: signer, jwks: jwks}, nil
+	return &localSigner{kid: active.Kid, key: key, jwks: jwks}, nil
 }
 
-// localSigner is the v1 Signer: keys decrypted into memory.
+// localSigner is the v1 Signer: the active key decrypted into memory. Every
+// signature, including Sign's, is made by SignPayload, the one place that
+// touches the key.
 type localSigner struct {
-	kid    string
-	signer jose.Signer
-	jwks   jose.JSONWebKeySet
+	kid  string
+	key  *ecdsa.PrivateKey
+	jwks jose.JSONWebKeySet
 }
 
-func (s *localSigner) Sign(_ context.Context, payload []byte) (string, error) {
-	jws, err := s.signer.Sign(payload)
+func (s *localSigner) Sign(ctx context.Context, payload []byte) (string, error) {
+	signer, err := jose.NewSigner(
+		jose.SigningKey{Algorithm: s.Algorithm(), Key: OpaqueSigner(ctx, s)},
+		(&jose.SignerOptions{}).WithType("JWT").WithHeader(jose.HeaderKey("kid"), s.kid),
+	)
+	if err != nil {
+		return "", fmt.Errorf("sign: %w", err)
+	}
+	jws, err := signer.Sign(payload)
 	if err != nil {
 		return "", fmt.Errorf("sign: %w", err)
 	}
 	return jws.CompactSerialize()
+}
+
+// SignPayload makes an ES256 signature: ECDSA P-256 over SHA-256, encoded as
+// the fixed-length r||s that JWS requires (RFC 7518 §3.4).
+func (s *localSigner) SignPayload(_ context.Context, signingInput []byte) ([]byte, error) {
+	digest := sha256.Sum256(signingInput)
+	r, ss, err := ecdsa.Sign(rand.Reader, s.key, digest[:])
+	if err != nil {
+		return nil, fmt.Errorf("sign: %w", err)
+	}
+	out := make([]byte, 64)
+	r.FillBytes(out[:32])
+	ss.FillBytes(out[32:])
+	return out, nil
+}
+
+func (s *localSigner) Algorithm() jose.SignatureAlgorithm { return jose.ES256 }
+
+func (s *localSigner) PublicKey() jose.JSONWebKey {
+	return jose.JSONWebKey{Key: &s.key.PublicKey, KeyID: s.kid, Algorithm: string(jose.ES256), Use: "sig"}
 }
 
 func (s *localSigner) KeyID() string { return s.kid }
@@ -234,4 +264,30 @@ func thumbprintKID(pub *ecdsa.PublicKey) (string, error) {
 		return "", fmt.Errorf("key thumbprint: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(tp), nil
+}
+
+// OpaqueSigner adapts a Signer to go-jose's OpaqueSigner, so a JOSE library
+// can produce tokens without ever holding the private key. go-jose's
+// interface carries no context, so ctx is bound here.
+func OpaqueSigner(ctx context.Context, s Signer) jose.OpaqueSigner {
+	return opaque{ctx: ctx, s: s}
+}
+
+type opaque struct {
+	ctx context.Context
+	s   Signer
+}
+
+func (o opaque) Public() *jose.JSONWebKey {
+	k := o.s.PublicKey()
+	return &k
+}
+
+func (o opaque) Algs() []jose.SignatureAlgorithm { return []jose.SignatureAlgorithm{o.s.Algorithm()} }
+
+func (o opaque) SignPayload(payload []byte, alg jose.SignatureAlgorithm) ([]byte, error) {
+	if alg != o.s.Algorithm() {
+		return nil, fmt.Errorf("sign: alg %s requested, key is %s", alg, o.s.Algorithm())
+	}
+	return o.s.SignPayload(o.ctx, payload)
 }
