@@ -22,21 +22,35 @@ type Querier interface {
 	// The RLS scope and Active Tenant of the current transaction (for tests and
 	// diagnostics). Both are empty strings when unset.
 	CurrentScope(ctx context.Context) (CurrentScopeRow, error)
+	DeleteClientRedirectURIs(ctx context.Context, clientID uuid.UUID) error
+	DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) error
 	EnsureAuditPartitions(ctx context.Context, monthsAhead int32) error
 	GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
 	GetAuditChainHead(ctx context.Context, chainKey string) (GetAuditChainHeadRow, error)
+	GetClient(ctx context.Context, clientID string) (Client, error)
+	// The cheap lookup in front of the Redis cache.
+	GetClientVersion(ctx context.Context, clientID string) (int64, error)
 	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
+	GetTenantBySlug(ctx context.Context, slug string) (Tenant, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
+	InsertClient(ctx context.Context, arg InsertClientParams) (Client, error)
+	InsertClientJWK(ctx context.Context, arg InsertClientJWKParams) error
+	InsertClientRedirectURI(ctx context.Context, arg InsertClientRedirectURIParams) error
+	InsertClientSecret(ctx context.Context, arg InsertClientSecretParams) error
 	InsertIdentifier(ctx context.Context, arg InsertIdentifierParams) (AccountIdentifier, error)
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) error
 	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) error
+	InsertTenant(ctx context.Context, arg InsertTenantParams) (Tenant, error)
 	JobLastRun(ctx context.Context, name string) (pgtype.Timestamptz, error)
 	ListAccountIdentifiers(ctx context.Context, accountID uuid.UUID) ([]AccountIdentifier, error)
+	ListActiveClientSecretHashes(ctx context.Context, clientID uuid.UUID) ([][]byte, error)
 	// One page of a chain in sequence order, for verification.
 	ListAuditChain(ctx context.Context, arg ListAuditChainParams) ([]AuditEvent, error)
+	ListClientJWKs(ctx context.Context, clientID uuid.UUID) ([]ListClientJWKsRow, error)
+	ListClientRedirectURIs(ctx context.Context, clientID uuid.UUID) ([]string, error)
 	// Keys whose public part belongs in JWKS: announced, signing, or retired
 	// within the window in which tokens they signed can still be valid.
 	ListPublishedSigningKeys(ctx context.Context, retiredWindowSeconds float64) ([]ListPublishedSigningKeysRow, error)
@@ -55,6 +69,8 @@ type Querier interface {
 	// Retention (docs/05 §5): processed events after the first age, dead-lettered
 	// events after the second.
 	PurgeProcessedOutbox(ctx context.Context, arg PurgeProcessedOutboxParams) (int64, error)
+	// The margin covers clock differences between app servers and the database.
+	PurgeUsedClientAssertions(ctx context.Context) (int64, error)
 	RecordJobRun(ctx context.Context, name string) error
 	// Puts a dead-lettered event back in the queue (03 §9: "can be replayed").
 	ReplayOutboxEvent(ctx context.Context, id uuid.UUID) (int64, error)
@@ -64,6 +80,8 @@ type Querier interface {
 	SetPrimaryIdentifier(ctx context.Context, arg SetPrimaryIdentifierParams) (int64, error)
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
+	// Records a private_key_jwt jti; 0 rows means it was used before.
+	UseClientAssertion(ctx context.Context, arg UseClientAssertionParams) (int64, error)
 }
 
 var _ Querier = (*Queries)(nil)

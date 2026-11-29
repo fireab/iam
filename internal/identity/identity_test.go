@@ -22,7 +22,7 @@ import (
 	"github.com/fireab/iam/internal/platform/redis"
 )
 
-var system = Actor{Type: audit.ActorSystem}
+var system = audit.Actor{Type: audit.ActorSystem}
 
 func create(t *testing.T, d *dbtest.DB, email string) (Account, Identifier) {
 	t.Helper()
@@ -492,7 +492,7 @@ func TestEmailVerificationFlow(t *testing.T) {
 		t.Fatalf("second send to unknown = %v, want ErrResendTooSoon", err)
 	}
 	for i := 1; i <= otpMaxAttempts; i++ {
-		_, err := v.Verify(ctx, unknown, "123456", Actor{})
+		_, err := v.Verify(ctx, unknown, "123456", audit.Actor{})
 		if want := map[bool]error{true: ErrCodeLocked, false: ErrCodeInvalid}[i == otpMaxAttempts]; !errors.Is(err, want) {
 			t.Fatalf("verify unknown attempt %d = %v, want %v", i, err, want)
 		}
@@ -515,16 +515,16 @@ func TestEmailVerificationFlow(t *testing.T) {
 	if wrong == code {
 		wrong = "111111"
 	}
-	if _, err := v.Verify(ctx, email, wrong, Actor{}); !errors.Is(err, ErrCodeInvalid) {
+	if _, err := v.Verify(ctx, email, wrong, audit.Actor{}); !errors.Is(err, ErrCodeInvalid) {
 		t.Fatalf("wrong code: %v", err)
 	}
 	if n := auditCount(t, d, "identifier.verified", acc.ID); n != 0 {
 		t.Fatalf("wrong code wrote %d identifier.verified events", n)
 	}
-	if _, err := v.Verify(ctx, email, "12345", Actor{}); !errors.Is(err, ErrCodeInvalid) {
+	if _, err := v.Verify(ctx, email, "12345", audit.Actor{}); !errors.Is(err, ErrCodeInvalid) {
 		t.Errorf("short code: %v", err)
 	}
-	ident, err := v.Verify(ctx, email, code, Actor{})
+	ident, err := v.Verify(ctx, email, code, audit.Actor{})
 	if err != nil || !ident.Verified() {
 		t.Fatalf("verify = %+v, %v", ident, err)
 	}

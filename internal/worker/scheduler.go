@@ -103,6 +103,15 @@ func defaultJobs() []Job {
 			},
 		},
 		{
+			// Used private_key_jwt jti values are needed only until their
+			// assertion expires (docs/05 §2.4).
+			Name: "client_assertion_purge", LockKey: db.LockJobAssertionPurge, Interval: time.Hour,
+			Run: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := dbgen.New(tx).PurgeUsedClientAssertions(ctx)
+				return err
+			},
+		},
+		{
 			Name: "outbox_purge", LockKey: db.LockJobOutboxPurge, Interval: time.Hour,
 			Run: func(ctx context.Context, tx pgx.Tx) error {
 				n, err := dbgen.New(tx).PurgeProcessedOutbox(ctx, dbgen.PurgeProcessedOutboxParams{

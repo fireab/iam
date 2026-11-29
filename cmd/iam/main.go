@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -25,6 +26,7 @@ import (
 	"github.com/fireab/iam/internal/platform/logging"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/platform/telemetry"
+	"github.com/fireab/iam/internal/seed"
 	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/token"
 	"github.com/fireab/iam/internal/worker"
@@ -63,6 +65,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = runWorker(ctx, stderr, rest)
 	case "migrate":
 		err = migrate(ctx, stdout, stderr, rest)
+	case "seed":
+		err = seedDev(ctx, stdout, stderr, rest)
 	case "health":
 		err = server.HealthCheck(ctx, rest)
 	case "version":
@@ -186,6 +190,30 @@ func migrate(ctx context.Context, stdout, logOut io.Writer, args []string) error
 	return db.Migrate(ctx, cfg.MigrateDatabaseURL, args[0], stdout)
 }
 
+// seedDev implements `iam seed [--reset-secret]`: the development Tenant
+// and sample Clients.
+func seedDev(ctx context.Context, stdout, logOut io.Writer, args []string) error {
+	fs := flag.NewFlagSet("seed", flag.ContinueOnError)
+	fs.SetOutput(logOut)
+	reset := fs.Bool("reset-secret", false, "give existing seeded client_secret_basic Clients a new secret")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return fmt.Errorf("%w: seed takes only --reset-secret", errUsage)
+	}
+	cfg, err := setup(logOut)
+	if err != nil {
+		return err
+	}
+	if cfg.Env != config.EnvDev {
+		return fmt.Errorf("seed creates development data and runs only with IAM_ENV=dev (got %s)", cfg.Env)
+	}
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	return seed.Run(ctx, pool, stdout, *reset)
+}
+
 // setup loads the configuration and installs the process logger as the slog
 // default. Long-running commands call it; one-shot commands don't need it.
 func setup(logOut io.Writer) (config.Config, error) {
@@ -211,6 +239,8 @@ Commands:
   serve     run the HTTP server
   worker    run background jobs
   migrate   run database migrations
+  seed      create the dev Tenant and sample Clients (IAM_ENV=dev only;
+            --reset-secret prints a new secret for sample-web)
   health    check a running server's health endpoint
   version   print build information
 `)

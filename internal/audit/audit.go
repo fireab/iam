@@ -69,6 +69,16 @@ type Event struct {
 	Details          map[string]any
 }
 
+// Actor is who performs an action, as modules pass it around before building
+// the Event for it.
+type Actor struct {
+	Type      ActorType
+	ID        *uuid.UUID
+	Reason    string // required for Platform Admins
+	IP        *netip.Addr
+	UserAgent string
+}
+
 // Recorded identifies an appended event.
 type Recorded struct {
 	ID       uuid.UUID
@@ -109,6 +119,12 @@ func (e Event) validate() error {
 		errs = append(errs, errors.New("platform admin actions need a reason"))
 	}
 	return errors.Join(errs...)
+}
+
+// AppendBy is Append with the actor fields of e taken from by.
+func AppendBy(ctx context.Context, tx pgx.Tx, by Actor, e Event) (Recorded, error) {
+	e.ActorType, e.ActorID, e.Reason, e.IP, e.UserAgent = by.Type, by.ID, by.Reason, by.IP, by.UserAgent
+	return Append(ctx, tx, e)
 }
 
 // Append writes e to its chain inside tx, the caller's transaction, so the

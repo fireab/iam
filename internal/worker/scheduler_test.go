@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbtest"
 )
@@ -114,4 +115,31 @@ func TestAuditPartitionArgumentIsBounded(t *testing.T) {
 	if err == nil {
 		t.Fatal("audit_ensure_partitions accepted 100000 months")
 	}
+}
+
+func TestWorkerAcknowledgesEventsWithoutConsumers(t *testing.T) {
+	d := dbtest.New(t)
+	ctx := context.Background()
+	err := d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		for _, typ := range append([]string{"no.such.type"}, unconsumedEventTypes...) {
+			if _, err := events.Publish(ctx, tx, events.Event{Type: typ, Payload: map[string]any{}}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newDispatcher(d.Pool).DispatchOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		var processed, failed int
+		_ = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE processed_at IS NOT NULL), count(*) FILTER (WHERE last_error LIKE '%no handler%') FROM outbox_events`).Scan(&processed, &failed)
+		if processed != len(unconsumedEventTypes) || failed != 1 {
+			t.Errorf("processed %d (want %d), failed %d (want the 1 unknown type)", processed, len(unconsumedEventTypes), failed)
+		}
+		return nil
+	})
 }

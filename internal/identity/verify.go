@@ -89,7 +89,7 @@ func (v *EmailVerification) Send(ctx context.Context, rawEmail string) error {
 // that proved control; by supplies the request's IP and user agent. Wrong,
 // expired and unknown codes all return ErrCodeInvalid (ErrCodeLocked after
 // too many wrong attempts).
-func (v *EmailVerification) Verify(ctx context.Context, rawEmail, code string, by Actor) (Identifier, error) {
+func (v *EmailVerification) Verify(ctx context.Context, rawEmail, code string, by audit.Actor) (Identifier, error) {
 	email, err := NormalizeEmail(rawEmail)
 	if err != nil || len(code) != otpDigits {
 		return Identifier{}, ErrCodeInvalid
