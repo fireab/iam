@@ -44,6 +44,17 @@ func (q *Queries) GetActiveSessionByTokenHash(ctx context.Context, tokenHash []b
 	return i, err
 }
 
+const getSessionStatus = `-- name: GetSessionStatus :one
+SELECT status FROM iam_sessions WHERE id = $1
+`
+
+func (q *Queries) GetSessionStatus(ctx context.Context, id uuid.UUID) (SessionStatus, error) {
+	row := q.db.QueryRow(ctx, getSessionStatus, id)
+	var status SessionStatus
+	err := row.Scan(&status)
+	return status, err
+}
+
 const insertSession = `-- name: InsertSession :one
 INSERT INTO iam_sessions (id, token_hash, account_id, auth_time, amr, acr, user_agent, ip, idle_expires_at, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)

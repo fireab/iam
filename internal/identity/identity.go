@@ -46,8 +46,12 @@ type Account struct {
 	ID          uuid.UUID
 	Status      Status
 	DisplayName string
+	GivenName   string
+	FamilyName  string
+	PictureURL  string
 	Locale      string
 	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // Identifier is a globally unique handle of an Account.
@@ -266,7 +270,11 @@ func dbErr(op string, err error) error {
 func newID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
 
 func toAccount(r dbgen.Account) Account {
-	return Account{ID: r.ID, Status: r.Status, DisplayName: r.DisplayName.String, Locale: r.Locale, CreatedAt: r.CreatedAt.Time}
+	return Account{
+		ID: r.ID, Status: r.Status, DisplayName: r.DisplayName.String, GivenName: r.GivenName.String,
+		FamilyName: r.FamilyName.String, PictureURL: r.PictureUrl.String, Locale: r.Locale,
+		CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
+	}
 }
 
 func toIdentifier(r dbgen.AccountIdentifier) Identifier {

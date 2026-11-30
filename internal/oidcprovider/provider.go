@@ -2,10 +2,12 @@ package oidcprovider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
@@ -38,6 +40,8 @@ type Provider struct {
 	op      *op.Provider
 	storage *Storage
 	issuer  string
+
+	discoveryDoc []byte // built once in NewProvider: it depends only on the configuration
 }
 
 // NewProvider builds the provider with our endpoint paths and the M1
@@ -75,7 +79,14 @@ func NewProvider(cfg ProviderConfig, s *Storage) (*Provider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("oidcprovider: %w", err)
 	}
-	return &Provider{op: p, storage: s, issuer: cfg.Issuer}, nil
+	if s.jwks == nil {
+		return nil, errors.New("oidcprovider: storage needs a JWKS cache")
+	}
+	pr := &Provider{op: p, storage: s, issuer: cfg.Issuer}
+	if pr.discoveryDoc, err = json.Marshal(pr.discoveryConfig(context.Background())); err != nil {
+		return nil, fmt.Errorf("oidcprovider: discovery document: %w", err)
+	}
+	return pr, nil
 }
 
 // Discovery paths (docs/03 §2).
@@ -88,12 +99,32 @@ const (
 // /.well-known/, /oauth/ and /oidc/.
 func (p *Provider) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+DiscoveryPath, p.discovery)
-	mux.HandleFunc("GET "+ASMetadataPath, p.discovery)
+	discovery := cacheFor(discoveryMaxAge, http.HandlerFunc(p.discovery))
+	mux.Handle("GET "+DiscoveryPath, discovery)
+	mux.Handle("GET "+ASMetadataPath, discovery)
 	mux.Handle(AuthorizePath, refuseRequestURI(p.op))
 	mux.Handle(TokenPath, p.accessTokenType(p.op))
+	mux.Handle(UserinfoPath, p.userinfoAuth(p.op))
+	mux.Handle(JWKSPath, cacheFor(jwksMaxAge, p.op))
 	mux.Handle("/", p.op)
 	return mux
+}
+
+// Cache lifetimes of the public metadata. JWKS changes are announced ahead
+// (next keys), so verifiers can cache it; they refetch on an unknown kid.
+const (
+	discoveryMaxAge = time.Hour
+	jwksMaxAge      = 5 * time.Minute
+)
+
+// cacheFor lets clients and proxies cache a public, credential-free
+// response.
+func cacheFor(d time.Duration, next http.Handler) http.Handler {
+	value := fmt.Sprintf("public, max-age=%d", int(d.Seconds()))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", value)
+		next.ServeHTTP(w, r)
+	})
 }
 
 // refuseRequestURI answers request_uri_not_supported (OIDC Core §6.2):
@@ -113,9 +144,23 @@ func refuseRequestURI(next http.Handler) http.Handler {
 // accepts: the library hard-codes implicit and hybrid response types and
 // the implicit and jwt-bearer grants, all of which we refuse (docs/03 §3,
 // docs/08 §1.1). Clients must not be told otherwise.
-func (p *Provider) discovery(w http.ResponseWriter, r *http.Request) {
-	ctx := op.ContextWithIssuer(r.Context(), p.issuer)
+func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(p.discoveryDoc) // #nosec G705 -- our own static JSON document
+}
+
+// claimsSupported are the claims this provider can return (docs/03 §7).
+var claimsSupported = []string{
+	"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "acr", "amr", "sid", "azp", "at_hash",
+	"name", "given_name", "family_name", "locale", "picture", "updated_at", "email", "email_verified",
+}
+
+// discoveryConfig is the document, built once: it depends only on the
+// issuer and the configuration (docs/02 §4: served from memory).
+func (p *Provider) discoveryConfig(ctx context.Context) *oidc.DiscoveryConfiguration {
+	ctx = op.ContextWithIssuer(ctx, p.issuer)
 	d := op.CreateDiscoveryConfig(ctx, p.op, p.storage)
+	d.ClaimsSupported = claimsSupported
 	d.ResponseTypesSupported = []string{string(oidc.ResponseTypeCode)}
 	d.ResponseModesSupported = []string{string(oidc.ResponseModeQuery)}
 	d.GrantTypesSupported = []oidc.GrantType{oidc.GrantTypeCode, oidc.GrantTypeRefreshToken}
@@ -124,12 +169,12 @@ func (p *Provider) discovery(w http.ResponseWriter, r *http.Request) {
 	d.RequestURIParameterSupported = false
 	d.CheckSessionIframe = ""
 	d.DeviceAuthorizationEndpoint = ""
-	// Not advertised until they work: userinfo (123ru7v3ck1), revocation
-	// and logout (123ru7v3ck2); introspection is opt-in and later.
-	d.UserinfoEndpoint, d.RevocationEndpoint, d.EndSessionEndpoint, d.IntrospectionEndpoint = "", "", "", ""
+	// Not advertised until they work: revocation and logout (123ru7v3ck2);
+	// introspection is opt-in and later.
+	d.RevocationEndpoint, d.EndSessionEndpoint, d.IntrospectionEndpoint = "", "", ""
 	d.RevocationEndpointAuthMethodsSupported, d.IntrospectionEndpointAuthMethodsSupported = nil, nil
 	d.RevocationEndpointAuthSigningAlgValuesSupported, d.IntrospectionEndpointAuthSigningAlgValuesSupported = nil, nil
-	op.Discover(w, d)
+	return d
 }
 
 // CompleteLogin records a finished login on the AuthRequest and returns the

@@ -1,0 +1,201 @@
+package oidcprovider
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/zitadel/oidc/v3/pkg/oidc"
+	"golang.org/x/text/language"
+
+	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/token"
+)
+
+// accessClaims are the access token claims userinfo needs.
+type accessClaims struct {
+	jwt.Claims
+	ClientID string `json:"client_id"`
+	Scope    string `json:"scope"`
+	SID      string `json:"sid"`
+}
+
+type accessClaimsKey struct{}
+
+// tokenLeeway absorbs clock differences between IAM instances.
+const tokenLeeway = 30 * time.Second
+
+// userinfoAuth verifies the bearer token before zitadel/oidc's userinfo
+// handler runs (Storage.verifyAccessToken), and puts the verified claims,
+// with the scopes, into the context for SetUserinfoFromToken: the library
+// passes the storage no scopes. CORS preflight goes straight to the
+// library, which answers it.
+func (p *Provider) userinfoAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions {
+			next.ServeHTTP(w, r)
+			return
+		}
+		raw := bearerToken(r)
+		if raw == "" {
+			// RFC 6750 §3.1: no error code when no credentials were sent.
+			unauthorized(w, `Bearer realm="iam"`, "invalid_request")
+			return
+		}
+		claims, err := p.storage.verifyAccessToken(r.Context(), raw, p.issuer)
+		if err != nil {
+			slog.DebugContext(r.Context(), "userinfo token refused", "err", err)
+			unauthorized(w, `Bearer realm="iam", error="invalid_token"`, "invalid_token")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store") // personal data
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), accessClaimsKey{}, claims)))
+	})
+}
+
+// unauthorized answers 401 with a JSON body. Bearer token calls carry no
+// cookies, so any origin may read the error (the library's CORS handler is
+// not reached on this path).
+func unauthorized(w http.ResponseWriter, challenge, code string) {
+	h := w.Header()
+	h.Set("WWW-Authenticate", challenge)
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Access-Control-Allow-Origin", "*")
+	h.Set("Access-Control-Expose-Headers", "WWW-Authenticate")
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = fmt.Fprintf(w, `{"error":%q}`, code)
+}
+
+// bearerToken reads the token from the Authorization header (scheme
+// case-insensitive, RFC 7235) or, for a form POST, the access_token
+// parameter (RFC 6750 §2.1–2.2).
+func bearerToken(r *http.Request) string {
+	if scheme, value, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "Bearer") {
+		return strings.TrimSpace(value)
+	}
+	if r.Method == http.MethodPost && strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+		r.Body = http.MaxBytesReader(nil, r.Body, 16<<10)
+		if err := r.ParseForm(); err == nil {
+			return r.PostForm.Get("access_token")
+		}
+	}
+	return ""
+}
+
+// verifyAccessToken accepts only our own, current access tokens, with
+// rules zitadel/oidc does not apply (docs/03 §6):
+//   - typ at+jwt (an ID token is refused), signed by a published key with
+//     our algorithm, issued by us, within its lifetime (30 s leeway);
+//   - aud contains the token's own client_id, or the issuer (tokens minted
+//     for another API with resource are refused unless they name us);
+//   - its Client is still enabled and its IAM Session (sid, required) not
+//     revoked.
+func (s *Storage) verifyAccessToken(ctx context.Context, raw, issuer string) (*accessClaims, error) {
+	tok, err := jwt.ParseSigned(raw, []jose.SignatureAlgorithm{s.signer.Algorithm()})
+	if err != nil {
+		return nil, err
+	}
+	h := tok.Headers[0]
+	if typ, _ := h.ExtraHeaders["typ"].(string); typ != token.TypeAccessToken {
+		return nil, fmt.Errorf("typ %q is not an access token", typ)
+	}
+	set, err := s.keys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	keys := set.Key(h.KeyID)
+	if len(keys) != 1 {
+		return nil, errors.New("unknown kid")
+	}
+	var c accessClaims
+	if err := tok.Claims(keys[0].Key, &c); err != nil {
+		return nil, err
+	}
+	if err := c.ValidateWithLeeway(jwt.Expected{Issuer: issuer, Time: time.Now()}, tokenLeeway); err != nil {
+		return nil, err
+	}
+	aud := []string(c.Audience)
+	switch {
+	case c.Expiry == nil || c.Subject == "" || c.ClientID == "":
+		return nil, errors.New("missing exp, sub or client_id")
+	case !slices.Contains(aud, c.ClientID) && !slices.Contains(aud, issuer):
+		return nil, errors.New("token is meant for another audience")
+	}
+	sid, err := uuid.Parse(c.SID)
+	if err != nil {
+		return nil, errors.New("token has no session")
+	}
+	client, err := s.registry.Get(ctx, c.ClientID)
+	if err != nil || !client.Enabled {
+		return nil, errors.New("client unknown or disabled")
+	}
+	revoked, err := s.sessions.Revoked(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	if revoked {
+		return nil, errors.New("session revoked")
+	}
+	return &c, nil
+}
+
+// SetUserinfoFromToken answers /oidc/userinfo with the claims the token's
+// scopes allow (OIDC Core §5.4): profile → name, given_name, family_name,
+// locale, picture, updated_at; email → email, email_verified (the primary
+// email Identifier). Phone claims arrive in M3, Tenant attributes in M4.
+func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserInfo, _, subject, _ string) error {
+	c, ok := ctx.Value(accessClaimsKey{}).(*accessClaims)
+	if !ok || c.Subject != subject {
+		return oidc.ErrAccessDenied()
+	}
+	accountID, err := identity.ParseSubject(subject)
+	if err != nil {
+		return oidc.ErrAccessDenied()
+	}
+	var acc identity.Account
+	var idents []identity.Identifier
+	err = s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		if acc, err = identity.GetAccount(ctx, tx, accountID); err != nil {
+			return err
+		}
+		idents, err = identity.ListIdentifiers(ctx, tx, accountID)
+		return err
+	})
+	if errors.Is(err, identity.ErrNotFound) {
+		return oidc.ErrAccessDenied()
+	}
+	if err != nil {
+		return serverError(ctx, "userinfo", err)
+	}
+	if acc.Status != identity.StatusActive {
+		return oidc.ErrAccessDenied()
+	}
+	userinfo.Subject = subject
+	scopes := strings.Fields(c.Scope)
+	if slices.Contains(scopes, oidc.ScopeProfile) {
+		userinfo.Name, userinfo.GivenName, userinfo.FamilyName = acc.DisplayName, acc.GivenName, acc.FamilyName
+		userinfo.Picture, userinfo.UpdatedAt = acc.PictureURL, oidc.FromTime(acc.UpdatedAt)
+		if tag, err := language.Parse(acc.Locale); err == nil {
+			userinfo.Locale = oidc.NewLocale(tag)
+		}
+	}
+	if slices.Contains(scopes, oidc.ScopeEmail) {
+		for _, i := range idents {
+			if i.Kind == identity.KindEmail && i.Primary {
+				userinfo.Email, userinfo.EmailVerified = i.Value, oidc.Bool(i.Verified())
+			}
+		}
+	}
+	return nil
+}

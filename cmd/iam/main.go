@@ -261,6 +261,7 @@ func newProvider(cfg config.Config, in infra, signer token.Signer, sessions *ses
 	copy(pc.CryptoKey[:], key)
 	return oidcprovider.NewProvider(pc, oidcprovider.NewStorage(oidcprovider.StorageDeps{
 		Pool: in.pool, Redis: in.rdb, Registry: registry, Auth: auth, Signer: signer, Sessions: sessions,
+		JWKS: token.NewJWKSCache(token.NewKeyStore(in.pool, in.keyring), in.rdb),
 	}))
 }
 

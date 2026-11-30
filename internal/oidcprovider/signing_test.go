@@ -72,7 +72,7 @@ func TestLibrarySignsThroughOurSigner(t *testing.T) {
 	if tok.Headers[0].KeyID != "k1" {
 		t.Errorf("kid = %q", tok.Headers[0].KeyID)
 	}
-	keys := keySet(fs)
+	keys := keySet(fs.JWKS())
 	var claims jwt.Claims
 	if err := tok.Claims(keys[0].Key(), &claims); err != nil || claims.Subject != "acc_1" {
 		t.Fatalf("verify with JWKS: %v (%+v)", err, claims)

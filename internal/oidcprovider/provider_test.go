@@ -78,7 +78,7 @@ func newTestOP(t *testing.T) *testOP {
 
 	registry := clients.NewRegistry(d.Pool, rdb)
 	auth, _ := clients.NewAuthenticator(registry, d.Pool, srv.URL+TokenPath, srv.URL)
-	storage := NewStorage(StorageDeps{Pool: d.Pool, Redis: rdb, Registry: registry, Auth: auth, Signer: signer, Sessions: session.NewStore(d.Pool, rdb)})
+	storage := NewStorage(StorageDeps{Pool: d.Pool, Redis: rdb, Registry: registry, Auth: auth, Signer: signer, Sessions: session.NewStore(d.Pool, rdb), JWKS: token.NewJWKSCache(keys, nil)})
 	cfg := ProviderConfig{Issuer: srv.URL, AllowInsecure: true}
 	key, _ := keyring.DeriveKey(iamcrypto.PurposeOIDCCode)
 	copy(cfg.CryptoKey[:], key)
@@ -278,10 +278,16 @@ func TestDiscoveryAndJWKS(t *testing.T) {
 		if pk, _ := json.Marshal(d["code_challenge_methods_supported"]); string(pk) != `["S256"]` || d["request_uri_parameter_supported"] != false {
 			t.Errorf("%s PKCE %s, request_uri %v", p, pk, d["request_uri_parameter_supported"])
 		}
-		for _, k := range []string{"userinfo_endpoint", "revocation_endpoint", "end_session_endpoint", "introspection_endpoint"} {
+		for _, k := range []string{"revocation_endpoint", "end_session_endpoint", "introspection_endpoint"} {
 			if _, present := d[k]; present {
 				t.Errorf("%s advertises %s before it is implemented", p, k)
 			}
+		}
+		if d["userinfo_endpoint"] != o.server.URL+UserinfoPath {
+			t.Errorf("%s userinfo_endpoint = %v", p, d["userinfo_endpoint"])
+		}
+		if c, _ := json.Marshal(d["claims_supported"]); !strings.Contains(string(c), `"email_verified"`) || !strings.Contains(string(c), `"sid"`) {
+			t.Errorf("%s claims_supported = %s", p, c)
 		}
 	}
 	resp, err := http.Get(o.server.URL + JWKSPath)
