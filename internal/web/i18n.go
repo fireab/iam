@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/nicksnyder/go-i18n/v2/i18n"
 	"golang.org/x/text/language"
@@ -31,9 +32,12 @@ func newBundle() (*i18n.Bundle, error) {
 }
 
 // localizer picks the language: the Client's ui_locales first, then the
-// browser's Accept-Language, then English.
+// browser's Accept-Language, then English. The Account's own locale is not
+// used on the sign-in pages: before the password is checked, switching
+// language for a known address would reveal that the Account exists.
 func (l *Login) localizer(r *http.Request, uiLocales []string) *i18n.Localizer {
-	return i18n.NewLocalizer(l.bundle, append(uiLocales, r.Header.Get("Accept-Language"))...)
+	langs := append(slices.Clone(uiLocales), r.Header.Get("Accept-Language"))
+	return i18n.NewLocalizer(l.bundle, langs...)
 }
 
 // texts are the template's strings: template name → message ID.

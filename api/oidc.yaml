@@ -481,6 +481,11 @@ paths:
         token is bound to. Language: the request's `ui_locales`, then
         `Accept-Language`, then English (`en`, `am`).
 
+        If the browser has a valid IAM Session (`__Host-iam_session`), the
+        Account is still active and the request allows it (no
+        `prompt=login`, `max_age` satisfied), credential entry is skipped and
+        the browser goes straight to the provider callback (docs/04 F1).
+
         Pages are sent with `Content-Security-Policy: default-src 'self';
         script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none';
         frame-ancestors 'none'`, `X-Frame-Options: DENY` and
@@ -497,6 +502,14 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/LoginPage"
+        "303":
+          description: Existing IAM Session reused; continue at the provider callback.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+              example: https://iam.example.com/oauth/authorize/callback?id=WJb8EfQWlprUH_qo0ADD4w
         "400":
           $ref: "#/components/responses/LoginErrorPage"
   /login/identifier:
@@ -543,8 +556,10 @@ paths:
         SameSite=Lax, Path=/; the server stores only its SHA-256),
         `login.succeeded` is audited and published, and the browser is sent
         to the provider callback, which redirects to the Client with a code.
-        Every attempt that fails is audited as `login.failed` (without the
-        address).
+        Every attempt that fails is audited and published as `login.failed`
+        (without the address). The sign-in request is claimed before the
+        session is created, so a second tab finishing the same request gets
+        400 and creates nothing.
       x-status: implemented
       security: []
       requestBody:

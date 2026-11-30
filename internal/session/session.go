@@ -104,6 +104,8 @@ func (s *Store) Cache(ctx context.Context, token string, sess Session) {
 }
 
 // Lookup returns the active session for a cookie token, or ErrNotFound.
+// It trusts the Redis copy until the idle expiry, so revoking a session
+// (M3) must delete its ses: key as well as mark the row.
 func (s *Store) Lookup(ctx context.Context, token string) (Session, error) {
 	if token == "" {
 		return Session{}, ErrNotFound

@@ -155,6 +155,7 @@ type LoginRequest struct {
 	LoginHint string
 	UILocales []string
 	Prompt    []string
+	MaxAge    *uint // seconds; 0 when prompt=login asks for a fresh login
 }
 
 // LoginRequest returns a pending AuthRequest for the login UI. A completed
@@ -167,5 +168,6 @@ func (p *Provider) LoginRequest(ctx context.Context, id string) (LoginRequest, e
 	if err != nil {
 		return LoginRequest{}, err
 	}
-	return LoginRequest{ID: ar.ID, ClientID: ar.ClientID, LoginHint: ar.LoginHint, UILocales: ar.UILocales, Prompt: ar.Prompt}, nil
+	return LoginRequest{ID: ar.ID, ClientID: ar.ClientID, LoginHint: ar.LoginHint, UILocales: ar.UILocales,
+		Prompt: ar.Prompt, MaxAge: ar.MaxAge}, nil
 }

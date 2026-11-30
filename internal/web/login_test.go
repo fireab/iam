@@ -291,13 +291,14 @@ func TestLoginEndToEnd(t *testing.T) {
 	// The session row stores a hash, not the token; audit and outbox.
 	ctx := context.Background()
 	_ = e.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
-		var sessions, succeeded, failed, events int
+		var sessions, succeeded, failed, events, failedEvents int
 		_ = tx.QueryRow(ctx, `SELECT count(*) FROM iam_sessions WHERE account_id = $1 AND status = 'active'`, e.acct.ID).Scan(&sessions)
 		_ = tx.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action = 'login.succeeded' AND subject_account_id = $1`, e.acct.ID).Scan(&succeeded)
 		_ = tx.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action = 'login.failed' AND subject_account_id = $1`, e.acct.ID).Scan(&failed)
 		_ = tx.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE type = 'login.succeeded'`).Scan(&events)
-		if sessions != 1 || succeeded != 1 || failed != 1 || events != 1 {
-			t.Errorf("sessions=%d login.succeeded=%d login.failed=%d outbox=%d", sessions, succeeded, failed, events)
+		_ = tx.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE type = 'login.failed'`).Scan(&failedEvents)
+		if sessions != 1 || succeeded != 1 || failed != 1 || events != 1 || failedEvents != 1 {
+			t.Errorf("sessions=%d login.succeeded=%d login.failed=%d outbox succeeded=%d failed=%d", sessions, succeeded, failed, events, failedEvents)
 		}
 		var leaked int
 		_ = tx.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE strpos(details::text, $1) > 0`, userEmail).Scan(&leaked)
@@ -312,6 +313,81 @@ func TestLoginEndToEnd(t *testing.T) {
 	if again.status != http.StatusBadRequest || !strings.Contains(again.body, "expired") {
 		t.Errorf("used request = %d", again.status)
 	}
+}
+
+// signedIn runs a full password login in b and returns the code redirect.
+func (b *browser) signedIn(t *testing.T) {
+	t.Helper()
+	id := b.start(t, nil)
+	pw := b.toPassword(t, id, userEmail)
+	if ok := b.submitPassword(t, id, pw, userEmail, userPassword); ok.status != http.StatusSeeOther {
+		t.Fatalf("login = %d", ok.status)
+	}
+}
+
+func TestSessionReuse(t *testing.T) {
+	e := newEnv(t, identity.Argon2Params{Memory: 8 * 1024, Time: 1, Threads: 1, SaltLen: 16, KeyLen: 32})
+	b := e.browser(t)
+	b.signedIn(t)
+
+	// docs/04 F1: a valid IAM Session skips credential entry.
+	id := b.start(t, nil)
+	r := b.do(t, "GET", web.LoginPath+"?authRequest="+id, nil, nil)
+	if r.status != http.StatusSeeOther || !strings.Contains(r.header.Get("Location"), oidcprovider.AuthorizePath+"/callback") {
+		t.Fatalf("with a session = %d %s", r.status, r.header.Get("Location"))
+	}
+	cb := b.do(t, "GET", r.header.Get("Location"), nil, nil)
+	if loc, _ := url.Parse(cb.header.Get("Location")); loc == nil || loc.Query().Get("code") == "" {
+		t.Fatalf("callback after reuse = %d %s", cb.status, cb.header.Get("Location"))
+	}
+
+	// prompt=login and max_age=0 ask for credentials again.
+	for name, extra := range map[string]url.Values{"prompt=login": {"prompt": {"login"}}, "max_age=0": {"max_age": {"0"}}} {
+		id := b.start(t, extra)
+		if r := b.do(t, "GET", web.LoginPath+"?authRequest="+id, nil, nil); r.status != http.StatusOK || !strings.Contains(r.body, `name="identifier"`) {
+			t.Errorf("%s: %d, want the identifier form", name, r.status)
+		}
+	}
+	// Another browser has no session: the form.
+	other := e.browser(t)
+	id2 := other.start(t, nil)
+	if r := other.do(t, "GET", web.LoginPath+"?authRequest="+id2, nil, nil); r.status != http.StatusOK {
+		t.Errorf("other browser = %d", r.status)
+	}
+	// A disabled Account's session is not reused.
+	ctx := context.Background()
+	_ = e.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE accounts SET status = 'disabled' WHERE id = $1`, e.acct.ID)
+		return err
+	})
+	id3 := b.start(t, nil)
+	if r := b.do(t, "GET", web.LoginPath+"?authRequest="+id3, nil, nil); r.status != http.StatusOK {
+		t.Errorf("disabled account's session reused: %d", r.status)
+	}
+}
+
+func TestSecondTabCannotCompleteTheSameRequest(t *testing.T) {
+	e := newEnv(t, identity.Argon2Params{Memory: 8 * 1024, Time: 1, Threads: 1, SaltLen: 16, KeyLen: 32})
+	b := e.browser(t)
+	id := b.start(t, nil)
+	tab1 := b.toPassword(t, id, userEmail)
+	tab2 := b.toPassword(t, id, userEmail)
+	if r := b.submitPassword(t, id, tab1, userEmail, userPassword); r.status != http.StatusSeeOther {
+		t.Fatalf("first tab = %d", r.status)
+	}
+	if r := b.submitPassword(t, id, tab2, userEmail, userPassword); r.status != http.StatusBadRequest || !strings.Contains(r.body, "expired") {
+		t.Fatalf("second tab = %d", r.status)
+	}
+	ctx := context.Background()
+	_ = e.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		var sessions, succeeded int
+		_ = tx.QueryRow(ctx, `SELECT count(*) FROM iam_sessions WHERE account_id = $1`, e.acct.ID).Scan(&sessions)
+		_ = tx.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action = 'login.succeeded'`).Scan(&succeeded)
+		if sessions != 1 || succeeded != 1 {
+			t.Errorf("sessions=%d login.succeeded=%d after a refused second tab, want 1 and 1", sessions, succeeded)
+		}
+		return nil
+	})
 }
 
 // normalise removes what legitimately differs between two password pages:

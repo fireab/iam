@@ -54,6 +54,7 @@ const DevEmail = "dev@example.com"
 func Run(ctx context.Context, pool *db.Pool, out io.Writer, resetSecrets bool) error {
 	by := audit.Actor{Type: audit.ActorSystem}
 	var devAccount *uuid.UUID // set when its password must be (re)set
+	var existingDev *uuid.UUID
 	err := pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		t, err := tenancy.GetBySlug(ctx, tx, TenantSlug)
 		switch {
@@ -114,11 +115,11 @@ func Run(ctx context.Context, pool *db.Pool, out io.Writer, resetSecrets bool) e
 		case resetSecrets:
 			devAccount = &ident.AccountID
 		default:
-			_, _ = fmt.Fprintf(out, "account %s exists (password not shown again; use --reset-secret)\n", DevEmail)
+			existingDev = &ident.AccountID
 		}
 		return nil
 	})
-	if err != nil || devAccount == nil {
+	if err != nil {
 		return err
 	}
 	// Hashing runs outside the transaction above (Passwords uses its own).
@@ -126,8 +127,23 @@ func Run(ctx context.Context, pool *db.Pool, out io.Writer, resetSecrets bool) e
 	if err != nil {
 		return err
 	}
+	passwords := identity.NewPasswords(pool, hasher, identity.NewBreachCheck(nil))
+	if existingDev != nil {
+		// An earlier run may have stopped between creating the Account and
+		// setting its password.
+		if _, err := passwords.Info(ctx, *existingDev); errors.Is(err, identity.ErrNotFound) {
+			devAccount = existingDev
+		} else if err != nil {
+			return err
+		} else {
+			_, _ = fmt.Fprintf(out, "account %s exists (password not shown again; use --reset-secret)\n", DevEmail)
+		}
+	}
+	if devAccount == nil {
+		return nil
+	}
 	password := newDevPassword()
-	if err := identity.NewPasswords(pool, hasher, identity.NewBreachCheck(nil)).Set(ctx, *devAccount, password, 0, by); err != nil {
+	if err := passwords.Set(ctx, *devAccount, password, 0, by); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "  password for %s: %s  (shown once; store it now)\n", DevEmail, password)

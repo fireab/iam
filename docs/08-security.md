@@ -44,7 +44,7 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
 - CSRF tokens on every state-changing form or htmx request (`hx-headers`), plus Origin checks. Login: a random `__Host-iam_csrf` cookie, and a form token = HMAC(key derived from the master key, cookie ‖ AuthRequest ID); a POST also needs `Origin` equal to the issuer's origin (or `Sec-Fetch-Site: same-origin` when no Origin is sent). This also blocks login CSRF.
 - Strict CSP: `default-src 'self'; script-src 'self'; frame-ancestors 'none'`. htmx is served locally, with no inline script.
 - Templates use Go `html/template` (or `templ`) auto-escaping. Tenant branding is limited to sanitized fields: no tenant HTML, CSS or JS; logos are re-encoded raster images (no SVG).
-- Headers: HSTS (preload), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, COOP.
+- Headers: HSTS (preload), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, COOP. Exception: the login pages use `Referrer-Policy: same-origin`, because under `no-referrer` browsers send `Origin: null` on form posts and the Origin check could never pass; nothing is sent to other origins either way.
 - Login pages cannot be embedded in frames (clickjacking).
 
 ## 5. Abuse & enumeration protection

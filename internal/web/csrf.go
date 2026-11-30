@@ -34,7 +34,7 @@ func (l *Login) csrfCookieValue(w http.ResponseWriter, r *http.Request) string {
 }
 
 func (l *Login) csrfToken(cookieValue, authRequestID string) string {
-	m := hmac.New(sha256.New, l.csrfKey)
+	m := hmac.New(sha256.New, l.cfg.CSRFKey)
 	m.Write([]byte("login-csrf\x00" + cookieValue + "\x00" + authRequestID))
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
