@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -13,31 +13,20 @@ import (
 	"github.com/fireab/iam/internal/platform/db/dbtest"
 )
 
-type countingRevoker struct{ calls atomic.Int32 }
-
-func (r *countingRevoker) RevokeOtherSessions(context.Context, uuid.UUID) error {
-	r.calls.Add(1)
-	return nil
-}
-
-func newPasswords(t *testing.T, d *dbtest.DB, p Argon2Params, rev SessionRevoker) *Passwords {
+func newPasswords(t *testing.T, d *dbtest.DB, p Argon2Params) *Passwords {
 	t.Helper()
-	return NewPasswords(d.Pool, newTestHasher(t, p, DefaultPool), NewBreachCheck(nil), rev)
+	return NewPasswords(d.Pool, newTestHasher(t, p, DefaultPool), NewBreachCheck(nil))
 }
 
 func TestSetAndVerifyPassword(t *testing.T) {
 	d := dbtest.New(t)
 	ctx := context.Background()
 	acc, _ := create(t, d, "pw@example.com")
-	rev := &countingRevoker{}
-	pw := newPasswords(t, d, fastArgon2, rev)
+	pw := newPasswords(t, d, fastArgon2)
 	const secret = "tef bunna arat kilo"
 
 	if err := pw.Set(ctx, acc.ID, secret, 0, system); err != nil {
 		t.Fatal(err)
-	}
-	if rev.calls.Load() != 1 {
-		t.Error("other sessions not revoked after a password change")
 	}
 	// Only the hash and the length are stored.
 	_ = d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
@@ -80,13 +69,20 @@ func TestSetAndVerifyPassword(t *testing.T) {
 	if err := pw.VerifyUnknown(ctx, secret); err != nil {
 		t.Fatal(err)
 	}
+	// The same password typed with combining marks is the same password.
+	if err := pw.Set(ctx, acc.ID, "pässwörd-ናሙና", 8, system); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := pw.Verify(ctx, acc.ID, "pa\u0308sswo\u0308rd-ናሙና"); !ok || err != nil {
+		t.Fatalf("decomposed spelling: %v %v", ok, err)
+	}
 }
 
 func TestSetPasswordPolicy(t *testing.T) {
 	d := dbtest.New(t)
 	ctx := context.Background()
 	acc, _ := create(t, d, "policy@example.com")
-	pw := newPasswords(t, d, fastArgon2, nil)
+	pw := newPasswords(t, d, fastArgon2)
 	for pass, want := range map[string]error{
 		"short":           ErrPasswordTooShort,
 		"Password123":     ErrPasswordBreached,
@@ -110,7 +106,7 @@ func TestChangePassword(t *testing.T) {
 	d := dbtest.New(t)
 	ctx := context.Background()
 	acc, _ := create(t, d, "change@example.com")
-	pw := newPasswords(t, d, fastArgon2, nil)
+	pw := newPasswords(t, d, fastArgon2)
 	if err := pw.Set(ctx, acc.ID, "first passphrase", 8, system); err != nil {
 		t.Fatal(err)
 	}
@@ -132,22 +128,27 @@ func TestVerifyRehashesOldParameters(t *testing.T) {
 	d := dbtest.New(t)
 	ctx := context.Background()
 	acc, _ := create(t, d, "rehash@example.com")
-	old := newPasswords(t, d, fastArgon2, nil)
+	old := newPasswords(t, d, fastArgon2)
 	if err := old.Set(ctx, acc.ID, "an older passphrase", 8, system); err != nil {
 		t.Fatal(err)
 	}
-	current := newPasswords(t, d, DefaultArgon2, nil)
+	current := newPasswords(t, d, DefaultArgon2)
 	if ok, err := current.Verify(ctx, acc.ID, "an older passphrase"); !ok || err != nil {
 		t.Fatalf("verify: %v %v", ok, err)
 	}
-	_ = d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		var hash string
-		_ = tx.QueryRow(ctx, `SELECT hash FROM password_credentials WHERE account_id = $1`, acc.ID).Scan(&hash)
-		if !strings.Contains(hash, "m=65536,t=3,p=1") {
-			t.Errorf("hash not upgraded: %s", hash)
+	// The rehash runs in the background, after the login returned.
+	var hash string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		_ = d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT hash FROM password_credentials WHERE account_id = $1`, acc.ID).Scan(&hash)
+		})
+		if strings.Contains(hash, "m=65536,t=3,p=1") {
+			break
 		}
-		return nil
-	})
+	}
+	if !strings.Contains(hash, "m=65536,t=3,p=1") {
+		t.Errorf("hash not upgraded: %s", hash)
+	}
 	if ok, _ := current.Verify(ctx, acc.ID, "an older passphrase"); !ok {
 		t.Error("password stopped working after the rehash")
 	}

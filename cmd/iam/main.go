@@ -23,6 +23,7 @@ import (
 
 	"github.com/fireab/iam/internal/buildinfo"
 	"github.com/fireab/iam/internal/clients"
+	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/crypto"
@@ -117,6 +118,14 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		if err != nil {
 			return err
 		}
+		// Password hashing runs from startup: a bad argon2 configuration fails
+		// here, and the pool's metrics are exported. The login flow
+		// (123ru7v3ck3) is the first caller of the service.
+		passwords, err := newPasswords(cfg, infra, deps)
+		if err != nil {
+			return err
+		}
+		_ = passwords
 		deps.OIDC = provider.Handler()
 		deps.Login = http.HandlerFunc(web.LoginPlaceholder)
 		return server.Run(ctx, cfg, deps, args)
@@ -201,6 +210,28 @@ func migrate(ctx context.Context, stdout, logOut io.Writer, args []string) error
 		return err
 	}
 	return db.Migrate(ctx, cfg.MigrateDatabaseURL, args[0], stdout)
+}
+
+// newPasswords builds the password service from the configuration.
+func newPasswords(cfg config.Config, in infra, deps server.Deps) (*identity.Passwords, error) {
+	params := identity.DefaultArgon2
+	params.Memory, params.Time = cfg.Passwords.Argon2MemoryKiB, cfg.Passwords.Argon2Time
+	pool := identity.DefaultPool
+	pool.Workers, pool.Queue = cfg.Passwords.Argon2Workers, cfg.Passwords.Argon2Queue
+	hasher, err := identity.NewHasher(params, pool)
+	if err != nil {
+		return nil, err
+	}
+	var online identity.BreachChecker
+	if cfg.Passwords.BreachCheck == config.BreachCheckHIBP {
+		online = identity.NewHIBP()
+	}
+	breach := identity.NewBreachCheck(online)
+	deps.Metrics.Registry.MustRegister(hasher.Collectors()...)
+	deps.Metrics.Registry.MustRegister(breach.Collectors()...)
+	slog.Info("password hashing ready", "argon2_memory_kib", params.Memory, "argon2_time", params.Time,
+		"workers", pool.Workers, "queue", pool.Queue, "breach_check", cfg.Passwords.BreachCheck)
+	return identity.NewPasswords(in.pool, hasher, breach), nil
 }
 
 // newProvider builds the OpenID Provider on the domain modules.

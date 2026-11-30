@@ -17,10 +17,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Password policy errors. They are safe to show to the user.
 var (
+	ErrPasswordInvalid  = errors.New("identity: password is not valid text")
 	ErrPasswordTooShort = errors.New("identity: password is too short")
 	ErrPasswordTooLong  = errors.New("identity: password is too long")
 	ErrPasswordBreached = errors.New("identity: password appears in a list of breached passwords")
@@ -33,9 +35,14 @@ const (
 	maxPasswordLength = 256
 )
 
-// PasswordLength is the length the policy counts: Unicode code points, so
-// "pässwörd" is 8 like "password" (NIST SP 800-63B §5.1.1.2).
-func PasswordLength(password string) int { return utf8.RuneCountInString(password) }
+// NormalizePassword puts a password in Unicode NFC before it is counted,
+// checked or hashed, so "ä" typed as one character or as "a" plus a
+// combining mark is the same password (NIST SP 800-63B §5.1.1.2).
+func NormalizePassword(password string) string { return norm.NFC.String(password) }
+
+// PasswordLength is the length the policy counts: Unicode code points of the
+// normalised password, so "pässwörd" is 8 like "password".
+func PasswordLength(password string) int { return utf8.RuneCountInString(NormalizePassword(password)) }
 
 // CheckPasswordLength applies the length rules with the given minimum (the
 // Tenant's, never below MinPasswordLength).
@@ -43,7 +50,7 @@ func CheckPasswordLength(password string, minLength int) error {
 	n := PasswordLength(password)
 	switch {
 	case !utf8.ValidString(password):
-		return ErrPasswordTooShort
+		return ErrPasswordInvalid
 	case n < max(minLength, MinPasswordLength):
 		return ErrPasswordTooShort
 	case n > maxPasswordLength:
@@ -72,14 +79,9 @@ var commonPasswords = func() map[string]bool {
 	return m
 }()
 
-// LocalBreachList checks the embedded list of the most common passwords
-// (case-insensitive). It works offline and never fails.
-type LocalBreachList struct{}
-
-// Breached reports whether the password is on the embedded list.
-func (LocalBreachList) Breached(_ context.Context, password string) (bool, error) {
-	return commonPasswords[strings.ToLower(password)], nil
-}
+// isCommonPassword reports whether the password is on the embedded list of
+// the most common passwords (case-insensitive). Offline; never fails.
+func isCommonPassword(password string) bool { return commonPasswords[strings.ToLower(password)] }
 
 // HIBPURL is the Have I Been Pwned range API (k-anonymity).
 const HIBPURL = "https://api.pwnedpasswords.com/range/"
@@ -92,11 +94,17 @@ type HIBP struct {
 	Client  *http.Client
 }
 
-// NewHIBP returns a client with a short timeout: a slow API must not hold up
-// a password change.
+// NewHIBP returns a client with a short timeout (a slow API must not hold
+// up a password change) that does not follow redirects.
 func NewHIBP() *HIBP {
-	return &HIBP{BaseURL: HIBPURL, Client: &http.Client{Timeout: 2 * time.Second}}
+	return &HIBP{BaseURL: HIBPURL, Client: &http.Client{
+		Timeout:       2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 }
+
+// maxHIBPResponse bounds a range response (a padded range is about 30 KB).
+const maxHIBPResponse = 1 << 20
 
 // Breached reports whether the password's SHA-1 appears in the range.
 func (c *HIBP) Breached(ctx context.Context, password string) (bool, error) {
@@ -117,7 +125,14 @@ func (c *HIBP) Breached(ctx context.Context, password string) (bool, error) {
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("identity: hibp: status %d", resp.StatusCode)
 	}
-	sc := bufio.NewScanner(io.LimitReader(resp.Body, 4<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxHIBPResponse+1))
+	if err != nil {
+		return false, fmt.Errorf("identity: hibp read: %w", err)
+	}
+	if len(body) > maxHIBPResponse {
+		return false, errors.New("identity: hibp: response too large")
+	}
+	sc := bufio.NewScanner(bytes.NewReader(body))
 	for sc.Scan() {
 		s, count, ok := strings.Cut(strings.TrimSpace(sc.Text()), ":")
 		// Padding lines have a count of 0.
@@ -137,25 +152,25 @@ func (c *HIBP) Breached(ctx context.Context, password string) (bool, error) {
 // third-party API must not stop every password change; docs/08 §2 records
 // this decision.
 type BreachCheck struct {
-	online BreachChecker // nil: offline list only
-	errors prometheus.Counter
+	online   BreachChecker // nil: offline list only
+	failures prometheus.Counter
 }
 
 // NewBreachCheck returns the check; online may be nil.
 func NewBreachCheck(online BreachChecker) *BreachCheck {
-	return &BreachCheck{online: online, errors: prometheus.NewCounter(prometheus.CounterOpts{
+	return &BreachCheck{online: online, failures: prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "iam_breach_check_errors_total",
 		Help: "Online breached-password checks that failed (the password was accepted on the offline list only).",
 	})}
 }
 
 // Collectors returns the check's metrics.
-func (b *BreachCheck) Collectors() []prometheus.Collector { return []prometheus.Collector{b.errors} }
+func (b *BreachCheck) Collectors() []prometheus.Collector { return []prometheus.Collector{b.failures} }
 
 // Breached reports whether the password is breached. It never returns an
 // error: see the fail-open rule above.
 func (b *BreachCheck) Breached(ctx context.Context, password string) bool {
-	if found, _ := (LocalBreachList{}).Breached(ctx, password); found {
+	if isCommonPassword(password) {
 		return true
 	}
 	if b.online == nil {
@@ -163,7 +178,7 @@ func (b *BreachCheck) Breached(ctx context.Context, password string) bool {
 	}
 	found, err := b.online.Breached(ctx, password)
 	if err != nil {
-		b.errors.Inc()
+		b.failures.Inc()
 		slog.WarnContext(ctx, "breached-password check unavailable; accepted on the offline list", "err", err)
 		return false
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/fireab/iam/internal/platform/logging"
@@ -39,11 +40,31 @@ type Config struct {
 	// In dev it falls back to DatabaseURL; staging and production require it.
 	MigrateDatabaseURL Secret
 	RedisURL           Secret
+	// Passwords configures password hashing and the breached-password check.
+	Passwords Passwords
 	// MasterKeyFile is the path of the master key file (a Docker secret).
 	// The key itself is never read from an environment variable
 	// (docs/08-security.md §3).
 	MasterKeyFile string
 }
+
+// Passwords configures password hashing (docs/08 §2, docs/02 §6).
+type Passwords struct {
+	Argon2MemoryKiB uint32 // IAM_ARGON2_MEMORY_KIB, default 65536 (64 MiB)
+	Argon2Time      uint32 // IAM_ARGON2_TIME, default 3
+	Argon2Workers   int    // IAM_ARGON2_WORKERS, default 4
+	Argon2Queue     int    // IAM_ARGON2_QUEUE, default 256
+	// BreachCheck is "hibp" (embedded list plus the HIBP range API) or
+	// "local" (embedded list only). IAM_BREACH_CHECK; default hibp, local
+	// in dev so development needs no internet.
+	BreachCheck string
+}
+
+// The breached-password check modes.
+const (
+	BreachCheckHIBP  = "hibp"
+	BreachCheckLocal = "local"
+)
 
 // Log configures the process logger.
 type Log struct {
@@ -76,7 +97,18 @@ func load(getenv func(string) string, readFile func(string) ([]byte, error)) (Co
 		MigrateDatabaseURL: Secret(r.lookup("IAM_MIGRATE_DB_URL", "")),
 		RedisURL:           Secret(r.lookup("IAM_REDIS_URL", "")),
 		MasterKeyFile:      getenv("IAM_MASTER_KEY_FILE"),
+		Passwords: Passwords{
+			Argon2MemoryKiB: uint32(r.number("IAM_ARGON2_MEMORY_KIB", 64*1024, 8*1024, 1024*1024)), // #nosec G115 -- bounded
+			Argon2Time:      uint32(r.number("IAM_ARGON2_TIME", 3, 1, 20)),                         // #nosec G115 -- bounded
+			Argon2Workers:   r.number("IAM_ARGON2_WORKERS", 4, 1, 256),
+			Argon2Queue:     r.number("IAM_ARGON2_QUEUE", 256, 0, 100000),
+		},
 	}
+	defaultBreach := BreachCheckHIBP
+	if env == EnvDev {
+		defaultBreach = BreachCheckLocal
+	}
+	cfg.Passwords.BreachCheck = strings.ToLower(r.lookup("IAM_BREACH_CHECK", defaultBreach))
 	if cfg.Issuer == "" && env == EnvDev {
 		cfg.Issuer = "http://localhost:8080"
 	}
@@ -118,6 +150,9 @@ func (c Config) validate() error {
 			errs = append(errs, err)
 		}
 	}
+	if c.Passwords.BreachCheck != BreachCheckHIBP && c.Passwords.BreachCheck != BreachCheckLocal {
+		errs = append(errs, fmt.Errorf("IAM_BREACH_CHECK must be hibp or local, got %q", c.Passwords.BreachCheck))
+	}
 	if c.Env == EnvProduction && c.Log.Format != "json" {
 		errs = append(errs, errors.New("IAM_LOG_FORMAT must be json in production"))
 	}
@@ -156,6 +191,20 @@ type reader struct {
 	getenv   func(string) string
 	readFile func(string) ([]byte, error)
 	err      error
+}
+
+// number reads an integer setting with a default and inclusive bounds.
+func (r *reader) number(name string, fallback, lo, hi int) int {
+	v := r.lookup(name, "")
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < lo || n > hi {
+		r.err = errors.Join(r.err, fmt.Errorf("%s must be an integer from %d to %d, got %q", name, lo, hi, v))
+		return fallback
+	}
+	return n
 }
 
 // lookup returns the value of NAME, the contents of the file named by

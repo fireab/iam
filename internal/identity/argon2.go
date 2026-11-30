@@ -60,6 +60,9 @@ type Hasher struct {
 	queueDepth prometheus.Gauge
 	busy       prometheus.Counter
 	duration   prometheus.Histogram
+
+	// testHook, when set, runs while a worker slot is held (tests only).
+	testHook func()
 }
 
 // NewHasher returns a Hasher. It computes one hash at start (the dummy for
@@ -121,7 +124,7 @@ func (h *Hasher) Hash(ctx context.Context, password string) (string, error) {
 // true when the hash was made with other parameters than the current ones;
 // the caller then stores a fresh Hash.
 func (h *Hasher) Verify(ctx context.Context, phc, password string) (ok, needsRehash bool, err error) {
-	p, salt, want, err := decodePHC(phc)
+	p, salt, want, err := h.decodePHC(phc)
 	if err != nil {
 		return false, false, err
 	}
@@ -132,6 +135,11 @@ func (h *Hasher) Verify(ctx context.Context, phc, password string) (ok, needsReh
 	ok = subtle.ConstantTimeCompare(got, want) == 1
 	return ok, ok && p != h.params, nil
 }
+
+// maxStoredFactor bounds what a stored hash may ask for, relative to the
+// current parameters, so a tampered row cannot make one verify use far more
+// memory or time than the pool was sized for.
+const maxStoredFactor = 4
 
 // VerifyDummy does the work of a Verify that fails, for an Account that does
 // not exist or has no password: a login takes the same time either way
@@ -167,6 +175,14 @@ func (h *Hasher) compute(ctx context.Context, password string, salt []byte, p Ar
 		return nil, ctx.Err()
 	}
 	defer func() { <-h.slots }()
+	// select picks at random among ready cases: a request cancelled while
+	// a slot was free must still not hash.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if h.testHook != nil {
+		h.testHook()
+	}
 
 	start := time.Now()
 	key := argon2.IDKey([]byte(password), salt, p.Time, p.Memory, p.Threads, p.KeyLen)
@@ -181,29 +197,38 @@ func encodePHC(p Argon2Params, salt, key []byte) string {
 		argon2.Version, p.Memory, p.Time, p.Threads, b64.EncodeToString(salt), b64.EncodeToString(key))
 }
 
-// maxStoredMemory bounds what a stored hash may ask for (1 GiB), so a
-// tampered row cannot make a verify allocate without limit.
-const maxStoredMemory = 1024 * 1024
-
-func decodePHC(phc string) (Argon2Params, []byte, []byte, error) {
+// decodePHC parses a PHC string we produce, strictly, and refuses
+// parameters beyond maxStoredFactor times the current ones.
+func (h *Hasher) decodePHC(phc string) (Argon2Params, []byte, []byte, error) {
 	parts := strings.Split(phc, "$")
 	// "", "argon2id", "v=19", "m=..,t=..,p=..", salt, key
 	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" || parts[2] != "v="+strconv.Itoa(argon2.Version) {
 		return Argon2Params{}, nil, nil, errBadHash
 	}
-	var p Argon2Params
-	var threads uint32
-	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &p.Memory, &p.Time, &threads); err != nil {
+	fields := strings.Split(parts[3], ",")
+	if len(fields) != 3 {
 		return Argon2Params{}, nil, nil, errBadHash
+	}
+	var vals [3]uint64
+	for i, name := range []string{"m=", "t=", "p="} {
+		v, ok := strings.CutPrefix(fields[i], name)
+		n, err := strconv.ParseUint(v, 10, 32)
+		if !ok || err != nil || n == 0 {
+			return Argon2Params{}, nil, nil, errBadHash
+		}
+		vals[i] = n
 	}
 	salt, err1 := b64.DecodeString(parts[4])
 	key, err2 := b64.DecodeString(parts[5])
-	if err1 != nil || err2 != nil || len(salt) < 8 || len(key) < 16 || threads < 1 || threads > 255 ||
-		p.Time < 1 || p.Time > 100 || p.Memory < 1 || p.Memory > maxStoredMemory {
+	if err1 != nil || err2 != nil || len(salt) < 8 || len(salt) > 64 || len(key) < 16 || len(key) > 64 ||
+		vals[0] > maxStoredFactor*uint64(h.params.Memory) ||
+		vals[1] > maxStoredFactor*uint64(h.params.Time) ||
+		vals[2] > maxStoredFactor {
 		return Argon2Params{}, nil, nil, errBadHash
 	}
-	p.Threads = uint8(threads)    // #nosec G115 -- bounded to 1..255 above
-	p.SaltLen = uint32(len(salt)) // #nosec G115 -- a decoded salt is short
-	p.KeyLen = uint32(len(key))   // #nosec G115 -- a decoded key is short
+	p := Argon2Params{
+		Memory: uint32(vals[0]), Time: uint32(vals[1]), Threads: uint8(vals[2]), // #nosec G115 -- bounded above
+		SaltLen: uint32(len(salt)), KeyLen: uint32(len(key)), // #nosec G115 -- at most 64
+	}
 	return p, salt, key, nil
 }

@@ -94,7 +94,9 @@ CREATE TABLE password_credentials (
   hash            text NOT NULL,        -- argon2id PHC string
   length_at_set   int  NOT NULL,        -- for Step-up when policy minimum increases
   must_change     boolean NOT NULL DEFAULT false,   -- temp password
-  set_at          timestamptz NOT NULL DEFAULT now()
+  set_at          timestamptz NOT NULL DEFAULT now(),
+  CHECK (hash LIKE '$argon2id$%'),
+  CHECK (length_at_set > 0)
 );
 
 CREATE TABLE totp_credentials (

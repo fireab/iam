@@ -20,39 +20,54 @@ import (
 // match.
 var ErrWrongPassword = errors.New("identity: current password is wrong")
 
-// SessionRevoker ends an Account's other IAM Sessions after a password
-// change. IAM Sessions arrive in M3; until then there is nothing to revoke.
-type SessionRevoker interface {
-	RevokeOtherSessions(ctx context.Context, accountID uuid.UUID) error
-}
+// credentialPassword names the password credential in audit details and
+// event payloads.
+const credentialPassword = "password"
+
+// rehashTimeout bounds the background rehash after a login.
+const rehashTimeout = 10 * time.Second
 
 // PasswordInfo describes an Account's password without the hash.
 type PasswordInfo struct {
 	LengthAtSet int // compared with a stricter policy minimum for Step-up (F2)
-	MustChange  bool
-	SetAt       time.Time
+	// MustChange marks a temporary password. It is set by onboarding (M5);
+	// Set always clears it.
+	MustChange bool
+	SetAt      time.Time
 }
 
 // Passwords sets and verifies password credentials (docs/08 §2).
+//
+// Ending the Account's other IAM Sessions after a change is driven by the
+// credential.changed outbox event, which the session module consumes once
+// IAM Sessions exist (M3): the change and the event commit together, so the
+// revocation cannot be lost, and it never makes a done change look failed.
 type Passwords struct {
-	pool    *db.Pool
-	hasher  *Hasher
-	breach  *BreachCheck
-	revoker SessionRevoker // nil until IAM Sessions exist (M3)
+	pool   *db.Pool
+	hasher *Hasher
+	breach *BreachCheck
 }
 
-// NewPasswords returns the service. revoker may be nil.
-func NewPasswords(pool *db.Pool, hasher *Hasher, breach *BreachCheck, revoker SessionRevoker) *Passwords {
-	return &Passwords{pool: pool, hasher: hasher, breach: breach, revoker: revoker}
+// NewPasswords returns the service.
+func NewPasswords(pool *db.Pool, hasher *Hasher, breach *BreachCheck) *Passwords {
+	return &Passwords{pool: pool, hasher: hasher, breach: breach}
 }
 
-// Set gives the Account a new password after the policy checks: at least
-// minLength characters (never below 8) and not breached. It stores only the
-// argon2id hash and the length, writes the credential.changed audit and
-// outbox events, and then ends the Account's other sessions.
+// Set gives the Account a new password after the policy checks: valid text,
+// at least minLength characters (never below 8) after NFC normalisation, and
+// not breached. It stores only the argon2id hash and the length and writes
+// the credential.changed audit and outbox events in one transaction.
 func (p *Passwords) Set(ctx context.Context, accountID uuid.UUID, password string, minLength int, by audit.Actor) error {
 	if err := CheckPasswordLength(password, minLength); err != nil {
 		return err
+	}
+	password = NormalizePassword(password)
+	// Fail fast on an unknown Account before spending a hashing slot.
+	if err := p.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		_, err := dbgen.New(tx).GetAccount(ctx, accountID)
+		return err
+	}); err != nil {
+		return dbErr("get account", err)
 	}
 	if p.breach.Breached(ctx, password) {
 		return ErrPasswordBreached
@@ -61,36 +76,24 @@ func (p *Passwords) Set(ctx context.Context, accountID uuid.UUID, password strin
 	if err != nil {
 		return err
 	}
-	err = p.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+	return p.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		if _, err := q.GetAccount(ctx, accountID); err != nil {
-			return dbErr("get account", err)
-		}
 		if err := q.UpsertPasswordCredential(ctx, dbgen.UpsertPasswordCredentialParams{
 			AccountID: accountID, Hash: hash, LengthAtSet: int32(PasswordLength(password)), // #nosec G115 -- at most maxPasswordLength
 		}); err != nil {
-			return fmt.Errorf("identity: store password: %w", err)
+			return dbErr("store password", err)
 		}
 		if err := record(ctx, tx, by, "credential.changed", "account", accountID, accountID,
-			map[string]any{"credential": "password"}); err != nil {
+			map[string]any{"credential": credentialPassword}); err != nil {
 			return err
 		}
 		if _, err := events.Publish(ctx, tx, events.Event{Type: "credential.changed", Payload: credentialChanged{
-			AccountID: accountID, Credential: "password",
+			AccountID: accountID, Credential: credentialPassword,
 		}}); err != nil {
 			return fmt.Errorf("identity: %w", err)
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	if p.revoker != nil {
-		if err := p.revoker.RevokeOtherSessions(ctx, accountID); err != nil {
-			return fmt.Errorf("identity: password changed, but other sessions were not ended: %w", err)
-		}
-	}
-	return nil
 }
 
 // credentialChanged is the credential.changed event payload.
@@ -111,58 +114,65 @@ func (p *Passwords) Change(ctx context.Context, accountID uuid.UUID, current, ne
 	return p.Set(ctx, accountID, next, minLength, by)
 }
 
-// Verify reports whether password is the Account's password. An Account
-// without a password takes as long as a wrong one (docs/08 §5). A hash made
-// with older parameters is replaced after a successful check.
+// Verify reports whether password is the Account's password. A wrong
+// password, an Account without a password and an unknown Account cost the
+// same: one credential read and one argon2id hash (docs/08 §5). A hash made
+// with older parameters is replaced in the background after a success, so
+// it does not slow this login.
 func (p *Passwords) Verify(ctx context.Context, accountID uuid.UUID, password string) (bool, error) {
-	var stored string
-	err := p.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		row, err := dbgen.New(tx).GetPasswordCredential(ctx, accountID)
-		if err != nil {
-			return err
-		}
-		stored = row.Hash
-		return nil
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	password = NormalizePassword(password)
+	row, err := p.credential(ctx, accountID)
+	if errors.Is(err, ErrNotFound) {
 		return false, p.hasher.VerifyDummy(ctx, password)
 	}
 	if err != nil {
-		return false, fmt.Errorf("identity: read password: %w", err)
+		return false, err
 	}
-	ok, needsRehash, err := p.hasher.Verify(ctx, stored, password)
+	ok, needsRehash, err := p.hasher.Verify(ctx, row.Hash, password)
 	if err != nil || !ok {
 		return false, err
 	}
 	if needsRehash {
-		p.rehash(ctx, accountID, stored, password)
+		go p.rehash(context.WithoutCancel(ctx), accountID, row.Hash, password)
 	}
 	return true, nil
 }
 
 // VerifyUnknown does the work of a failed Verify, for a login whose
-// Identifier matches no Account (docs/04 F1, docs/08 §5).
+// Identifier matches no Account (docs/04 F1): the same read (of an ID that
+// cannot exist) and the same hash.
 func (p *Passwords) VerifyUnknown(ctx context.Context, password string) error {
-	return p.hasher.VerifyDummy(ctx, password)
+	_, err := p.Verify(ctx, uuid.Nil, password)
+	return err
 }
 
 // Info returns the Account's password details, or ErrNotFound.
 func (p *Passwords) Info(ctx context.Context, accountID uuid.UUID) (PasswordInfo, error) {
-	var info PasswordInfo
-	err := p.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		row, err := dbgen.New(tx).GetPasswordCredential(ctx, accountID)
-		if err != nil {
-			return dbErr("get password", err)
-		}
-		info = PasswordInfo{LengthAtSet: int(row.LengthAtSet), MustChange: row.MustChange, SetAt: row.SetAt.Time}
-		return nil
-	})
-	return info, err
+	row, err := p.credential(ctx, accountID)
+	if err != nil {
+		return PasswordInfo{}, err
+	}
+	return PasswordInfo{LengthAtSet: int(row.LengthAtSet), MustChange: row.MustChange, SetAt: row.SetAt.Time}, nil
 }
 
-// rehash stores a hash made with the current parameters. It is best effort:
-// the login already succeeded, and the next one tries again.
+func (p *Passwords) credential(ctx context.Context, accountID uuid.UUID) (dbgen.PasswordCredential, error) {
+	var row dbgen.PasswordCredential
+	err := p.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		row, err = dbgen.New(tx).GetPasswordCredential(ctx, accountID)
+		return err
+	})
+	if err != nil {
+		return dbgen.PasswordCredential{}, dbErr("get password", err)
+	}
+	return row, nil
+}
+
+// rehash stores a hash made with the current parameters, unless the
+// password changed meanwhile. Best effort: the next login tries again.
 func (p *Passwords) rehash(ctx context.Context, accountID uuid.UUID, old, password string) {
+	ctx, cancel := context.WithTimeout(ctx, rehashTimeout)
+	defer cancel()
 	fresh, err := p.hasher.Hash(ctx, password)
 	if err == nil {
 		err = p.pool.InAccountTx(ctx, func(tx pgx.Tx) error {

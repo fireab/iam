@@ -25,7 +25,8 @@ func TestPasswordLength(t *testing.T) {
 		{"twelve chars", 12, nil},
 		{"seven77", 4, ErrPasswordTooShort}, // never below 8
 		{strings.Repeat("a", 257), 8, ErrPasswordTooLong},
-		{"bad\xffutf8xx", 8, ErrPasswordTooShort},
+		{"bad\xffutf8xx", 8, ErrPasswordInvalid},
+		{"pa\u0308sswo\u0308rd", 8, nil}, // decomposed: 10 code points, 8 after NFC
 	}
 	for _, c := range cases {
 		if err := CheckPasswordLength(c.pw, c.min); !errors.Is(err, c.want) {
@@ -34,14 +35,17 @@ func TestPasswordLength(t *testing.T) {
 	}
 }
 
-func TestLocalBreachList(t *testing.T) {
+func TestCommonPasswordList(t *testing.T) {
 	for _, pw := range []string{"password", "Password1", "QWERTY123", "iloveyou"} {
-		if found, _ := (LocalBreachList{}).Breached(context.Background(), pw); !found {
+		if !isCommonPassword(pw) {
 			t.Errorf("%q not on the list", pw)
 		}
 	}
-	if found, _ := (LocalBreachList{}).Breached(context.Background(), "tef-bunna-arat-kilo"); found {
+	if isCommonPassword("tef-bunna-arat-kilo") {
 		t.Error("a random passphrase is on the list")
+	}
+	if PasswordLength("pa\u0308sswo\u0308rd") != 8 || NormalizePassword("pa\u0308ss") != "päss" {
+		t.Error("NFC normalisation")
 	}
 }
 
@@ -76,6 +80,23 @@ func TestHIBP(t *testing.T) {
 		t.Fatalf("padding line counted: %v %v", found, err)
 	}
 
+	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("0000000000000000000000000000000000A:1\r\n", 40000)))
+	}))
+	defer big.Close()
+	if _, err := (&HIBP{BaseURL: big.URL + "/", Client: big.Client()}).Breached(context.Background(), "password"); err == nil {
+		t.Fatal("oversized response not reported")
+	}
+	moved := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://evil.example.com/range", http.StatusFound)
+	}))
+	defer moved.Close()
+	hibp := NewHIBP()
+	hibp.BaseURL = moved.URL + "/"
+	if _, err := hibp.Breached(context.Background(), "password"); err == nil {
+		t.Fatal("redirect followed or accepted")
+	}
+
 	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "down", http.StatusServiceUnavailable)
 	}))
@@ -101,7 +122,7 @@ func TestBreachCheckFailsOpen(t *testing.T) {
 	if b.Breached(ctx, "unusual-passphrase-42") {
 		t.Error("online failure rejected the password")
 	}
-	if testutil.ToFloat64(b.errors) != 1 {
+	if testutil.ToFloat64(b.failures) != 1 {
 		t.Error("online failure not counted")
 	}
 	// The offline list still applies when the online check fails.

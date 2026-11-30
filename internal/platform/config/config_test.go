@@ -134,3 +134,35 @@ func TestSecretNeverPrints(t *testing.T) {
 		t.Error("Reveal must return the plain value")
 	}
 }
+
+func TestPasswordSettings(t *testing.T) {
+	dev, err := load(fakeEnv(map[string]string{"IAM_ENV": "dev"}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Passwords{Argon2MemoryKiB: 65536, Argon2Time: 3, Argon2Workers: 4, Argon2Queue: 256, BreachCheck: BreachCheckLocal}
+	if dev.Passwords != want {
+		t.Errorf("dev defaults = %+v, want %+v", dev.Passwords, want)
+	}
+	prod, err := load(fakeEnv(map[string]string{"IAM_ENV": "production", "IAM_ISSUER": "https://iam.example.com", "IAM_MIGRATE_DB_URL": "postgres://x"}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prod.Passwords.BreachCheck != BreachCheckHIBP {
+		t.Errorf("production breach check = %q, want hibp", prod.Passwords.BreachCheck)
+	}
+	set, err := load(fakeEnv(map[string]string{"IAM_ENV": "dev", "IAM_ARGON2_MEMORY_KIB": "131072", "IAM_ARGON2_WORKERS": "8", "IAM_BREACH_CHECK": "HIBP"}, nil))
+	if err != nil || set.Passwords.Argon2MemoryKiB != 131072 || set.Passwords.Argon2Workers != 8 || set.Passwords.BreachCheck != BreachCheckHIBP {
+		t.Errorf("explicit settings = %+v, %v", set.Passwords, err)
+	}
+	for name, v := range map[string]string{
+		"IAM_ARGON2_MEMORY_KIB": "1024", // below 8 MiB
+		"IAM_ARGON2_TIME":       "0",
+		"IAM_ARGON2_WORKERS":    "many",
+		"IAM_BREACH_CHECK":      "off",
+	} {
+		if _, err := load(fakeEnv(map[string]string{"IAM_ENV": "dev", name: v}, nil)); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s=%q: %v", name, v, err)
+		}
+	}
+}
