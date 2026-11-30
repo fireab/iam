@@ -31,7 +31,8 @@ func AuthRequestKey(id string) string { return Prefix + "ar:" + id }
 // of Redis does not contain usable codes. Consume with GETDEL.
 func CodeKey(codeSHA256 []byte) string { return Prefix + "code:" + hex.EncodeToString(codeSHA256) }
 
-// SessionKey caches an IAM Session by its ID.
+// SessionKey caches an IAM Session by the hex SHA-256 of its cookie token,
+// so the token itself is never a key.
 func SessionKey(id string) string { return Prefix + "ses:" + id }
 
 // OTPPurpose is what a one-time code is for. Only these values build keys.

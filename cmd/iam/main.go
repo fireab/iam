@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -33,6 +32,7 @@ import (
 	"github.com/fireab/iam/internal/platform/telemetry"
 	"github.com/fireab/iam/internal/seed"
 	"github.com/fireab/iam/internal/server"
+	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/token"
 	"github.com/fireab/iam/internal/web"
 	"github.com/fireab/iam/internal/worker"
@@ -119,15 +119,25 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 			return err
 		}
 		// Password hashing runs from startup: a bad argon2 configuration fails
-		// here, and the pool's metrics are exported. The login flow
-		// (123ru7v3ck3) is the first caller of the service.
+		// here, and the pool's metrics are exported.
 		passwords, err := newPasswords(cfg, infra, deps)
 		if err != nil {
 			return err
 		}
-		_ = passwords
+		csrfKey, err := infra.keyring.DeriveKey(crypto.PurposeLoginCSRF)
+		if err != nil {
+			return err
+		}
+		login, err := web.NewLogin(web.LoginConfig{
+			Requests: provider, Pool: infra.pool, Passwords: passwords,
+			Sessions: session.NewStore(infra.pool, infra.rdb),
+			Issuer:   strings.TrimSuffix(cfg.Issuer, "/"), CSRFKey: csrfKey,
+		})
+		if err != nil {
+			return err
+		}
 		deps.OIDC = provider.Handler()
-		deps.Login = http.HandlerFunc(web.LoginPlaceholder)
+		deps.Login = login.Handler()
 		return server.Run(ctx, cfg, deps, args)
 	})
 }

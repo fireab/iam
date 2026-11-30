@@ -1,0 +1,17 @@
+{
+  "lang": "en",
+  "login.title": "Sign in",
+  "login.identifier.label": "Email address",
+  "login.continue": "Continue",
+  "login.password.label": "Password",
+  "login.submit": "Sign in",
+  "login.signing_in_as": "Signing in as {{.Email}}",
+  "login.change_identifier": "Use a different email",
+  "login.error.credentials": "The email or password is incorrect.",
+  "login.error.email_invalid": "Enter a valid email address.",
+  "login.error.expired": "This sign-in request has expired. Go back to the application and start again.",
+  "login.error.busy": "Too many people are signing in right now. Wait a moment and try again.",
+  "login.error.forbidden": "This request could not be verified. Reload the page and try again.",
+  "login.error.server": "Something went wrong on our side. Try again in a moment.",
+  "login.error.title": "Sign-in problem"
+}

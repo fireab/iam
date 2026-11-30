@@ -24,6 +24,8 @@ const (
 	// PurposeOIDCCode keys zitadel/oidc's authorization code construction.
 	// Codes live 60 s, so a master key rotation only fails codes in flight.
 	PurposeOIDCCode KeyPurpose = "oidc-code"
+	// PurposeLoginCSRF keys the login pages' CSRF tokens.
+	PurposeLoginCSRF KeyPurpose = "login-csrf"
 )
 
 // DeriveKey returns a 32-byte key for purpose, derived with HKDF-SHA256 from

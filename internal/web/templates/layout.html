@@ -1,0 +1,15 @@
+{{define "layout"}}<!doctype html>
+<html lang="{{.T.lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>{{.Title}}</title>
+<link rel="stylesheet" href="/login/static/login.css">
+</head>
+<body>
+<main class="card">
+{{template "content" .}}
+</main>
+</body>
+</html>{{end}}

@@ -23,6 +23,7 @@ var (
 	errCodeNotFound        = errors.New("oidcprovider: authorization code invalid, expired or used")
 	errCodeAlreadyIssued   = errors.New("oidcprovider: a code was already issued for this auth request")
 	errNotDone             = errors.New("oidcprovider: auth request not authenticated")
+	errAlreadyCompleted    = errors.New("oidcprovider: auth request already completed")
 )
 
 // authRequest is an authorization request between /oauth/authorize and the
@@ -166,7 +167,7 @@ func (s *authRequests) complete(ctx context.Context, id string, l Login) error {
 	}
 	return s.update(ctx, id, func(ar *authRequest, remaining time.Duration) (time.Duration, error) {
 		if ar.Done() {
-			return 0, errors.New("oidcprovider: auth request already completed")
+			return 0, errAlreadyCompleted
 		}
 		ar.Subject, ar.AuthTime, ar.AMR, ar.ACR = l.Subject, l.AuthTime, l.AMR, l.ACR
 		return remaining, nil

@@ -1,0 +1,11 @@
+{{define "content"}}
+<h1>{{.T.title}}</h1>
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+<form method="post" action="/login/identifier" novalidate>
+  <input type="hidden" name="authRequest" value="{{.AuthRequest}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label for="identifier">{{.T.identifier_label}}</label>
+  <input id="identifier" name="identifier" type="email" value="{{.Email}}" autocomplete="username email" autocapitalize="none" spellcheck="false" required autofocus>
+  <button type="submit">{{.T.continue}}</button>
+</form>
+{{end}}

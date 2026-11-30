@@ -368,6 +368,7 @@ CREATE TYPE session_status AS ENUM ('active','revoked','expired');
 
 CREATE TABLE iam_sessions (
   id              uuid PRIMARY KEY,
+  token_hash      bytea NOT NULL UNIQUE,      -- SHA-256 of the __Host-iam_session cookie token
   account_id      uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   status          session_status NOT NULL DEFAULT 'active',
   auth_time       timestamptz NOT NULL,
@@ -599,7 +600,7 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 |---|---|---|
 | `ar:{id}` | OIDC AuthRequest (client, redirect, PKCE challenge, nonce, scopes, tenant hint; then the login result). The ID is 128 random bits (it travels in the login URL). Completed once; one code per request | 10 min; shortened to the code's 60 s once the code is issued |
 | `code:{sha256}` | SHA-256 of the auth code → AuthRequest ID (session and grant join in later tickets). zitadel/oidc builds the code as AES-GCM of the AuthRequest ID under a key derived from the master key | 60 s, consumed with `GETDEL` |
-| `ses:{id}` | Cached IAM Session | ≤ idle timeout |
+| `ses:{sha256 of the cookie token}` | Cached IAM Session (no token in the key or value) | ≤ idle timeout |
 | `otp:{purpose}:{identifier}` | HMAC of the email/SMS one-time code, wrong-attempt count, send count, last send time (Redis hash) | 10 min from the last send |
 | `rl:{scope}:{key}` | Sliding-window rate-limit counters (IP, Identifier, Client) | window |
 | `pol:{tenant}:{client}:{ver}` | Effective policy | 10 min |

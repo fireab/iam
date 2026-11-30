@@ -1,0 +1,17 @@
+{
+  "lang": "am",
+  "login.title": "ይግቡ",
+  "login.identifier.label": "የኢሜይል አድራሻ",
+  "login.continue": "ቀጥል",
+  "login.password.label": "የይለፍ ቃል",
+  "login.submit": "ይግቡ",
+  "login.signing_in_as": "እንደ {{.Email}} እየገቡ ነው",
+  "login.change_identifier": "ሌላ ኢሜይል ይጠቀሙ",
+  "login.error.credentials": "ኢሜይሉ ወይም የይለፍ ቃሉ ትክክል አይደለም።",
+  "login.error.email_invalid": "ትክክለኛ የኢሜይል አድራሻ ያስገቡ።",
+  "login.error.expired": "ይህ የመግቢያ ጥያቄ ጊዜው አልፎበታል። ወደ መተግበሪያው ተመልሰው እንደገና ይጀምሩ።",
+  "login.error.busy": "በአሁኑ ጊዜ ብዙ ሰዎች እየገቡ ነው። ትንሽ ቆይተው እንደገና ይሞክሩ።",
+  "login.error.forbidden": "ይህ ጥያቄ ሊረጋገጥ አልቻለም። ገጹን እንደገና ጭነው ይሞክሩ።",
+  "login.error.server": "በእኛ በኩል ችግር ተፈጥሯል። ትንሽ ቆይተው እንደገና ይሞክሩ።",
+  "login.error.title": "የመግቢያ ችግር"
+}

@@ -53,7 +53,7 @@ type Deps struct {
 	// OIDC serves discovery and the protocol endpoints (/.well-known/,
 	// /oauth/, /oidc/); nil leaves them unmounted.
 	OIDC http.Handler
-	// Login serves the login UI (/login); nil leaves it unmounted.
+	// Login serves the login UI (/login, /login/*); nil leaves it unmounted.
 	Login http.Handler
 }
 
@@ -171,6 +171,7 @@ func NewHandler(deps Deps) http.Handler {
 	}
 	if deps.Login != nil {
 		mux.Handle("/login", deps.Login)
+		mux.Handle("/login/", deps.Login)
 	}
 
 	var h http.Handler = mux
@@ -225,7 +226,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		// docs/08 §4. URLs carry AuthRequest IDs and codes: never leak them
 		// in a Referer. Browsers ignore HSTS over plain http (dev).
 		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+		h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		// A default for JSON, redirects and plain text; HTML pages (the
 		// login UI) replace it with their own policy.

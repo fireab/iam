@@ -1,12 +1,480 @@
 package web
 
-import "net/http"
+import (
+	"context"
+	"embed"
+	"errors"
+	"fmt"
+	"html/template"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
 
-// LoginPlaceholder answers the provider's login redirect until the htmx
-// login flow exists (ticket 123ru7v3ck3). It never authenticates anyone.
-func LoginPlaceholder(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusNotImplemented)
-	_, _ = w.Write([]byte("The login page is not built yet.\n"))
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/nicksnyder/go-i18n/v2/i18n"
+
+	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/oidcprovider"
+	"github.com/fireab/iam/internal/platform/db"
+	"github.com/fireab/iam/internal/session"
+)
+
+// Paths of the login UI (docs/03 §2: /login/*).
+const (
+	LoginPath          = oidcprovider.LoginPath // GET: identifier page
+	identifierPostPath = "/login/identifier"
+	passwordPostPath   = "/login/password"
+	staticPrefix       = "/login/static/"
+)
+
+// SessionCookie holds the IAM Session token (docs/08 §4).
+const SessionCookie = "__Host-iam_session"
+
+// pageCSP is the policy of the login pages: no inline script or style, no
+// framing (docs/08 §4). It replaces the default policy of other responses.
+// There is no form-action directive on purpose: browsers apply it to the
+// redirects that follow a form post, and a successful login redirects on
+// to the Client's redirect URI on another origin.
+const pageCSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+// Audit and outbox actions of the login (docs/03 event types).
+const (
+	actionLoginSucceeded = "login.succeeded"
+	actionLoginFailed    = "login.failed"
+)
+
+// amrPassword is the AMR value of a password login (RFC 8176).
+const amrPassword = "pwd"
+
+//go:embed templates/*.html
+var templateFS embed.FS
+
+//go:embed static
+var staticFS embed.FS
+
+// Requests is the provider side of a login: the pending AuthRequest and its
+// completion.
+type Requests interface {
+	LoginRequest(ctx context.Context, id string) (oidcprovider.LoginRequest, error)
+	CompleteLogin(ctx context.Context, id string, l oidcprovider.Login) (string, error)
+}
+
+// LoginConfig wires the login UI.
+type LoginConfig struct {
+	Requests  Requests
+	Pool      *db.Pool
+	Passwords *identity.Passwords
+	Sessions  *session.Store
+	// Issuer is IAM_ISSUER: its origin is the only one allowed to post the
+	// forms.
+	Issuer string
+	// CSRFKey keys the form tokens (derive it from the master key).
+	CSRFKey []byte
+}
+
+// Login serves the sign-in pages (docs/04 F1): identifier first, then
+// password, then back to the provider's callback. A browser that already
+// has a valid IAM Session skips both. The pages are plain HTML forms: they
+// work without JavaScript (progressive enhancement).
+type Login struct {
+	cfg    LoginConfig
+	origin string
+	bundle *i18n.Bundle
+	pages  map[string]*template.Template
+	static http.Handler
+}
+
+// NewLogin builds the login UI.
+func NewLogin(cfg LoginConfig) (*Login, error) {
+	u, err := url.Parse(cfg.Issuer)
+	if err != nil || u.Host == "" || len(cfg.CSRFKey) < 32 {
+		return nil, errors.New("web: login needs the issuer URL and a 32-byte CSRF key")
+	}
+	bundle, err := newBundle()
+	if err != nil {
+		return nil, err
+	}
+	pages := map[string]*template.Template{}
+	for _, name := range []string{"identifier", "password", "error"} {
+		t, err := template.ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html")
+		if err != nil {
+			return nil, err
+		}
+		pages[name] = t
+	}
+	sub, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		return nil, err
+	}
+	return &Login{
+		cfg: cfg, origin: u.Scheme + "://" + u.Host, bundle: bundle, pages: pages,
+		static: http.StripPrefix(staticPrefix, http.FileServerFS(sub)),
+	}, nil
+}
+
+// Handler serves /login and /login/*.
+func (l *Login) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+LoginPath, l.identifierPage)
+	mux.HandleFunc("POST "+identifierPostPath, l.identifierSubmit)
+	mux.HandleFunc("POST "+passwordPostPath, l.passwordSubmit)
+	mux.Handle("GET "+staticPrefix, l.static)
+	return mux
+}
+
+// page is the data of a page template.
+type page struct {
+	Title       string
+	T           map[string]string
+	AuthRequest string
+	CSRF        string
+	Email       string
+	SigningInAs string
+	Error       string
+}
+
+// view is one sign-in request being shown to one browser.
+type view struct {
+	w  http.ResponseWriter
+	r  *http.Request
+	ar oidcprovider.LoginRequest
+	lc *i18n.Localizer
+}
+
+func (l *Login) render(w http.ResponseWriter, status int, name string, p page) {
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Security-Policy", pageCSP)
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Cache-Control", "no-store")
+	// Not no-referrer: with it, browsers send "Origin: null" on the form
+	// posts and the origin check could not pass. same-origin still sends
+	// nothing to other sites (the Client never sees this page's URL).
+	h.Set("Referrer-Policy", "same-origin")
+	w.WriteHeader(status)
+	if err := l.pages[name].ExecuteTemplate(w, "layout", p); err != nil {
+		slog.Error("render login page", "page", name, "err", err)
+	}
+}
+
+// fail renders the error page with a generic, localized message.
+func (l *Login) fail(w http.ResponseWriter, status int, lc *i18n.Localizer, messageID string) {
+	t := translate(lc)
+	l.render(w, status, "error", page{Title: t["error_title"], T: t, Error: msg(lc, messageID, nil)})
+}
+
+func (l *Login) serverError(w http.ResponseWriter, r *http.Request, lc *i18n.Localizer, op string, err error) {
+	slog.ErrorContext(r.Context(), "login failed", "op", op, "err", err)
+	l.fail(w, http.StatusInternalServerError, lc, "login.error.server")
+}
+
+// load finds the pending sign-in request, or answers with the error page.
+func (l *Login) load(w http.ResponseWriter, r *http.Request, id string) (view, bool) {
+	ar, err := l.cfg.Requests.LoginRequest(r.Context(), id)
+	if err != nil {
+		lc := l.localizer(r, nil)
+		if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
+			l.fail(w, http.StatusBadRequest, lc, "login.error.expired")
+		} else {
+			l.serverError(w, r, lc, "load sign-in request", err)
+		}
+		return view{}, false
+	}
+	return view{w: w, r: r, ar: ar, lc: l.localizer(r, ar.UILocales)}, true
+}
+
+// identifierPage is step 1: the email address, unless the browser's IAM
+// Session can be used (docs/04 F1).
+func (l *Login) identifierPage(w http.ResponseWriter, r *http.Request) {
+	v, ok := l.load(w, r, r.URL.Query().Get("authRequest"))
+	if !ok {
+		return
+	}
+	if l.reuseSession(v) {
+		return
+	}
+	l.identifierForm(v, v.ar.LoginHint, "")
+}
+
+func (l *Login) identifierForm(v view, email, errID string) {
+	t := translate(v.lc)
+	p := page{Title: t["title"], T: t, AuthRequest: v.ar.ID, Email: email,
+		CSRF: l.csrfToken(l.csrfCookieValue(v.w, v.r), v.ar.ID)}
+	status := http.StatusOK
+	if errID != "" {
+		// Only a malformed address gets here: nothing about Accounts.
+		p.Error, status = msg(v.lc, errID, nil), http.StatusUnprocessableEntity
+	}
+	l.render(v.w, status, "identifier", p)
+}
+
+// identifierSubmit moves to step 2. The password page is the same whether
+// or not an Account has this address (docs/08 §5): nothing is looked up.
+func (l *Login) identifierSubmit(w http.ResponseWriter, r *http.Request) {
+	v, ok := l.posted(w, r)
+	if !ok {
+		return
+	}
+	email, err := identity.NormalizeEmail(r.PostFormValue("identifier"))
+	if err != nil {
+		l.identifierForm(v, r.PostFormValue("identifier"), "login.error.email_invalid")
+		return
+	}
+	l.passwordForm(v, email, "")
+}
+
+func (l *Login) passwordForm(v view, email, errID string) {
+	t := translate(v.lc)
+	p := page{Title: t["title"], T: t, AuthRequest: v.ar.ID, Email: email,
+		SigningInAs: msg(v.lc, "login.signing_in_as", map[string]string{"Email": email}),
+		CSRF:        l.csrfToken(l.csrfCookieValue(v.w, v.r), v.ar.ID)}
+	if errID != "" {
+		p.Error = msg(v.lc, errID, nil)
+	}
+	// 200 also for a failed attempt: the response must not differ from a
+	// first visit in anything but the message.
+	l.render(v.w, http.StatusOK, "password", p)
+}
+
+// posted checks the size, CSRF token and origin of a form post and loads
+// its sign-in request.
+func (l *Login) posted(w http.ResponseWriter, r *http.Request) (view, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := r.ParseForm(); err != nil {
+		l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "login.error.forbidden")
+		return view{}, false
+	}
+	id := r.PostFormValue("authRequest")
+	if !l.checkCSRF(r, id) {
+		l.fail(w, http.StatusForbidden, l.localizer(r, nil), "login.error.forbidden")
+		return view{}, false
+	}
+	return l.load(w, r, id)
+}
+
+// passwordSubmit is step 2. Unknown addresses, inactive Accounts and wrong
+// passwords cost the same (one hash) and get the same generic page; every
+// failure writes the same audit and outbox records (docs/04 F1, docs/08 §5).
+// Rate limits arrive with their own ticket (docs/08 §5).
+func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
+	v, ok := l.posted(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	email, emailErr := identity.NormalizeEmail(r.PostFormValue("identifier"))
+	password := r.PostFormValue("password")
+
+	var acc identity.Account
+	found := false
+	if emailErr == nil {
+		err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+			ident, err := identity.LookupEmail(ctx, tx, email)
+			if err != nil {
+				return err
+			}
+			acc, err = identity.GetAccount(ctx, tx, ident.AccountID)
+			found = err == nil && ident.Verified() && acc.Status == identity.StatusActive
+			return err
+		})
+		if err != nil && !errors.Is(err, identity.ErrNotFound) {
+			l.serverError(w, r, v.lc, "look up identifier", err)
+			return
+		}
+	}
+
+	var verified bool
+	var err error
+	if found {
+		verified, err = l.cfg.Passwords.Verify(ctx, acc.ID, password)
+	} else {
+		err = l.cfg.Passwords.VerifyUnknown(ctx, password)
+	}
+	switch {
+	case errors.Is(err, identity.ErrHasherBusy):
+		l.fail(w, http.StatusServiceUnavailable, v.lc, "login.error.busy")
+		return
+	case err != nil:
+		l.serverError(w, r, v.lc, "verify password", err)
+		return
+	}
+	actor := audit.Actor{Type: audit.ActorAccount, IP: clientIP(r), UserAgent: r.UserAgent()}
+	if !verified {
+		var subject *uuid.UUID
+		if found {
+			subject = &acc.ID
+		}
+		l.recordFailure(ctx, actor, subject, v.ar.ClientID)
+		l.passwordForm(v, email, "login.error.credentials")
+		return
+	}
+	l.signIn(v, acc.ID, actor)
+}
+
+// signIn claims the sign-in request first (a second tab finishing the same
+// request is refused before anything is written), then creates the IAM
+// Session with its audit and outbox records in one transaction, sets the
+// cookie and sends the browser to the provider callback.
+func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
+	ctx := v.r.Context()
+	now := time.Now()
+	redirect, err := l.cfg.Requests.CompleteLogin(ctx, v.ar.ID, oidcprovider.Login{
+		Subject: accountID.String(), AuthTime: now, AMR: []string{amrPassword},
+	})
+	if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
+		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
+		return
+	}
+	if err != nil {
+		l.serverError(v.w, v.r, v.lc, "complete sign-in request", err)
+		return
+	}
+	var sess session.Session
+	var token string
+	err = l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		sess, token, err = l.cfg.Sessions.Create(ctx, tx, session.New{
+			AccountID: accountID, AuthTime: now, AMR: []string{amrPassword},
+			UserAgent: actor.UserAgent, IP: actor.IP,
+		})
+		if err != nil {
+			return err
+		}
+		actor.ID = &accountID
+		if _, err := audit.AppendBy(ctx, tx, actor, audit.Event{
+			Action: actionLoginSucceeded, TargetType: "session", TargetID: &sess.ID, SubjectAccountID: &accountID,
+			Result: audit.Success, Details: map[string]any{"client_id": v.ar.ClientID, "amr": []string{amrPassword}},
+		}); err != nil {
+			return err
+		}
+		_, err = events.Publish(ctx, tx, events.Event{Type: actionLoginSucceeded, Payload: map[string]any{
+			"account_id": accountID, "session_id": sess.ID, "client_id": v.ar.ClientID,
+		}})
+		return err
+	})
+	if err != nil {
+		// The request is claimed but no session exists: the browser gets
+		// an error and never reaches the callback.
+		l.serverError(v.w, v.r, v.lc, "create session", err)
+		return
+	}
+	l.cfg.Sessions.Cache(ctx, token, sess)
+	http.SetCookie(v.w, &http.Cookie{
+		Name: SessionCookie, Value: token, Path: "/", Expires: sess.ExpiresAt,
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	})
+	l.redirect(v, redirect)
+}
+
+// reuseSession completes the sign-in request with the browser's IAM
+// Session, if it has a valid one, the Account is still active, and the
+// request allows it (no prompt=login, max_age satisfied). It reports whether
+// it answered.
+func (l *Login) reuseSession(v view) bool {
+	c, err := v.r.Cookie(SessionCookie)
+	if err != nil || slices.Contains(v.ar.Prompt, "login") {
+		return false
+	}
+	ctx := v.r.Context()
+	sess, err := l.cfg.Sessions.Lookup(ctx, c.Value)
+	if err != nil {
+		if !errors.Is(err, session.ErrNotFound) {
+			slog.WarnContext(ctx, "session lookup failed; asking for credentials", "err", err)
+		}
+		return false
+	}
+	// max_age beyond the absolute session lifetime cannot be exceeded; the
+	// bound also keeps the conversion below in range.
+	if maxAge := v.ar.MaxAge; maxAge != nil && *maxAge < uint(session.AbsoluteLifetime/time.Second) &&
+		time.Since(sess.AuthTime) > time.Duration(*maxAge)*time.Second { // #nosec G115 -- bounded above
+		return false
+	}
+	var acc identity.Account
+	if err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		acc, err = identity.GetAccount(ctx, tx, sess.AccountID)
+		return err
+	}); err != nil || acc.Status != identity.StatusActive {
+		return false
+	}
+	redirect, err := l.cfg.Requests.CompleteLogin(ctx, v.ar.ID, oidcprovider.Login{
+		Subject: sess.AccountID.String(), AuthTime: sess.AuthTime, AMR: sess.AMR, ACR: sess.ACR,
+	})
+	switch {
+	case errors.Is(err, oidcprovider.ErrLoginRequestNotFound):
+		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
+		return true
+	case err != nil:
+		l.serverError(v.w, v.r, v.lc, "complete sign-in request", err)
+		return true
+	}
+	actor := audit.Actor{Type: audit.ActorAccount, ID: &sess.AccountID, IP: clientIP(v.r), UserAgent: v.r.UserAgent()}
+	if err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		_, err := audit.AppendBy(ctx, tx, actor, audit.Event{
+			Action: actionLoginSucceeded, TargetType: "session", TargetID: &sess.ID, SubjectAccountID: &sess.AccountID,
+			Result: audit.Success, Details: map[string]any{"client_id": v.ar.ClientID, "amr": sess.AMR, "reused_session": true},
+		})
+		return err
+	}); err != nil {
+		slog.ErrorContext(ctx, "audit session reuse", "err", err)
+	}
+	l.redirect(v, redirect)
+	return true
+}
+
+// redirect sends the browser to the provider callback. The provider builds
+// it from the issuer; anything else would be an open redirect.
+func (l *Login) redirect(v view, target string) {
+	if !strings.HasPrefix(target, l.origin+"/") {
+		l.serverError(v.w, v.r, v.lc, "sign in", fmt.Errorf("callback %q is not on the issuer", target))
+		return
+	}
+	http.Redirect(v.w, v.r, target, http.StatusSeeOther) // #nosec G710 -- checked to be on our own origin above
+}
+
+// recordFailure writes the login.failed audit and outbox records in their
+// own transaction (the failure must outlive the request). It never records
+// the typed address. Every failure path writes the same records, so they
+// do not tell known and unknown addresses apart either.
+func (l *Login) recordFailure(ctx context.Context, actor audit.Actor, subject *uuid.UUID, clientID string) {
+	err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		actor.ID = subject
+		if _, err := audit.AppendBy(ctx, tx, actor, audit.Event{
+			Action: actionLoginFailed, SubjectAccountID: subject, Result: audit.Failure,
+			Details: map[string]any{"client_id": clientID, "reason": "bad_credentials"},
+		}); err != nil {
+			return err
+		}
+		payload := map[string]any{"client_id": clientID, "reason": "bad_credentials"}
+		if subject != nil {
+			payload["account_id"] = *subject
+		}
+		_, err := events.Publish(ctx, tx, events.Event{Type: actionLoginFailed, Payload: payload})
+		return err
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "record failed login", "err", err)
+	}
+}
+
+// clientIP is the peer address. Behind the load balancer (M8) the trusted
+// proxy header replaces it.
+func clientIP(r *http.Request) *netip.Addr {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return nil
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return nil
+	}
+	return &ip
 }

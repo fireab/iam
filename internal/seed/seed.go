@@ -1,18 +1,22 @@
-// Package seed creates the development data of M1: one Tenant and sample
-// Clients for local apps and the conformance tests (docs/12-plan.md, M1).
+// Package seed creates the development data of M1: one Tenant, sample
+// Clients and a dev Account for local apps and the conformance tests (docs/12-plan.md, M1).
 // It is idempotent and refuses to run outside IAM_ENV=dev.
 package seed
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
+	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/tenancy"
 )
@@ -39,13 +43,19 @@ func sampleClients() []clients.NewClient {
 	}
 }
 
-// Run creates whatever is missing and reports to out. A new
-// client_secret_basic Client's secret is printed once; it cannot be shown
-// again. With resetSecrets, existing seeded client_secret_basic Clients get
-// a new secret (printed once), for a developer who lost theirs.
+// DevEmail is the seeded development Account.
+const DevEmail = "dev@example.com"
+
+// Run creates whatever is missing and reports to out. Secrets (a new
+// client_secret_basic Client's secret, the dev Account's password) are
+// printed once and cannot be shown again. With resetSecrets, the existing
+// seeded secrets are replaced and printed once, for a developer who lost
+// theirs.
 func Run(ctx context.Context, pool *db.Pool, out io.Writer, resetSecrets bool) error {
 	by := audit.Actor{Type: audit.ActorSystem}
-	return pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+	var devAccount *uuid.UUID // set when its password must be (re)set
+	var existingDev *uuid.UUID
+	err := pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		t, err := tenancy.GetBySlug(ctx, tx, TenantSlug)
 		switch {
 		case errors.Is(err, tenancy.ErrNotFound):
@@ -84,6 +94,65 @@ func Run(ctx context.Context, pool *db.Pool, out io.Writer, resetSecrets bool) e
 				_, _ = fmt.Fprintf(out, "  client_secret: %s  (shown once; store it now)\n", secret)
 			}
 		}
+
+		// A dev Account that can sign in: active, verified email.
+		ident, err := identity.LookupEmail(ctx, tx, DevEmail)
+		switch {
+		case errors.Is(err, identity.ErrNotFound):
+			acc, ident, err := identity.CreateAccount(ctx, tx, identity.NewAccount{
+				Email: DevEmail, DisplayName: "Dev User", Status: identity.StatusActive,
+			}, by)
+			if err != nil {
+				return err
+			}
+			if _, err := identity.MarkVerified(ctx, tx, ident.ID, by); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(out, "created account %s (%s)\n", DevEmail, acc.ID)
+			devAccount = &acc.ID
+		case err != nil:
+			return err
+		case resetSecrets:
+			devAccount = &ident.AccountID
+		default:
+			existingDev = &ident.AccountID
+		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	// Hashing runs outside the transaction above (Passwords uses its own).
+	hasher, err := identity.NewHasher(identity.DefaultArgon2, identity.DefaultPool)
+	if err != nil {
+		return err
+	}
+	passwords := identity.NewPasswords(pool, hasher, identity.NewBreachCheck(nil))
+	if existingDev != nil {
+		// An earlier run may have stopped between creating the Account and
+		// setting its password.
+		if _, err := passwords.Info(ctx, *existingDev); errors.Is(err, identity.ErrNotFound) {
+			devAccount = existingDev
+		} else if err != nil {
+			return err
+		} else {
+			_, _ = fmt.Fprintf(out, "account %s exists (password not shown again; use --reset-secret)\n", DevEmail)
+		}
+	}
+	if devAccount == nil {
+		return nil
+	}
+	password := newDevPassword()
+	if err := passwords.Set(ctx, *devAccount, password, 0, by); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "  password for %s: %s  (shown once; store it now)\n", DevEmail, password)
+	return nil
+}
+
+// newDevPassword returns a random 20-character password.
+func newDevPassword() string {
+	b := make([]byte, 15)
+	_, _ = rand.Read(b) // crypto/rand.Read never fails (Go 1.24+)
+	return base64.RawURLEncoding.EncodeToString(b)
 }
