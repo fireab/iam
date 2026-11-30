@@ -50,6 +50,11 @@ const (
 type Deps struct {
 	Metrics   *telemetry.Metrics
 	Readiness *telemetry.Readiness
+	// OIDC serves discovery and the protocol endpoints (/.well-known/,
+	// /oauth/, /oidc/); nil leaves them unmounted.
+	OIDC http.Handler
+	// Login serves the login UI (/login); nil leaves it unmounted.
+	Login http.Handler
 }
 
 // Run starts the public and internal (metrics) listeners and blocks until
@@ -159,6 +164,14 @@ func NewHandler(deps Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+LivenessPath, liveness)
 	mux.Handle("GET "+ReadinessPath, deps.Readiness.Handler())
+	if deps.OIDC != nil {
+		for _, prefix := range []string{"/.well-known/", "/oauth/", "/oidc/"} {
+			mux.Handle(prefix, deps.OIDC)
+		}
+	}
+	if deps.Login != nil {
+		mux.Handle("/login", deps.Login)
+	}
 
 	var h http.Handler = mux
 	h = routeSpanName(h)
@@ -207,7 +220,16 @@ func liveness(w http.ResponseWriter, _ *http.Request) {
 // the UI handlers.
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		// docs/08 §4. URLs carry AuthRequest IDs and codes: never leak them
+		// in a Referer. Browsers ignore HSTS over plain http (dev).
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		// A default for JSON, redirects and plain text; HTML pages (the
+		// login UI) replace it with their own policy.
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }

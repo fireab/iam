@@ -21,6 +21,9 @@ const (
 	PurposeOTPCode KeyPurpose = "otp-code"
 	// PurposeOTPIdentifier keys the pseudonym of an Identifier in OTP keys.
 	PurposeOTPIdentifier KeyPurpose = "otp-identifier"
+	// PurposeOIDCCode keys zitadel/oidc's authorization code construction.
+	// Codes live 60 s, so a master key rotation only fails codes in flight.
+	PurposeOIDCCode KeyPurpose = "oidc-code"
 )
 
 // DeriveKey returns a 32-byte key for purpose, derived with HKDF-SHA256 from

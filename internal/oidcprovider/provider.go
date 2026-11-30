@@ -1,0 +1,142 @@
+package oidcprovider
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/zitadel/oidc/v3/pkg/oidc"
+	"github.com/zitadel/oidc/v3/pkg/op"
+)
+
+// Protocol endpoint paths (docs/03 §2), relative to the issuer.
+const (
+	AuthorizePath  = "/oauth/authorize"
+	TokenPath      = "/oauth/token" // #nosec G101 -- a URL path, not a credential
+	JWKSPath       = "/oauth/jwks"
+	UserinfoPath   = "/oidc/userinfo"
+	RevokePath     = "/oauth/revoke"
+	IntrospectPath = "/oauth/introspect"
+	LogoutPath     = "/oidc/logout"
+)
+
+// ProviderConfig configures the OpenID Provider.
+type ProviderConfig struct {
+	// Issuer is IAM_ISSUER (ADR 0003: one issuer).
+	Issuer string
+	// AllowInsecure permits an http issuer; only for IAM_ENV=dev.
+	AllowInsecure bool
+	// CryptoKey keys zitadel/oidc's code construction (AES-GCM over the
+	// AuthRequest ID). Derive it from the master key.
+	CryptoKey [32]byte
+}
+
+// Provider is the zitadel/oidc OpenID Provider on our Storage.
+type Provider struct {
+	op      *op.Provider
+	storage *Storage
+	issuer  string
+}
+
+// NewProvider builds the provider with our endpoint paths and the M1
+// feature set: authorization code with PKCE S256, client_secret_basic and
+// private_key_jwt, refresh tokens; no request objects, no form-post client
+// secrets, no device flow.
+func NewProvider(cfg ProviderConfig, s *Storage) (*Provider, error) {
+	if cfg.Issuer == "" {
+		return nil, errors.New("oidcprovider: issuer is required")
+	}
+	if cfg.CryptoKey == [32]byte{} {
+		return nil, errors.New("oidcprovider: crypto key is required")
+	}
+	opts := []op.Option{
+		op.WithCustomAuthEndpoint(op.NewEndpoint(strings.TrimPrefix(AuthorizePath, "/"))),
+		op.WithCustomTokenEndpoint(op.NewEndpoint(strings.TrimPrefix(TokenPath, "/"))),
+		op.WithCustomKeysEndpoint(op.NewEndpoint(strings.TrimPrefix(JWKSPath, "/"))),
+		op.WithCustomUserinfoEndpoint(op.NewEndpoint(strings.TrimPrefix(UserinfoPath, "/"))),
+		op.WithCustomRevocationEndpoint(op.NewEndpoint(strings.TrimPrefix(RevokePath, "/"))),
+		op.WithCustomIntrospectionEndpoint(op.NewEndpoint(strings.TrimPrefix(IntrospectPath, "/"))),
+		op.WithCustomEndSessionEndpoint(op.NewEndpoint(strings.TrimPrefix(LogoutPath, "/"))),
+	}
+	if cfg.AllowInsecure {
+		opts = append(opts, op.WithAllowInsecure())
+	}
+	p, err := op.NewProvider(&op.Config{
+		CryptoKey:               cfg.CryptoKey,
+		CodeMethodS256:          true,
+		AuthMethodPost:          false, // docs/08 §1.7: client_secret_basic or private_key_jwt
+		AuthMethodPrivateKeyJWT: true,
+		GrantTypeRefreshToken:   true,
+		RequestObjectSupported:  false,
+		SupportedScopes:         []string{oidc.ScopeOpenID, oidc.ScopeProfile, oidc.ScopeEmail, oidc.ScopeOfflineAccess},
+	}, s, op.StaticIssuer(cfg.Issuer), opts...)
+	if err != nil {
+		return nil, fmt.Errorf("oidcprovider: %w", err)
+	}
+	return &Provider{op: p, storage: s, issuer: cfg.Issuer}, nil
+}
+
+// Discovery paths (docs/03 §2).
+const (
+	DiscoveryPath  = "/.well-known/openid-configuration"
+	ASMetadataPath = "/.well-known/oauth-authorization-server"
+)
+
+// Handler serves the protocol endpoints and discovery. Mount it for
+// /.well-known/, /oauth/ and /oidc/.
+func (p *Provider) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+DiscoveryPath, p.discovery)
+	mux.HandleFunc("GET "+ASMetadataPath, p.discovery)
+	mux.Handle(AuthorizePath, refuseRequestURI(p.op))
+	mux.Handle("/", p.op)
+	return mux
+}
+
+// refuseRequestURI answers request_uri_not_supported (OIDC Core §6.2):
+// zitadel/oidc does not parse request_uri and would otherwise go on with the
+// plain parameters as if it had not been sent.
+func refuseRequestURI(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err == nil && r.Form.Has("request_uri") {
+			http.Error(w, "request_uri_not_supported", http.StatusBadRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// discovery serves zitadel/oidc's metadata corrected to what this provider
+// accepts: the library hard-codes implicit and hybrid response types and
+// the implicit and jwt-bearer grants, all of which we refuse (docs/03 §3,
+// docs/08 §1.1). Clients must not be told otherwise.
+func (p *Provider) discovery(w http.ResponseWriter, r *http.Request) {
+	ctx := op.ContextWithIssuer(r.Context(), p.issuer)
+	d := op.CreateDiscoveryConfig(ctx, p.op, p.storage)
+	d.ResponseTypesSupported = []string{string(oidc.ResponseTypeCode)}
+	d.ResponseModesSupported = []string{string(oidc.ResponseModeQuery)}
+	d.GrantTypesSupported = []oidc.GrantType{oidc.GrantTypeCode, oidc.GrantTypeRefreshToken}
+	d.CodeChallengeMethodsSupported = []oidc.CodeChallengeMethod{oidc.CodeChallengeMethodS256}
+	d.RequestParameterSupported = false
+	d.RequestURIParameterSupported = false
+	d.CheckSessionIframe = ""
+	d.DeviceAuthorizationEndpoint = ""
+	// Not advertised until they work: userinfo (123ru7v3ck1), revocation
+	// and logout (123ru7v3ck2); introspection is opt-in and later.
+	d.UserinfoEndpoint, d.RevocationEndpoint, d.EndSessionEndpoint, d.IntrospectionEndpoint = "", "", "", ""
+	d.RevocationEndpointAuthMethodsSupported, d.IntrospectionEndpointAuthMethodsSupported = nil, nil
+	d.RevocationEndpointAuthSigningAlgValuesSupported, d.IntrospectionEndpointAuthSigningAlgValuesSupported = nil, nil
+	op.Discover(w, d)
+}
+
+// CompleteLogin records a finished login on the AuthRequest and returns the
+// URL to send the browser to: the provider's callback, which issues the
+// code and redirects to the Client. The login UI calls it.
+func (p *Provider) CompleteLogin(ctx context.Context, authRequestID string, l Login) (string, error) {
+	if err := p.storage.CompleteAuthRequest(ctx, authRequestID, l); err != nil {
+		return "", err
+	}
+	return op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), authRequestID), nil
+}
