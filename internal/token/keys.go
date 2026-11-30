@@ -184,22 +184,9 @@ func (s *KeyStore) LoadSigner(ctx context.Context) (Signer, error) {
 	if tp, err := thumbprintKID(&key.PublicKey); err != nil || tp != active.Kid {
 		return nil, fmt.Errorf("signing key %s: key does not match its kid", active.Kid)
 	}
-	var jwks jose.JSONWebKeySet
-	for _, k := range published {
-		var jwk jose.JSONWebKey
-		if err := json.Unmarshal(k.PublicJwk, &jwk); err != nil {
-			return nil, fmt.Errorf("decode public key %s: %w", k.Kid, err)
-		}
-		if jwk.KeyID != k.Kid || jwk.Algorithm != k.Alg {
-			return nil, fmt.Errorf("public key %s: kid or alg does not match its row", k.Kid)
-		}
-		// Publish only the public half, whatever the row holds.
-		pub := jwk.Public()
-		if !pub.Valid() {
-			return nil, fmt.Errorf("public key %s: not a valid public key", k.Kid)
-		}
-		pub.Use = "sig"
-		jwks.Keys = append(jwks.Keys, pub)
+	jwks, err := publicSet(published)
+	if err != nil {
+		return nil, err
 	}
 	return &localSigner{kid: active.Kid, key: key, jwks: jwks}, nil
 }
@@ -314,4 +301,41 @@ func (o opaque) SignPayload(payload []byte, alg jose.SignatureAlgorithm) ([]byte
 	ctx, cancel := o.ctx()
 	defer cancel()
 	return o.s.SignPayload(ctx, payload)
+}
+
+// PublishedJWKS reads the public keys that belong in JWKS now: announced
+// (next), active, and retired within RetiredKeyWindow.
+func (s *KeyStore) PublishedJWKS(ctx context.Context) (jose.JSONWebKeySet, error) {
+	var published []dbgen.ListPublishedSigningKeysRow
+	err := s.pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		published, err = dbgen.New(tx).ListPublishedSigningKeys(ctx, RetiredKeyWindow.Seconds())
+		return err
+	})
+	if err != nil {
+		return jose.JSONWebKeySet{}, fmt.Errorf("list signing keys: %w", err)
+	}
+	return publicSet(published)
+}
+
+// publicSet builds a JWKS from key rows: only public halves, use=sig, and
+// each key checked against its row's kid and alg.
+func publicSet(rows []dbgen.ListPublishedSigningKeysRow) (jose.JSONWebKeySet, error) {
+	var jwks jose.JSONWebKeySet
+	for _, k := range rows {
+		var jwk jose.JSONWebKey
+		if err := json.Unmarshal(k.PublicJwk, &jwk); err != nil {
+			return jose.JSONWebKeySet{}, fmt.Errorf("decode public key %s: %w", k.Kid, err)
+		}
+		if jwk.KeyID != k.Kid || jwk.Algorithm != k.Alg {
+			return jose.JSONWebKeySet{}, fmt.Errorf("public key %s: kid or alg does not match its row", k.Kid)
+		}
+		pub := jwk.Public()
+		if !pub.Valid() {
+			return jose.JSONWebKeySet{}, fmt.Errorf("public key %s: not a valid public key", k.Kid)
+		}
+		pub.Use = "sig"
+		jwks.Keys = append(jwks.Keys, pub)
+	}
+	return jwks, nil
 }

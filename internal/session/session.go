@@ -158,3 +158,22 @@ func fromRow(r dbgen.IamSession) Session {
 
 // pgTextReuse is the revoked_reason of a Grant revoked for refresh reuse.
 var pgTextReuse = pgtype.Text{String: "refresh_token_reuse", Valid: true}
+
+// Revoked reports whether the IAM Session was revoked (or no longer
+// exists). Timeouts are not checked: with offline_access, tokens outlive
+// the browser session's idle and absolute limits.
+func (s *Store) Revoked(ctx context.Context, id uuid.UUID) (bool, error) {
+	var status dbgen.SessionStatus
+	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		status, err = dbgen.New(tx).GetSessionStatus(ctx, id)
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("session: status: %w", err)
+	}
+	return status == dbgen.SessionStatusRevoked, nil
+}

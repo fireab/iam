@@ -40,6 +40,7 @@ type Querier interface {
 	GetRefreshToken(ctx context.Context, tokenHash []byte) (GetRefreshTokenRow, error)
 	// The same, locked for rotation.
 	GetRefreshTokenForUpdate(ctx context.Context, tokenHash []byte) (GetRefreshTokenForUpdateRow, error)
+	GetSessionStatus(ctx context.Context, id uuid.UUID) (SessionStatus, error)
 	GetTenantBySlug(ctx context.Context, slug string) (Tenant, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error

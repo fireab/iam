@@ -43,9 +43,8 @@ func (k publicKey) Algorithm() jose.SignatureAlgorithm {
 func (k publicKey) Use() string { return k.JSONWebKey.Use }
 func (k publicKey) Key() any    { return k.JSONWebKey.Key }
 
-// keySet returns the published public keys (next, active, recently retired).
-func keySet(s token.Signer) []op.Key {
-	jwks := s.JWKS()
+// keySet converts the published public keys for the library.
+func keySet(jwks jose.JSONWebKeySet) []op.Key {
 	out := make([]op.Key, len(jwks.Keys))
 	for i, k := range jwks.Keys {
 		out[i] = publicKey{k}

@@ -7,3 +7,6 @@ RETURNING *;
 SELECT * FROM iam_sessions
 WHERE token_hash = @token_hash AND status = 'active'
   AND idle_expires_at > now() AND expires_at > now();
+
+-- name: GetSessionStatus :one
+SELECT status FROM iam_sessions WHERE id = @id;

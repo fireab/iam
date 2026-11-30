@@ -41,6 +41,7 @@ const (
 )
 
 type env struct {
+	signer   token.Signer
 	clientID string // unique: test databases share one Redis client cache
 	srv      *httptest.Server
 	d        *dbtest.DB
@@ -122,6 +123,7 @@ func newEnv(t *testing.T, params identity.Argon2Params) *env {
 	sessions := session.NewStore(d.Pool, rdb)
 	provider, err := oidcprovider.NewProvider(pc, oidcprovider.NewStorage(oidcprovider.StorageDeps{
 		Pool: d.Pool, Redis: rdb, Registry: registry, Auth: auth, Signer: signer, Sessions: sessions,
+		JWKS: token.NewJWKSCache(keys, nil),
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +140,7 @@ func newEnv(t *testing.T, params identity.Argon2Params) *env {
 		Metrics: telemetry.NewMetrics(), Readiness: telemetry.NewReadiness(time.Second),
 		OIDC: provider.Handler(), Login: login.Handler(),
 	})
-	return &env{clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc}
+	return &env{signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc}
 }
 
 // browser is a client with cookies that does not follow redirects.

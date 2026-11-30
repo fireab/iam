@@ -45,10 +45,13 @@ paths:
       summary: OpenID Provider metadata
       description: |
         OpenID Connect Discovery 1.0. Only what the provider accepts is
-        advertised: `response_types_supported` is `["code"]`,
+        advertised (served from memory, `Cache-Control: public, max-age=3600`):
+        `response_types_supported` is `["code"]`,
         `response_modes_supported` is `["query"]`, `grant_types_supported` is
         `authorization_code` and `refresh_token`, PKCE method `S256` only,
-        no request objects. Endpoints that are still planned are left out.
+        no request objects, `claims_supported` listing every claim we issue.
+        Endpoints that are still planned (revocation, end session,
+        introspection) are left out.
       x-status: implemented
       security: []
       responses:
@@ -99,8 +102,10 @@ paths:
       description: |
         The public keys that verify tokens: the active key, an announced
         `next` key, and retired keys for the longest token lifetime after
-        retirement (docs/08 §3). Public halves only. Services cache it and
-        refetch on an unknown `kid`.
+        retirement (docs/08 §3). Public halves only. Served from a cache
+        (memory, then Redis `jwks`, then PostgreSQL; one minute), so a key
+        change shows within about two minutes; `Cache-Control: public,
+        max-age=300`. Services cache it and refetch on an unknown `kid`.
       x-status: implemented
       security: []
       responses:
@@ -363,40 +368,48 @@ paths:
       tags: [Session]
       operationId: userinfo
       summary: UserInfo endpoint
-      description: OpenID Connect Core §5.3, with a Bearer access token.
-      x-status: planned (123ru7v3ck1)
+      description: |
+        OpenID Connect Core §5.3. The bearer token must be one of our access
+        tokens: `typ: at+jwt` (an ID token is refused), signed by a published
+        key, issued by this issuer, not expired, with `aud` containing its
+        own `client_id` (a token for another API is refused), and its IAM
+        Session not revoked. Claims follow the token's scopes: `profile` →
+        `name`, `given_name`, `family_name`, `locale`, `picture`,
+        `updated_at`; `email` → `email`, `email_verified` (the primary email
+        Identifier). Phone claims arrive in M3, Tenant attributes in M4.
+      x-status: implemented
       security:
         - bearer: []
       responses:
         "200":
-          description: Claims about the Account.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [sub]
-                properties:
-                  sub:
-                    type: string
-                additionalProperties: true
+          $ref: "#/components/responses/UserInfo"
         "401":
+          $ref: "#/components/responses/InvalidToken"
+        "403":
           $ref: "#/components/responses/OAuthError"
     post:
       tags: [Session]
       operationId: userinfoPost
       summary: UserInfo endpoint (POST)
-      x-status: planned (123ru7v3ck1)
+      description: As GET; the token may also be sent as the `access_token` form parameter (RFC 6750 §2.2).
+      x-status: implemented
       security:
         - bearer: []
+      requestBody:
+        required: false
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                access_token:
+                  type: string
       responses:
         "200":
-          description: Claims about the Account.
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
+          $ref: "#/components/responses/UserInfo"
         "401":
+          $ref: "#/components/responses/InvalidToken"
+        "403":
           $ref: "#/components/responses/OAuthError"
   /oauth/revoke:
     post:
@@ -740,6 +753,29 @@ components:
         type: string
         const: no-referrer
   responses:
+    UserInfo:
+      description: Claims about the Account allowed by the token's scopes.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/UserInfo"
+          example:
+            sub: acc_01a22d9b-2fc7-7150-9639-efa69c89c5df
+            email: ana@example.com
+            email_verified: true
+    InvalidToken:
+      description: The bearer token is missing or not acceptable (RFC 6750 §3).
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+          example: Bearer realm="iam", error="invalid_token"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OAuthError"
+          example:
+            error: invalid_token
     LoginPage:
       description: An HTML sign-in page (the form, possibly with a generic error).
       headers:
@@ -785,6 +821,31 @@ components:
             error: invalid_grant
             error_description: the authorization code is invalid, expired or already used
   schemas:
+    UserInfo:
+      type: object
+      required: [sub]
+      properties:
+        sub:
+          type: string
+          description: The Account subject, `acc_<uuid>`.
+        name:
+          type: string
+        given_name:
+          type: string
+        family_name:
+          type: string
+        locale:
+          type: string
+        picture:
+          type: string
+          format: uri
+        updated_at:
+          type: integer
+        email:
+          type: string
+          format: email
+        email_verified:
+          type: boolean
     LoginIdentifierForm:
       type: object
       required: [authRequest, csrf, identifier]
@@ -815,6 +876,7 @@ components:
             - server_error
             - login_required
             - interaction_required
+            - invalid_token
         error_description:
           type: string
         state:

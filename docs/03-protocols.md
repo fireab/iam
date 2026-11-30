@@ -98,14 +98,16 @@ GET /oauth/authorize?
 | Scope | Grants |
 |---|---|
 | `openid` | ID token, `sub` |
-| `profile` | `name`, `given_name`, `family_name`, `locale`, `picture` |
-| `email` | `email`, `email_verified` |
+| `profile` | `name`, `given_name`, `family_name`, `locale`, `picture`, `updated_at` |
+| `email` | `email`, `email_verified` (the primary email Identifier) |
 | `phone` | `phone_number`, `phone_number_verified` |
 | `offline_access` | A refresh token |
 | `roles` | `roles`, `permissions` for the requested audience |
 | `tenant:attributes` | Tenant Attributes mapped by the Client's Claim Mapping |
 | custom (`inventory:read`, ...) | API Permissions; included only if the Member holds them |
 | Management API: `users:read`, `users:create`, `users:update`, `memberships:manage`, `roles:assign`, `sessions:revoke`, `attributes:write`, `clients:manage`, `policy:manage`, `branding:manage`, `audit:read`, `webhooks:manage` | Service Clients only (see [07](07-management-api.md)) |
+
+Scoped claims are served by `/oidc/userinfo`, not put in the ID token (the ID token has `sub`, `sid` and the login facts). Userinfo accepts only our access tokens (`typ: at+jwt`) whose `aud` contains their own `client_id`, and refuses tokens of a revoked IAM Session.
 
 ## 7. Tokens
 

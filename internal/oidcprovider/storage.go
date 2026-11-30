@@ -19,7 +19,7 @@ import (
 )
 
 // notYet marks the parts of op.Storage that later M1 tickets implement:
-// userinfo (123ru7v3ck1), revocation and logout (123ru7v3ck2). Until then those endpoints answer server_error. A
+// revocation and logout (123ru7v3ck2). Until then those endpoints answer server_error. A
 // new error each time: the library writes the request's state into it.
 func notYet() *oidc.Error { return oidc.ErrServerError().WithDescription("not implemented yet") }
 
@@ -56,6 +56,7 @@ type Storage struct {
 	requests *authRequests
 	signer   token.Signer
 	sessions *session.Store
+	jwks     *token.JWKSCache
 	pool     *db.Pool
 	rdb      *redis.Client
 }
@@ -68,6 +69,9 @@ type StorageDeps struct {
 	Auth     *clients.Authenticator
 	Signer   token.Signer
 	Sessions *session.Store
+	// JWKS serves the published keys; nil serves the Signer's set loaded
+	// at start (no key changes seen until restart).
+	JWKS *token.JWKSCache
 }
 
 var _ op.Storage = (*Storage)(nil)
@@ -76,7 +80,7 @@ var _ op.Storage = (*Storage)(nil)
 func NewStorage(d StorageDeps) *Storage {
 	return &Storage{
 		registry: d.Registry, auth: d.Auth, requests: newAuthRequests(d.Redis), signer: d.Signer,
-		sessions: d.Sessions, pool: d.Pool, rdb: d.Redis,
+		sessions: d.Sessions, jwks: d.JWKS, pool: d.Pool, rdb: d.Redis,
 	}
 }
 
@@ -229,8 +233,20 @@ func (s *Storage) SignatureAlgorithms(context.Context) ([]jose.SignatureAlgorith
 }
 
 // KeySet returns the published public keys (JWKS).
-func (s *Storage) KeySet(context.Context) ([]op.Key, error) {
-	return keySet(s.signer), nil
+func (s *Storage) KeySet(ctx context.Context) ([]op.Key, error) {
+	set, err := s.keys(ctx)
+	if err != nil {
+		return nil, serverError(ctx, "jwks", err)
+	}
+	return keySet(set), nil
+}
+
+// keys returns the published public keys.
+func (s *Storage) keys(ctx context.Context) (jose.JSONWebKeySet, error) {
+	if s.jwks == nil {
+		return s.signer.JWKS(), nil
+	}
+	return s.jwks.Get(ctx)
 }
 
 // Health reports whether PostgreSQL and Redis answer.
@@ -257,11 +273,6 @@ func (s *Storage) GetRefreshTokenInfo(context.Context, string, string) (string, 
 // SetUserinfoFromScopes is deprecated in zitadel/oidc and stays empty.
 func (s *Storage) SetUserinfoFromScopes(context.Context, *oidc.UserInfo, string, string, []string) error {
 	return nil
-}
-
-// SetUserinfoFromToken is implemented by the userinfo ticket.
-func (s *Storage) SetUserinfoFromToken(context.Context, *oidc.UserInfo, string, string, string) error {
-	return notYet()
 }
 
 // SetIntrospectionFromToken is implemented with introspection (opt-in, later).

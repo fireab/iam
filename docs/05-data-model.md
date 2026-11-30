@@ -611,7 +611,7 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | `pol:{tenant}:{client}:{ver}` | Effective policy | 10 min |
 | `cli:{client_id}:{ver}` | Client config | 10 min |
 | `wa:{id}` | WebAuthn ceremony challenge | 5 min |
-| `jwks` | Public JWKS document | until rotation |
+| `jwks` | Public JWKS document (published keys; each instance also keeps it in memory) | 1 min |
 
 ## 5. Retention & purge jobs (worker)
 
