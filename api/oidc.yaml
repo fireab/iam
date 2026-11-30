@@ -472,13 +472,20 @@ paths:
   /login:
     get:
       tags: [Login UI]
-      operationId: login
-      summary: Login page
+      operationId: loginIdentifierPage
+      summary: Sign-in, step 1 (email address)
       description: |
-        Where the authorization endpoint sends the browser. The htmx login
-        flow (identifier first, password, enumeration-safe errors) is ticket
-        123ru7v3ck3; until then this answers 501 and authenticates no one.
-      x-status: placeholder (123ru7v3ck3)
+        Where the authorization endpoint sends the browser (docs/04 F1). Shows
+        the email form for a pending sign-in request. Plain HTML: works
+        without JavaScript. Sets the `__Host-iam_csrf` cookie the form
+        token is bound to. Language: the request's `ui_locales`, then
+        `Accept-Language`, then English (`en`, `am`).
+
+        Pages are sent with `Content-Security-Policy: default-src 'self';
+        script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none';
+        frame-ancestors 'none'`, `X-Frame-Options: DENY` and
+        `Cache-Control: no-store`.
+      x-status: implemented
       security: []
       parameters:
         - name: authRequest
@@ -488,16 +495,117 @@ paths:
             type: string
           example: WJb8EfQWlprUH_qo0ADD4w
       responses:
-        "501":
-          description: Login page not built yet.
+        "200":
+          $ref: "#/components/responses/LoginPage"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/identifier:
+    post:
+      tags: [Login UI]
+      operationId: loginIdentifierSubmit
+      summary: Sign-in, step 1 submit
+      description: |
+        Validates the address format only and shows the password page. The
+        page is the same whether or not an Account has the address (docs/08
+        §5). Requires the CSRF token and a same-origin request (`Origin`, or
+        `Sec-Fetch-Site: same-origin`).
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/LoginIdentifierForm"
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              identifier: ana@example.com
+      responses:
+        "200":
+          $ref: "#/components/responses/LoginPage"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+  /login/password:
+    post:
+      tags: [Login UI]
+      operationId: loginPasswordSubmit
+      summary: Sign-in, step 2 submit
+      description: |
+        Checks the password. Unknown addresses, inactive Accounts and wrong
+        passwords cost the same (one credential read, one argon2id hash) and
+        get the same page with a generic error (200). On success: an IAM
+        Session is created (`__Host-iam_session` cookie: Secure, HttpOnly,
+        SameSite=Lax, Path=/; the server stores only its SHA-256),
+        `login.succeeded` is audited and published, and the browser is sent
+        to the provider callback, which redirects to the Client with a code.
+        Every attempt that fails is audited as `login.failed` (without the
+        address).
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/LoginIdentifierForm"
+                - type: object
+                  required: [password]
+                  properties:
+                    password:
+                      type: string
+                      format: password
+      responses:
+        "200":
+          $ref: "#/components/responses/LoginPage"
+        "303":
+          description: Signed in; continue at the provider callback.
           headers:
-            Cache-Control:
-              $ref: "#/components/headers/NoStore"
-          content:
-            text/plain:
+            Location:
               schema:
                 type: string
-              example: "The login page is not built yet.\n"
+                format: uri
+              example: https://iam.example.com/oauth/authorize/callback?id=WJb8EfQWlprUH_qo0ADD4w
+            Set-Cookie:
+              schema:
+                type: string
+              example: __Host-iam_session=...; Path=/; Expires=...; HttpOnly; Secure; SameSite=Lax
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+        "503":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/static/{file}:
+    get:
+      tags: [Login UI]
+      operationId: loginStatic
+      summary: Login page assets
+      x-status: implemented
+      security: []
+      parameters:
+        - name: file
+          in: path
+          required: true
+          schema:
+            type: string
+          example: login.css
+      responses:
+        "200":
+          description: The asset.
+          content:
+            text/css:
+              schema:
+                type: string
+        "404":
+          description: No such asset.
 components:
   securitySchemes:
     clientSecretBasic:
@@ -599,6 +707,28 @@ components:
         type: string
         const: no-referrer
   responses:
+    LoginPage:
+      description: An HTML sign-in page (the form, possibly with a generic error).
+      headers:
+        Content-Security-Policy:
+          schema:
+            type: string
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        text/html:
+          schema:
+            type: string
+    LoginErrorPage:
+      description: |
+        An HTML page with a generic, localized message: the sign-in request
+        expired or was used (400), the request failed the CSRF or origin
+        check (403), the hashing pool is busy (503), or an internal error
+        (500).
+      content:
+        text/html:
+          schema:
+            type: string
     AuthorizationErrorPage:
       description: |
         The Client, redirect URI or request is not valid, so the browser is
@@ -622,6 +752,18 @@ components:
             error: invalid_grant
             error_description: the authorization code is invalid, expired or already used
   schemas:
+    LoginIdentifierForm:
+      type: object
+      required: [authRequest, csrf, identifier]
+      properties:
+        authRequest:
+          type: string
+        csrf:
+          type: string
+          description: HMAC of the `__Host-iam_csrf` cookie and the sign-in request; also accepted as `X-CSRF-Token`.
+        identifier:
+          type: string
+          format: email
     OAuthError:
       type: object
       required: [error]

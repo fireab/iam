@@ -1,0 +1,151 @@
+package session
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/fireab/iam/internal/platform/db"
+	"github.com/fireab/iam/internal/platform/db/dbgen"
+	"github.com/fireab/iam/internal/platform/redis"
+)
+
+// ErrNotFound is returned for an unknown, revoked or expired session.
+var ErrNotFound = errors.New("session: not found or expired")
+
+// Default lifetimes (docs/06: session.idle_timeout 30m, absolute 12h). The
+// effective Policy can shorten them once policies exist (M3).
+const (
+	IdleTimeout      = 30 * time.Minute
+	AbsoluteLifetime = 12 * time.Hour
+)
+
+// Session is an IAM Session: one browser login, shared by every Client and
+// Tenant the Account uses in that browser.
+type Session struct {
+	ID        uuid.UUID `json:"id"`
+	AccountID uuid.UUID `json:"account_id"`
+	AuthTime  time.Time `json:"auth_time"`
+	AMR       []string  `json:"amr"`
+	ACR       string    `json:"acr"`
+	IdleUntil time.Time `json:"idle_until"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// New describes a session to create after a successful login.
+type New struct {
+	AccountID uuid.UUID
+	AuthTime  time.Time
+	AMR       []string // e.g. ["pwd"]
+	ACR       string
+	UserAgent string
+	IP        *netip.Addr
+}
+
+// Store creates and finds IAM Sessions: the durable row in PostgreSQL and a
+// cache in Redis (ses:{sha256 of the token}, docs/05 §4). Losing Redis does
+// not log anyone out (ADR 0006).
+type Store struct {
+	pool *db.Pool
+	rdb  *redis.Client // nil disables the cache
+	now  func() time.Time
+}
+
+// NewStore returns a Store. rdb may be nil.
+func NewStore(pool *db.Pool, rdb *redis.Client) *Store {
+	return &Store{pool: pool, rdb: rdb, now: time.Now}
+}
+
+// Create inserts a session in tx, the login's transaction, and returns it
+// with the token for the cookie. Only the token's SHA-256 is stored. Call
+// Cache after the transaction commits.
+func (s *Store) Create(ctx context.Context, tx pgx.Tx, in New) (Session, string, error) {
+	raw := make([]byte, 32)
+	_, _ = rand.Read(raw) // crypto/rand.Read never fails (Go 1.24+)
+	token := base64.RawURLEncoding.EncodeToString(raw)
+	now := s.now()
+	row, err := dbgen.New(tx).InsertSession(ctx, dbgen.InsertSessionParams{
+		ID: uuid.Must(uuid.NewV7()), TokenHash: tokenHash(token), AccountID: in.AccountID,
+		AuthTime: ts(in.AuthTime), Amr: in.AMR, Acr: in.ACR,
+		UserAgent: pgtype.Text{String: in.UserAgent, Valid: in.UserAgent != ""}, Ip: in.IP,
+		IdleExpiresAt: ts(now.Add(IdleTimeout)), ExpiresAt: ts(now.Add(AbsoluteLifetime)),
+	})
+	if err != nil {
+		return Session{}, "", fmt.Errorf("session: insert: %w", err)
+	}
+	return fromRow(row), token, nil
+}
+
+// Cache stores the session in Redis until its idle expiry. Best effort:
+// without the cache, Lookup reads PostgreSQL.
+func (s *Store) Cache(ctx context.Context, token string, sess Session) {
+	if s.rdb == nil {
+		return
+	}
+	b, err := json.Marshal(sess)
+	if err == nil {
+		err = s.rdb.Set(ctx, cacheKey(token), b, min(sess.IdleUntil.Sub(s.now()), sess.ExpiresAt.Sub(s.now()))).Err()
+	}
+	if err != nil {
+		slog.DebugContext(ctx, "session cache write failed", "err", err)
+	}
+}
+
+// Lookup returns the active session for a cookie token, or ErrNotFound.
+func (s *Store) Lookup(ctx context.Context, token string) (Session, error) {
+	if token == "" {
+		return Session{}, ErrNotFound
+	}
+	if s.rdb != nil {
+		if b, err := s.rdb.Get(ctx, cacheKey(token)).Bytes(); err == nil {
+			var sess Session
+			if json.Unmarshal(b, &sess) == nil && s.now().Before(sess.IdleUntil) && s.now().Before(sess.ExpiresAt) {
+				return sess, nil
+			}
+		}
+	}
+	var sess Session
+	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		row, err := dbgen.New(tx).GetActiveSessionByTokenHash(ctx, tokenHash(token))
+		if err != nil {
+			return err
+		}
+		sess = fromRow(row)
+		return nil
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Session{}, ErrNotFound
+	}
+	if err != nil {
+		return Session{}, fmt.Errorf("session: lookup: %w", err)
+	}
+	return sess, nil
+}
+
+func tokenHash(token string) []byte {
+	h := sha256.Sum256([]byte(token))
+	return h[:]
+}
+
+func cacheKey(token string) string { return redis.SessionKey(hex.EncodeToString(tokenHash(token))) }
+
+func ts(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
+
+func fromRow(r dbgen.IamSession) Session {
+	return Session{
+		ID: r.ID, AccountID: r.AccountID, AuthTime: r.AuthTime.Time, AMR: r.Amr, ACR: r.Acr,
+		IdleUntil: r.IdleExpiresAt.Time, ExpiresAt: r.ExpiresAt.Time,
+	}
+}

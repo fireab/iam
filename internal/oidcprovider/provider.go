@@ -136,7 +136,36 @@ func (p *Provider) discovery(w http.ResponseWriter, r *http.Request) {
 // code and redirects to the Client. The login UI calls it.
 func (p *Provider) CompleteLogin(ctx context.Context, authRequestID string, l Login) (string, error) {
 	if err := p.storage.CompleteAuthRequest(ctx, authRequestID, l); err != nil {
+		if errors.Is(err, errAuthRequestNotFound) || errors.Is(err, errAlreadyCompleted) {
+			return "", ErrLoginRequestNotFound
+		}
 		return "", err
 	}
 	return op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), authRequestID), nil
+}
+
+// ErrLoginRequestNotFound is returned for an unknown, expired or already
+// completed AuthRequest.
+var ErrLoginRequestNotFound = errors.New("oidcprovider: sign-in request not found, expired or already used")
+
+// LoginRequest is what the login UI needs to know about an AuthRequest.
+type LoginRequest struct {
+	ID        string
+	ClientID  string
+	LoginHint string
+	UILocales []string
+	Prompt    []string
+}
+
+// LoginRequest returns a pending AuthRequest for the login UI. A completed
+// one is not offered again.
+func (p *Provider) LoginRequest(ctx context.Context, id string) (LoginRequest, error) {
+	ar, err := p.storage.requests.get(ctx, id)
+	if errors.Is(err, errAuthRequestNotFound) || (err == nil && ar.Done()) {
+		return LoginRequest{}, ErrLoginRequestNotFound
+	}
+	if err != nil {
+		return LoginRequest{}, err
+	}
+	return LoginRequest{ID: ar.ID, ClientID: ar.ClientID, LoginHint: ar.LoginHint, UILocales: ar.UILocales, Prompt: ar.Prompt}, nil
 }

@@ -229,6 +229,49 @@ func (ns NullKeyStatus) Value() (driver.Value, error) {
 	return string(ns.KeyStatus), nil
 }
 
+type SessionStatus string
+
+const (
+	SessionStatusActive  SessionStatus = "active"
+	SessionStatusRevoked SessionStatus = "revoked"
+	SessionStatusExpired SessionStatus = "expired"
+)
+
+func (e *SessionStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = SessionStatus(s)
+	case string:
+		*e = SessionStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for SessionStatus: %T", src)
+	}
+	return nil
+}
+
+type NullSessionStatus struct {
+	SessionStatus SessionStatus
+	Valid         bool // Valid is true if SessionStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullSessionStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.SessionStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.SessionStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullSessionStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.SessionStatus), nil
+}
+
 type TenantStatus string
 
 const (
@@ -378,6 +421,26 @@ type ClientSecret struct {
 	SecretHash []byte
 	ExpiresAt  pgtype.Timestamptz
 	CreatedAt  pgtype.Timestamptz
+}
+
+type IamSession struct {
+	ID                  uuid.UUID
+	TokenHash           []byte
+	AccountID           uuid.UUID
+	Status              SessionStatus
+	AuthTime            pgtype.Timestamptz
+	Amr                 []string
+	Acr                 string
+	VerifiedIdentifiers []uuid.UUID
+	UserAgent           pgtype.Text
+	Ip                  *netip.Addr
+	DeviceLabel         pgtype.Text
+	LastSeenAt          pgtype.Timestamptz
+	IdleExpiresAt       pgtype.Timestamptz
+	ExpiresAt           pgtype.Timestamptz
+	RevokedAt           pgtype.Timestamptz
+	RevokedReason       pgtype.Text
+	CreatedAt           pgtype.Timestamptz
 }
 
 type OutboxEvent struct {

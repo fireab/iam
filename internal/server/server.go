@@ -53,7 +53,7 @@ type Deps struct {
 	// OIDC serves discovery and the protocol endpoints (/.well-known/,
 	// /oauth/, /oidc/); nil leaves them unmounted.
 	OIDC http.Handler
-	// Login serves the login UI (/login); nil leaves it unmounted.
+	// Login serves the login UI (/login, /login/*); nil leaves it unmounted.
 	Login http.Handler
 }
 
@@ -171,6 +171,7 @@ func NewHandler(deps Deps) http.Handler {
 	}
 	if deps.Login != nil {
 		mux.Handle("/login", deps.Login)
+		mux.Handle("/login/", deps.Login)
 	}
 
 	var h http.Handler = mux

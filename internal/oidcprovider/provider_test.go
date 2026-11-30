@@ -23,7 +23,6 @@ import (
 	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/tenancy"
 	"github.com/fireab/iam/internal/token"
-	"github.com/fireab/iam/internal/web"
 )
 
 type testOP struct {
@@ -91,7 +90,9 @@ func newTestOP(t *testing.T) *testOP {
 		Metrics:   telemetry.NewMetrics(),
 		Readiness: telemetry.NewReadiness(time.Second),
 		OIDC:      provider.Handler(),
-		Login:     http.HandlerFunc(web.LoginPlaceholder),
+		// The login UI (package web) imports this package; a stub stands in
+		// for routing here, and web's own tests drive the real pages.
+		Login: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }),
 	})
 	return &testOP{server: srv, provider: provider, storage: storage, rdb: rdb, clientID: clientID, signer: signer}
 }

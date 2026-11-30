@@ -26,6 +26,7 @@ type Querier interface {
 	DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) error
 	EnsureAuditPartitions(ctx context.Context, monthsAhead int32) error
 	GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
+	GetActiveSessionByTokenHash(ctx context.Context, tokenHash []byte) (IamSession, error)
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
 	GetAuditChainHead(ctx context.Context, chainKey string) (GetAuditChainHeadRow, error)
 	GetClient(ctx context.Context, clientID string) (Client, error)
@@ -43,6 +44,7 @@ type Querier interface {
 	InsertClientSecret(ctx context.Context, arg InsertClientSecretParams) error
 	InsertIdentifier(ctx context.Context, arg InsertIdentifierParams) (AccountIdentifier, error)
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) error
+	InsertSession(ctx context.Context, arg InsertSessionParams) (IamSession, error)
 	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) error
 	InsertTenant(ctx context.Context, arg InsertTenantParams) (Tenant, error)
 	JobLastRun(ctx context.Context, name string) (pgtype.Timestamptz, error)
