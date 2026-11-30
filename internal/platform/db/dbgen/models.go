@@ -393,6 +393,14 @@ type OutboxEvent struct {
 	DeadAt        pgtype.Timestamptz
 }
 
+type PasswordCredential struct {
+	AccountID   uuid.UUID
+	Hash        string
+	LengthAtSet int32
+	MustChange  bool
+	SetAt       pgtype.Timestamptz
+}
+
 type SigningKey struct {
 	ID               uuid.UUID
 	Kid              string

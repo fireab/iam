@@ -33,6 +33,7 @@ type Querier interface {
 	GetClientVersion(ctx context.Context, clientID string) (int64, error)
 	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
+	GetPasswordCredential(ctx context.Context, accountID uuid.UUID) (PasswordCredential, error)
 	GetTenantBySlug(ctx context.Context, slug string) (Tenant, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
@@ -72,6 +73,9 @@ type Querier interface {
 	// The margin covers clock differences between app servers and the database.
 	PurgeUsedClientAssertions(ctx context.Context) (int64, error)
 	RecordJobRun(ctx context.Context, name string) error
+	// Replaces the hash with one made under new parameters, only if the
+	// password was not changed in between.
+	RehashPasswordCredential(ctx context.Context, arg RehashPasswordCredentialParams) (int64, error)
 	// Puts a dead-lettered event back in the queue (03 §9: "can be replayed").
 	ReplayOutboxEvent(ctx context.Context, id uuid.UUID) (int64, error)
 	// The PostgreSQL server version as an integer (160004 = 16.4).
@@ -80,6 +84,7 @@ type Querier interface {
 	SetPrimaryIdentifier(ctx context.Context, arg SetPrimaryIdentifierParams) (int64, error)
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
+	UpsertPasswordCredential(ctx context.Context, arg UpsertPasswordCredentialParams) error
 	// Records a private_key_jwt jti; 0 rows means it was used before.
 	UseClientAssertion(ctx context.Context, arg UseClientAssertionParams) (int64, error)
 }

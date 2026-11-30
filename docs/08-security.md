@@ -17,7 +17,7 @@
 
 | Item | Protection |
 |---|---|
-| Password | argon2id (m=64 MiB, t=3, p=1; tuned to ~75 ms), min length ≥ 8 (Tenant may require more), checked against a breached-password list (k-anonymity HIBP range API or a local list), no composition rules, no forced periodic rotation |
+| Password | argon2id (m=64 MiB, t=3, p=1; tuned to ~75 ms; ~105 ms on a 2024 laptop), stored as a PHC string and rehashed on login when the parameters change; hashing runs on a bounded pool (4 workers, 256 queued, 2 s wait, then "busy"); min length ≥ 8 Unicode characters (Tenant may require more), max 256; no composition rules, no forced periodic rotation. Breached-password check: an embedded list of the most common passwords (always, offline) plus the HIBP range API (only the first 5 hex characters of the SHA-1 leave the IAM, padded responses). **If HIBP is unreachable the check fails open** (the password is accepted on the offline list, `iam_breach_check_errors_total` counts it): a third-party outage must not block password changes. Passwords are NFC-normalised before counting and hashing. A stored hash may ask for at most 4× the current cost (a tampered row cannot exhaust memory). A password change writes `credential.changed` in the same transaction; the session module consumes it to end the Account's other IAM Sessions (M3). Settings: `IAM_ARGON2_MEMORY_KIB`, `IAM_ARGON2_TIME`, `IAM_ARGON2_WORKERS`, `IAM_ARGON2_QUEUE`, `IAM_BREACH_CHECK` (`hibp`, or `local` for the embedded list only; default `local` in dev) |
 | TOTP seed | Envelope-encrypted; ±1 step window; last-used step stored to block reuse |
 | Passkey | Public key only; sign-count regression is flagged; `rp.id` = IAM host |
 | Recovery codes | 10 × 10 characters, hashed, single use |
