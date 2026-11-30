@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/audit"
@@ -40,10 +41,11 @@ const (
 )
 
 type env struct {
-	srv  *httptest.Server
-	d    *dbtest.DB
-	rdb  *redis.Client
-	acct identity.Account
+	clientID string // unique: test databases share one Redis client cache
+	srv      *httptest.Server
+	d        *dbtest.DB
+	rdb      *redis.Client
+	acct     identity.Account
 }
 
 // newEnv runs the whole public handler (provider + login UI) over TLS, so
@@ -64,6 +66,7 @@ func newEnv(t *testing.T, params identity.Argon2Params) *env {
 	ctx := context.Background()
 	system := audit.Actor{Type: audit.ActorSystem}
 
+	cid := clientID + "-" + uuid.NewString()[:8]
 	var acc identity.Account
 	err = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		ten, err := tenancy.CreateTenant(ctx, tx, "login", "Login", system)
@@ -71,9 +74,9 @@ func newEnv(t *testing.T, params identity.Argon2Params) *env {
 			return err
 		}
 		if _, _, err := clients.Create(ctx, tx, clients.NewClient{
-			ClientID: clientID + "-" + strings.ReplaceAll(t.Name(), "/", "-")[:8], Name: "SPA", Type: clients.TypePublic,
+			ClientID: cid, Name: "SPA", Type: clients.TypePublic,
 			AuthMethod: clients.AuthNone, OwnerTenantID: &ten.ID, Development: true,
-			RedirectURIs: []string{redirectURI}, AllowedScopes: []string{"openid", "email"},
+			RedirectURIs: []string{redirectURI}, AllowedScopes: []string{"openid", "email", "offline_access"},
 		}, system); err != nil {
 			return err
 		}
@@ -116,13 +119,16 @@ func newEnv(t *testing.T, params identity.Argon2Params) *env {
 	pc := oidcprovider.ProviderConfig{Issuer: srv.URL}
 	codeKey, _ := keyring.DeriveKey(iamcrypto.PurposeOIDCCode)
 	copy(pc.CryptoKey[:], codeKey)
-	provider, err := oidcprovider.NewProvider(pc, oidcprovider.NewStorage(d.Pool, rdb, registry, auth, signer))
+	sessions := session.NewStore(d.Pool, rdb)
+	provider, err := oidcprovider.NewProvider(pc, oidcprovider.NewStorage(oidcprovider.StorageDeps{
+		Pool: d.Pool, Redis: rdb, Registry: registry, Auth: auth, Signer: signer, Sessions: sessions,
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	csrfKey, _ := keyring.DeriveKey(iamcrypto.PurposeLoginCSRF)
 	login, err := web.NewLogin(web.LoginConfig{
-		Requests: provider, Pool: d.Pool, Passwords: passwords, Sessions: session.NewStore(d.Pool, rdb),
+		Requests: provider, Pool: d.Pool, Passwords: passwords, Sessions: sessions,
 		Issuer: srv.URL, CSRFKey: csrfKey,
 	})
 	if err != nil {
@@ -132,7 +138,7 @@ func newEnv(t *testing.T, params identity.Argon2Params) *env {
 		Metrics: telemetry.NewMetrics(), Readiness: telemetry.NewReadiness(time.Second),
 		OIDC: provider.Handler(), Login: login.Handler(),
 	})
-	return &env{srv: srv, d: d, rdb: rdb, acct: acc}
+	return &env{clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc}
 }
 
 // browser is a client with cookies that does not follow redirects.
@@ -185,9 +191,8 @@ func (b *browser) do(t *testing.T, method, path string, form url.Values, mutate 
 // start runs /oauth/authorize and returns the sign-in request ID.
 func (b *browser) start(t *testing.T, extra url.Values) string {
 	t.Helper()
-	cid := clientID + "-" + strings.ReplaceAll(t.Name(), "/", "-")[:8]
 	q := url.Values{
-		"response_type": {"code"}, "client_id": {cid}, "redirect_uri": {redirectURI},
+		"response_type": {"code"}, "client_id": {b.e.clientID}, "redirect_uri": {redirectURI},
 		"scope": {"openid email"}, "state": {"st-1"}, "nonce": {"n-1"},
 		"code_challenge": {"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"}, "code_challenge_method": {"S256"},
 	}

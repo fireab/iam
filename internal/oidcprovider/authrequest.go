@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	goredis "github.com/redis/go-redis/v9"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
@@ -49,10 +50,11 @@ type authRequest struct {
 	UILocales           []string                 `json:"ui_locales,omitempty"`
 
 	// Set when the login finishes (Complete).
-	Subject  string    `json:"subject,omitempty"`
-	AuthTime time.Time `json:"auth_time,omitzero"`
-	AMR      []string  `json:"amr,omitempty"`
-	ACR      string    `json:"acr,omitempty"`
+	Subject   string    `json:"subject,omitempty"`
+	SessionID uuid.UUID `json:"session_id,omitzero"`
+	AuthTime  time.Time `json:"auth_time,omitzero"`
+	AMR       []string  `json:"amr,omitempty"`
+	ACR       string    `json:"acr,omitempty"`
 
 	// CodeIssued is set when the callback issues the code: one code per
 	// request, so a replayed callback cannot mint a second one.
@@ -106,10 +108,11 @@ func localeTags(l oidc.Locales) []string {
 
 // Login is the result of a finished login, recorded with Complete.
 type Login struct {
-	Subject  string // the Account ID
-	AuthTime time.Time
-	AMR      []string // e.g. ["pwd"]
-	ACR      string
+	Subject   string    // identity.Subject of the Account
+	SessionID uuid.UUID // the IAM Session the login created or reused
+	AuthTime  time.Time
+	AMR       []string // e.g. ["pwd"]
+	ACR       string
 }
 
 // authRequests stores AuthRequests and authorization codes in Redis.
@@ -162,14 +165,14 @@ func (s *authRequests) get(ctx context.Context, id string) (*authRequest, error)
 // complete records the finished login. A request is completed once; a
 // second login for the same request (another tab, a replay) is refused.
 func (s *authRequests) complete(ctx context.Context, id string, l Login) error {
-	if l.Subject == "" {
-		return errors.New("oidcprovider: login without subject")
+	if l.Subject == "" || l.SessionID == uuid.Nil {
+		return errors.New("oidcprovider: login without subject or session")
 	}
 	return s.update(ctx, id, func(ar *authRequest, remaining time.Duration) (time.Duration, error) {
 		if ar.Done() {
 			return 0, errAlreadyCompleted
 		}
-		ar.Subject, ar.AuthTime, ar.AMR, ar.ACR = l.Subject, l.AuthTime, l.AMR, l.ACR
+		ar.Subject, ar.SessionID, ar.AuthTime, ar.AMR, ar.ACR = l.Subject, l.SessionID, l.AuthTime, l.AMR, l.ACR
 		return remaining, nil
 	})
 }

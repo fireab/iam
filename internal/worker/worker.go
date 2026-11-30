@@ -70,6 +70,7 @@ var unconsumedEventTypes = []string{
 	"client.created", "client.updated", "client.secret_reset",
 	"credential.changed",
 	"login.succeeded", "login.failed",
+	"security.refresh_reuse_detected",
 }
 
 // acknowledge marks an event delivered without doing anything.

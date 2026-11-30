@@ -214,9 +214,21 @@ type localSigner struct {
 }
 
 func (s *localSigner) Sign(ctx context.Context, payload []byte) (string, error) {
+	return SignWithType(ctx, s, TypeJWT, payload)
+}
+
+// Token types for the JWS typ header.
+const (
+	TypeJWT         = "JWT"
+	TypeAccessToken = "at+jwt" // RFC 9068 JWT access tokens
+)
+
+// SignWithType signs payload as a compact JWS with the active key, its kid
+// and the given typ header, through s (the key never leaves the Signer).
+func SignWithType(ctx context.Context, s Signer, typ string, payload []byte) (string, error) {
 	signer, err := jose.NewSigner(
 		jose.SigningKey{Algorithm: s.Algorithm(), Key: OpaqueSigner(ctx, s)},
-		(&jose.SignerOptions{}).WithType("JWT").WithHeader(jose.HeaderKey("kid"), s.kid),
+		(&jose.SignerOptions{}).WithType(jose.ContentType(typ)).WithHeader(jose.HeaderKey("kid"), s.KeyID()),
 	)
 	if err != nil {
 		return "", fmt.Errorf("sign: %w", err)

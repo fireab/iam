@@ -21,6 +21,7 @@ import (
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/platform/telemetry"
 	"github.com/fireab/iam/internal/server"
+	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
 	"github.com/fireab/iam/internal/token"
 )
@@ -77,7 +78,7 @@ func newTestOP(t *testing.T) *testOP {
 
 	registry := clients.NewRegistry(d.Pool, rdb)
 	auth, _ := clients.NewAuthenticator(registry, d.Pool, srv.URL+TokenPath, srv.URL)
-	storage := NewStorage(d.Pool, rdb, registry, auth, signer)
+	storage := NewStorage(StorageDeps{Pool: d.Pool, Redis: rdb, Registry: registry, Auth: auth, Signer: signer, Sessions: session.NewStore(d.Pool, rdb)})
 	cfg := ProviderConfig{Issuer: srv.URL, AllowInsecure: true}
 	key, _ := keyring.DeriveKey(iamcrypto.PurposeOIDCCode)
 	copy(cfg.CryptoKey[:], key)
@@ -145,7 +146,7 @@ func TestAuthorizeLoginCallbackCode(t *testing.T) {
 
 	// 2. The login UI completes the request and redirects to the callback.
 	accountID := uuid.NewString()
-	callback, err := o.provider.CompleteLogin(ctx, id, Login{Subject: accountID, AuthTime: time.Now(), AMR: []string{"pwd"}})
+	callback, err := o.provider.CompleteLogin(ctx, id, Login{Subject: accountID, SessionID: uuid.New(), AuthTime: time.Now(), AMR: []string{"pwd"}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -423,6 +423,20 @@ type ClientSecret struct {
 	CreatedAt  pgtype.Timestamptz
 }
 
+type Grant struct {
+	ID            uuid.UUID
+	SessionID     uuid.UUID
+	AccountID     uuid.UUID
+	ClientID      uuid.UUID
+	TenantID      uuid.UUID
+	Scopes        []string
+	Status        SessionStatus
+	ExpiresAt     pgtype.Timestamptz
+	RevokedAt     pgtype.Timestamptz
+	RevokedReason pgtype.Text
+	CreatedAt     pgtype.Timestamptz
+}
+
 type IamSession struct {
 	ID                  uuid.UUID
 	TokenHash           []byte
@@ -462,6 +476,19 @@ type PasswordCredential struct {
 	LengthAtSet int32
 	MustChange  bool
 	SetAt       pgtype.Timestamptz
+}
+
+type RefreshToken struct {
+	ID            uuid.UUID
+	GrantID       uuid.UUID
+	TenantID      uuid.UUID
+	TokenHash     []byte
+	ParentID      uuid.NullUUID
+	UsedAt        pgtype.Timestamptz
+	RevokedAt     pgtype.Timestamptz
+	ExpiresAt     pgtype.Timestamptz
+	IdleExpiresAt pgtype.Timestamptz
+	CreatedAt     pgtype.Timestamptz
 }
 
 type SigningKey struct {

@@ -46,6 +46,7 @@ type Session struct {
 
 // New describes a session to create after a successful login.
 type New struct {
+	ID        uuid.UUID // optional: chosen by the caller so it can be referenced first
 	AccountID uuid.UUID
 	AuthTime  time.Time
 	AMR       []string // e.g. ["pwd"]
@@ -76,8 +77,11 @@ func (s *Store) Create(ctx context.Context, tx pgx.Tx, in New) (Session, string,
 	_, _ = rand.Read(raw) // crypto/rand.Read never fails (Go 1.24+)
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	now := s.now()
+	if in.ID == uuid.Nil {
+		in.ID = uuid.Must(uuid.NewV7())
+	}
 	row, err := dbgen.New(tx).InsertSession(ctx, dbgen.InsertSessionParams{
-		ID: uuid.Must(uuid.NewV7()), TokenHash: tokenHash(token), AccountID: in.AccountID,
+		ID: in.ID, TokenHash: tokenHash(token), AccountID: in.AccountID,
 		AuthTime: ts(in.AuthTime), Amr: in.AMR, Acr: in.ACR,
 		UserAgent: pgtype.Text{String: in.UserAgent, Valid: in.UserAgent != ""}, Ip: in.IP,
 		IdleExpiresAt: ts(now.Add(IdleTimeout)), ExpiresAt: ts(now.Add(AbsoluteLifetime)),
@@ -151,3 +155,6 @@ func fromRow(r dbgen.IamSession) Session {
 		IdleUntil: r.IdleExpiresAt.Time, ExpiresAt: r.ExpiresAt.Time,
 	}
 }
+
+// pgTextReuse is the revoked_reason of a Grant revoked for refresh reuse.
+var pgTextReuse = pgtype.Text{String: "refresh_token_reuse", Valid: true}

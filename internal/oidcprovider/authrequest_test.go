@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 
 	"github.com/fireab/iam/internal/platform/config"
@@ -59,11 +60,11 @@ func TestAuthRequestLifecycle(t *testing.T) {
 	if err := s.saveCode(ctx, ar.ID, "code-0"); !errors.Is(err, errNotDone) {
 		t.Fatalf("code before login: %v", err)
 	}
-	login := Login{Subject: "acc-1", AuthTime: time.Now(), AMR: []string{"pwd"}}
+	login := Login{SessionID: uuid.New(), Subject: "acc-1", AuthTime: time.Now(), AMR: []string{"pwd"}}
 	if err := s.complete(ctx, ar.ID, login); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.complete(ctx, ar.ID, Login{Subject: "acc-2"}); err == nil {
+	if err := s.complete(ctx, ar.ID, Login{SessionID: uuid.New(), Subject: "acc-2"}); err == nil {
 		t.Fatal("request completed twice")
 	}
 	// Completing keeps the original 10-minute deadline.
@@ -115,7 +116,7 @@ func TestCodeNeverExtendsTheRequest(t *testing.T) {
 	ar, _ := s.create(ctx, sampleRequest())
 	// Ten seconds left of the request's ten minutes.
 	rdb.Expire(ctx, redis.AuthRequestKey(ar.ID), 10*time.Second)
-	if err := s.complete(ctx, ar.ID, Login{Subject: "acc-1"}); err != nil {
+	if err := s.complete(ctx, ar.ID, Login{SessionID: uuid.New(), Subject: "acc-1"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.saveCode(ctx, ar.ID, "late-code"); err != nil {
@@ -137,12 +138,12 @@ func TestAuthRequestAndCodeExpire(t *testing.T) {
 	if _, err := s.get(ctx, ar.ID); !errors.Is(err, errAuthRequestNotFound) {
 		t.Fatalf("expired request: %v", err)
 	}
-	if err := s.complete(ctx, ar.ID, Login{Subject: "acc-1"}); !errors.Is(err, errAuthRequestNotFound) {
+	if err := s.complete(ctx, ar.ID, Login{SessionID: uuid.New(), Subject: "acc-1"}); !errors.Is(err, errAuthRequestNotFound) {
 		t.Fatalf("complete expired request: %v", err)
 	}
 
 	ar2, _ := s.create(ctx, sampleRequest())
-	_ = s.complete(ctx, ar2.ID, Login{Subject: "acc-1"})
+	_ = s.complete(ctx, ar2.ID, Login{SessionID: uuid.New(), Subject: "acc-1"})
 	if err := s.saveCode(ctx, ar2.ID, "code-x"); err != nil {
 		t.Fatal(err)
 	}

@@ -149,11 +149,13 @@ For `client_credentials`: `sub` = the Service Client ID, `tenant_id` = its Tenan
 
 **`tenant_id` is mandatory in every access token.** Resource servers must verify it (see [10-integration-guide.md](10-integration-guide.md)).
 
+Implementation notes (M1): `aud` is the `client_id` until `resource` arrives; the access token also carries `scope`, `sid`, `auth_time`, `amr` (and `acr` when set). zitadel/oidc signs every JWT with `typ: JWT`, so the token endpoint re-signs the access token's payload with `typ: at+jwt` through the same `Signer`. Every token response has `Cache-Control: no-store`. Token issuance is audited (`token.issued`).
+
 ### Refresh token
 
-- Opaque random value of 256 bits. Only its SHA-256 hash is stored.
+- Opaque: `rt1.<tenant id>.<256 random bits>` (base64url). The Tenant part lets the token find its row under row-level security; it is not secret. Only the SHA-256 of the whole value is stored. Issued only when `offline_access` is granted.
 - Bound to *(IAM Session, Client, Tenant)*, which is one **Grant**.
-- Rotated on every use. Presenting an already-used refresh token revokes the whole token family and emits `security.refresh_reuse_detected`.
+- Rotated on every use (row lock). Presenting an already-used refresh token revokes the whole Grant and all its tokens and emits `security.refresh_reuse_detected` (audit + outbox). Two concurrent uses of one token: exactly one succeeds, the other counts as reuse.
 - Lifetime and idle timeout come from policy (default 30 d / 7 d).
 
 ### Signing
