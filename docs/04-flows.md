@@ -132,8 +132,10 @@ sequenceDiagram
     IAM->>DB: mark used, insert new token (same family), touch Grant
     IAM->>IAM: re-check Membership active, Client enabled for Tenant, Policy lifetimes
     IAM-->>RP: new access_token + new refresh_token
+  else token used within the last 2 s (concurrent use, e.g. two tabs)
+    IAM-->>RP: 400 invalid_grant (nothing revoked)
   else token already used (replay)
-    IAM->>DB: revoke whole family + Grant
+    IAM->>DB: revoke whole family + Grant + IAM Session
     IAM->>DB: audit + outbox security.refresh_reuse_detected
     IAM-->>RP: 400 invalid_grant
   else expired / revoked
@@ -142,6 +144,8 @@ sequenceDiagram
 ```
 
 Role changes take effect at the next refresh (at most one access-token TTL later), or immediately for Clients that use introspection.
+
+The token must belong to the authenticated Client before any of this runs: another Client presenting it gets `invalid_grant` and nothing is revoked. A revoked Grant is never revived; the owner signs in again (new IAM Session, new Grant). With `offline_access`, refresh outlives the browser session's idle and absolute timeouts; revoking the IAM Session ends it. M1 re-checks the Client and the Grant; Memberships join in M2 and Policy lifetimes in M3.
 
 ---
 

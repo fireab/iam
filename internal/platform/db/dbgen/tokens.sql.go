@@ -12,11 +12,74 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getRefreshToken = `-- name: GetRefreshToken :one
+SELECT rt.id, rt.grant_id, rt.used_at, rt.revoked_at, rt.expires_at, rt.idle_expires_at,
+       g.status AS grant_status, g.expires_at AS grant_expires_at, g.scopes, g.account_id, g.session_id, g.tenant_id,
+       c.client_id AS client_public_id, c.enabled AS client_enabled,
+       s.auth_time, s.amr, s.acr, s.status AS session_status, s.token_hash AS session_token_hash
+FROM refresh_tokens rt
+JOIN grants g ON g.id = rt.grant_id
+JOIN clients c ON c.id = g.client_id
+JOIN iam_sessions s ON s.id = g.session_id
+WHERE rt.token_hash = $1
+`
+
+type GetRefreshTokenRow struct {
+	ID               uuid.UUID
+	GrantID          uuid.UUID
+	UsedAt           pgtype.Timestamptz
+	RevokedAt        pgtype.Timestamptz
+	ExpiresAt        pgtype.Timestamptz
+	IdleExpiresAt    pgtype.Timestamptz
+	GrantStatus      SessionStatus
+	GrantExpiresAt   pgtype.Timestamptz
+	Scopes           []string
+	AccountID        uuid.UUID
+	SessionID        uuid.UUID
+	TenantID         uuid.UUID
+	ClientPublicID   string
+	ClientEnabled    bool
+	AuthTime         pgtype.Timestamptz
+	Amr              []string
+	Acr              string
+	SessionStatus    SessionStatus
+	SessionTokenHash []byte
+}
+
+// The token with its Grant, Client and IAM Session, read only (lookup
+// before the Client is bound).
+func (q *Queries) GetRefreshToken(ctx context.Context, tokenHash []byte) (GetRefreshTokenRow, error) {
+	row := q.db.QueryRow(ctx, getRefreshToken, tokenHash)
+	var i GetRefreshTokenRow
+	err := row.Scan(
+		&i.ID,
+		&i.GrantID,
+		&i.UsedAt,
+		&i.RevokedAt,
+		&i.ExpiresAt,
+		&i.IdleExpiresAt,
+		&i.GrantStatus,
+		&i.GrantExpiresAt,
+		&i.Scopes,
+		&i.AccountID,
+		&i.SessionID,
+		&i.TenantID,
+		&i.ClientPublicID,
+		&i.ClientEnabled,
+		&i.AuthTime,
+		&i.Amr,
+		&i.Acr,
+		&i.SessionStatus,
+		&i.SessionTokenHash,
+	)
+	return i, err
+}
+
 const getRefreshTokenForUpdate = `-- name: GetRefreshTokenForUpdate :one
 SELECT rt.id, rt.grant_id, rt.used_at, rt.revoked_at, rt.expires_at, rt.idle_expires_at,
-       g.status AS grant_status, g.scopes, g.account_id, g.session_id, g.tenant_id,
-       c.client_id AS client_public_id,
-       s.auth_time, s.amr, s.acr, s.status AS session_status
+       g.status AS grant_status, g.expires_at AS grant_expires_at, g.scopes, g.account_id, g.session_id, g.tenant_id,
+       c.client_id AS client_public_id, c.enabled AS client_enabled,
+       s.auth_time, s.amr, s.acr, s.status AS session_status, s.token_hash AS session_token_hash
 FROM refresh_tokens rt
 JOIN grants g ON g.id = rt.grant_id
 JOIN clients c ON c.id = g.client_id
@@ -26,25 +89,28 @@ FOR UPDATE OF rt
 `
 
 type GetRefreshTokenForUpdateRow struct {
-	ID             uuid.UUID
-	GrantID        uuid.UUID
-	UsedAt         pgtype.Timestamptz
-	RevokedAt      pgtype.Timestamptz
-	ExpiresAt      pgtype.Timestamptz
-	IdleExpiresAt  pgtype.Timestamptz
-	GrantStatus    SessionStatus
-	Scopes         []string
-	AccountID      uuid.UUID
-	SessionID      uuid.UUID
-	TenantID       uuid.UUID
-	ClientPublicID string
-	AuthTime       pgtype.Timestamptz
-	Amr            []string
-	Acr            string
-	SessionStatus  SessionStatus
+	ID               uuid.UUID
+	GrantID          uuid.UUID
+	UsedAt           pgtype.Timestamptz
+	RevokedAt        pgtype.Timestamptz
+	ExpiresAt        pgtype.Timestamptz
+	IdleExpiresAt    pgtype.Timestamptz
+	GrantStatus      SessionStatus
+	GrantExpiresAt   pgtype.Timestamptz
+	Scopes           []string
+	AccountID        uuid.UUID
+	SessionID        uuid.UUID
+	TenantID         uuid.UUID
+	ClientPublicID   string
+	ClientEnabled    bool
+	AuthTime         pgtype.Timestamptz
+	Amr              []string
+	Acr              string
+	SessionStatus    SessionStatus
+	SessionTokenHash []byte
 }
 
-// The token and its Grant and IAM Session, locked for rotation.
+// The same, locked for rotation.
 func (q *Queries) GetRefreshTokenForUpdate(ctx context.Context, tokenHash []byte) (GetRefreshTokenForUpdateRow, error) {
 	row := q.db.QueryRow(ctx, getRefreshTokenForUpdate, tokenHash)
 	var i GetRefreshTokenForUpdateRow
@@ -56,15 +122,18 @@ func (q *Queries) GetRefreshTokenForUpdate(ctx context.Context, tokenHash []byte
 		&i.ExpiresAt,
 		&i.IdleExpiresAt,
 		&i.GrantStatus,
+		&i.GrantExpiresAt,
 		&i.Scopes,
 		&i.AccountID,
 		&i.SessionID,
 		&i.TenantID,
 		&i.ClientPublicID,
+		&i.ClientEnabled,
 		&i.AuthTime,
 		&i.Amr,
 		&i.Acr,
 		&i.SessionStatus,
+		&i.SessionTokenHash,
 	)
 	return i, err
 }
@@ -134,13 +203,38 @@ func (q *Queries) RevokeGrantRefreshTokens(ctx context.Context, grantID uuid.UUI
 	return result.RowsAffected(), nil
 }
 
+const revokeSession = `-- name: RevokeSession :exec
+UPDATE iam_sessions SET status = 'revoked', revoked_at = now(), revoked_reason = $1
+WHERE id = $2 AND status = 'active'
+`
+
+type RevokeSessionParams struct {
+	Reason pgtype.Text
+	ID     uuid.UUID
+}
+
+// Ends an IAM Session (here: refresh token reuse, docs/04 F5).
+func (q *Queries) RevokeSession(ctx context.Context, arg RevokeSessionParams) error {
+	_, err := q.db.Exec(ctx, revokeSession, arg.Reason, arg.ID)
+	return err
+}
+
+const touchGrant = `-- name: TouchGrant :exec
+UPDATE grants SET last_used_at = now() WHERE id = $1
+`
+
+func (q *Queries) TouchGrant(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, touchGrant, id)
+	return err
+}
+
 const upsertGrant = `-- name: UpsertGrant :one
 INSERT INTO grants (id, session_id, account_id, client_id, tenant_id, scopes, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (session_id, client_id, tenant_id) DO UPDATE
-SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at,
-    status = 'active', revoked_at = NULL, revoked_reason = NULL
-RETURNING id, session_id, account_id, client_id, tenant_id, scopes, status, expires_at, revoked_at, revoked_reason, created_at
+SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, last_used_at = now()
+WHERE grants.status = 'active'
+RETURNING id, session_id, account_id, client_id, tenant_id, scopes, status, expires_at, revoked_at, revoked_reason, last_used_at, created_at
 `
 
 type UpsertGrantParams struct {
@@ -153,8 +247,9 @@ type UpsertGrantParams struct {
 	ExpiresAt pgtype.Timestamptz
 }
 
-// One Grant per (IAM Session, Client, Tenant): a new login of the same
-// session to the same Client refreshes it.
+// One Grant per (IAM Session, Client, Tenant): a new code exchange of the
+// same session for the same Client renews it. A revoked Grant is never
+// revived (no row comes back): its session must sign in again.
 func (q *Queries) UpsertGrant(ctx context.Context, arg UpsertGrantParams) (Grant, error) {
 	row := q.db.QueryRow(ctx, upsertGrant,
 		arg.ID,
@@ -177,6 +272,7 @@ func (q *Queries) UpsertGrant(ctx context.Context, arg UpsertGrantParams) (Grant
 		&i.ExpiresAt,
 		&i.RevokedAt,
 		&i.RevokedReason,
+		&i.LastUsedAt,
 		&i.CreatedAt,
 	)
 	return i, err

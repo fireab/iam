@@ -149,13 +149,13 @@ For `client_credentials`: `sub` = the Service Client ID, `tenant_id` = its Tenan
 
 **`tenant_id` is mandatory in every access token.** Resource servers must verify it (see [10-integration-guide.md](10-integration-guide.md)).
 
-Implementation notes (M1): `aud` is the `client_id` until `resource` arrives; the access token also carries `scope`, `sid`, `auth_time`, `amr` (and `acr` when set). zitadel/oidc signs every JWT with `typ: JWT`, so the token endpoint re-signs the access token's payload with `typ: at+jwt` through the same `Signer`. Every token response has `Cache-Control: no-store`. Token issuance is audited (`token.issued`).
+Implementation notes (M1): `aud` is the `client_id` until `resource` arrives; the access token also carries `scope`, `sid`, `auth_time`, `amr` (and `acr` when set). zitadel/oidc signs every JWT with `typ: JWT`, so the token endpoint re-signs the access token's payload with `typ: at+jwt` through the same `Signer`, and then the ID token too, with its `at_hash` recomputed over the returned access token. The ID token carries `sid` (and after a refresh `auth_time`, `amr`, `acr`). Every token response has `Cache-Control: no-store`. Token issuance is audited (`token.issued`).
 
 ### Refresh token
 
 - Opaque: `rt1.<tenant id>.<256 random bits>` (base64url). The Tenant part lets the token find its row under row-level security; it is not secret. Only the SHA-256 of the whole value is stored. Issued only when `offline_access` is granted.
 - Bound to *(IAM Session, Client, Tenant)*, which is one **Grant**.
-- Rotated on every use (row lock). Presenting an already-used refresh token revokes the whole Grant and all its tokens and emits `security.refresh_reuse_detected` (audit + outbox). Two concurrent uses of one token: exactly one succeeds, the other counts as reuse.
+- Rotated on every use (row lock). Presenting an already-used refresh token revokes the whole Grant, all its tokens and the IAM Session, and emits `security.refresh_reuse_detected` (audit + outbox). Two concurrent uses of one token (within 2 s): exactly one succeeds, the other gets `invalid_grant` and nothing is revoked (F5).
 - Lifetime and idle timeout come from policy (default 30 d / 7 d).
 
 ### Signing

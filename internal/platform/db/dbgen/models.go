@@ -434,6 +434,7 @@ type Grant struct {
 	ExpiresAt     pgtype.Timestamptz
 	RevokedAt     pgtype.Timestamptz
 	RevokedReason pgtype.Text
+	LastUsedAt    pgtype.Timestamptz
 	CreatedAt     pgtype.Timestamptz
 }
 

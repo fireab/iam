@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -13,10 +14,15 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/oidcprovider"
+	"github.com/fireab/iam/internal/tenancy"
+	"github.com/fireab/iam/internal/token"
 )
 
 // RFC 7636 appendix B: this verifier matches the challenge start() sends.
@@ -50,6 +56,7 @@ func (b *browser) code(t *testing.T, scope string) string {
 
 type tokenResponse struct {
 	status       int
+	cacheControl string
 	Error        string `json:"error"`
 	AccessToken  string `json:"access_token"`
 	IDToken      string `json:"id_token"`
@@ -60,15 +67,31 @@ type tokenResponse struct {
 
 func (b *browser) token(t *testing.T, form url.Values) tokenResponse {
 	t.Helper()
-	form.Set("client_id", b.clientID(t))
-	r := b.do(t, "POST", oidcprovider.TokenPath, form, func(r *http.Request) { r.Header.Del("Origin") })
-	var tr tokenResponse
-	_ = json.Unmarshal([]byte(r.body), &tr)
-	tr.status = r.status
-	if r.status == http.StatusOK && r.header.Get("Cache-Control") != "no-store" {
-		t.Errorf("token response Cache-Control = %q", r.header.Get("Cache-Control"))
+	tr, err := b.tokenAs(b.e.clientID, form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.status == http.StatusOK && tr.cacheControl != "no-store" {
+		t.Errorf("token response Cache-Control = %q", tr.cacheControl)
 	}
 	return tr
+}
+
+// tokenAs posts to the token endpoint as clientID. It never calls t.Fatal,
+// so goroutines can use it.
+func (b *browser) tokenAs(clientID string, form url.Values) (tokenResponse, error) {
+	form.Set("client_id", clientID)
+	req, _ := http.NewRequest("POST", b.e.srv.URL+oidcprovider.TokenPath, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := b.c.Do(req)
+	if err != nil {
+		return tokenResponse{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var tr tokenResponse
+	_ = json.NewDecoder(resp.Body).Decode(&tr)
+	tr.status, tr.cacheControl = resp.StatusCode, resp.Header.Get("Cache-Control")
+	return tr, nil
 }
 
 func (b *browser) exchange(t *testing.T, code string) tokenResponse {
@@ -143,6 +166,12 @@ func TestCodeExchange(t *testing.T) {
 		id["nonce"] != "n-1" || id["sub"] != sub || id["auth_time"] == nil || !slices.Contains(toStrings(id["amr"]), "pwd") {
 		t.Errorf("id token (typ %q) claims = %v", idTyp, id)
 	}
+	if id["at_hash"] != token.AccessTokenHash(tr.AccessToken) {
+		t.Errorf("id token at_hash %v does not match the returned access token", id["at_hash"])
+	}
+	if id["sid"] == nil || id["sid"] != at["sid"] {
+		t.Errorf("id token sid %v, access token sid %v", id["sid"], at["sid"])
+	}
 	if exp, iat := id["exp"].(float64), id["iat"].(float64); exp-iat > 5*60+5 {
 		t.Errorf("id token lifetime %v s, want 5 min", exp-iat)
 	}
@@ -213,12 +242,29 @@ func TestRefreshRotationAndReuse(t *testing.T) {
 	if typ, at := e.verify(t, second.AccessToken); typ != "at+jwt" || at["sub"] != identity.Subject(e.acct.ID) {
 		t.Errorf("refreshed access token typ %q claims %v", typ, at)
 	}
+	if _, id := e.verify(t, second.IDToken); id["sid"] == nil || id["auth_time"] == nil || id["at_hash"] != token.AccessTokenHash(second.AccessToken) {
+		t.Errorf("refreshed id token claims %v", id)
+	}
 	third := b.refresh(t, second.RefreshToken)
 	if third.status != http.StatusOK {
 		t.Fatalf("second refresh = %+v", third)
 	}
 
-	// docs/04 F5: presenting a used token revokes the whole family.
+	// Another Client presenting this Grant's used token is refused before
+	// anything happens: replay detection runs only after client binding.
+	otherID := e.otherClient(t)
+	if r, err := b.tokenAs(otherID, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {first.RefreshToken}}); err != nil || r.status == http.StatusOK {
+		t.Fatalf("other client's refresh = %+v %v", r, err)
+	}
+	if r := b.refresh(t, third.RefreshToken); r.status != http.StatusOK {
+		t.Fatalf("family revoked by another client's attempt: %+v", r)
+	} else {
+		third = r
+	}
+
+	// docs/04 F5: presenting a used token (after the concurrency leeway)
+	// revokes the whole family, the Grant and the IAM Session.
+	time.Sleep(2100 * time.Millisecond)
 	if r := b.refresh(t, first.RefreshToken); r.Error != "invalid_grant" {
 		t.Fatalf("reused token: %d %q", r.status, r.Error)
 	}
@@ -235,6 +281,11 @@ func TestRefreshRotationAndReuse(t *testing.T) {
 		if grants != 1 || live != 0 || audits != 1 || events != 1 {
 			t.Errorf("revoked grants=%d live tokens=%d audit=%d outbox=%d", grants, live, audits, events)
 		}
+		var sessions int
+		_ = tx.QueryRow(ctx, `SELECT count(*) FROM iam_sessions WHERE account_id = $1 AND status = 'revoked' AND revoked_reason = 'refresh_token_reuse'`, e.acct.ID).Scan(&sessions)
+		if sessions != 1 {
+			t.Errorf("%d revoked sessions, want 1", sessions)
+		}
 		var hashes int
 		_ = tx.QueryRow(ctx, `SELECT count(*) FROM refresh_tokens WHERE strpos(encode(token_hash, 'escape'), $1) > 0`, first.RefreshToken).Scan(&hashes)
 		if hashes != 0 {
@@ -242,6 +293,15 @@ func TestRefreshRotationAndReuse(t *testing.T) {
 		}
 		return nil
 	})
+	// The revoked session is not reused: the browser signs in again, and
+	// the new session gets a new Grant.
+	id := b.start(t, nil)
+	if r := b.do(t, "GET", "/login?authRequest="+id, nil, nil); r.status != http.StatusOK {
+		t.Fatalf("login after reuse revocation = %d, want the form", r.status)
+	}
+	if r := b.exchange(t, b.code(t, "openid email offline_access")); r.status != http.StatusOK {
+		t.Fatalf("new login after revocation: %+v", r)
+	}
 }
 
 func TestConcurrentRefreshOneWinner(t *testing.T) {
@@ -252,13 +312,20 @@ func TestConcurrentRefreshOneWinner(t *testing.T) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	ok := 0
+	var winner string
 	for range 8 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if r := b.refresh(t, rt); r.status == http.StatusOK {
+			r, err := b.tokenAs(e.clientID, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {rt}})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if r.status == http.StatusOK {
 				mu.Lock()
 				ok++
+				winner = r.RefreshToken
 				mu.Unlock()
 			}
 		}()
@@ -267,11 +334,24 @@ func TestConcurrentRefreshOneWinner(t *testing.T) {
 	if ok != 1 {
 		t.Fatalf("%d concurrent refreshes of one token succeeded, want exactly 1", ok)
 	}
+	// Losing a race is not a replay: nothing was revoked.
+	if r := b.refresh(t, winner); r.status != http.StatusOK {
+		t.Fatalf("winner's token after the race = %+v", r)
+	}
+	ctx := context.Background()
+	_ = e.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		var n int
+		_ = tx.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action = 'security.refresh_reuse_detected'`).Scan(&n)
+		if n != 0 {
+			t.Errorf("%d reuse detections for a concurrent race", n)
+		}
+		return nil
+	})
 }
 
 func TestTokenLatency(t *testing.T) {
-	if testing.Short() {
-		t.Skip("timing test")
+	if testing.Short() || os.Getenv("CI") != "" {
+		t.Skip("timing test: local benchmark only")
 	}
 	e := newEnv(t, fastArgon2)
 	b := e.browser(t)
@@ -292,4 +372,26 @@ func TestTokenLatency(t *testing.T) {
 	if p99 > 50*time.Millisecond {
 		t.Errorf("p99 %v, want < 50 ms", p99)
 	}
+}
+
+// otherClient registers a second public Client in the test Tenant.
+func (e *env) otherClient(t *testing.T) string {
+	t.Helper()
+	ctx := context.Background()
+	id := "other-" + uuid.NewString()[:8]
+	err := e.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		ten, err := tenancy.GetBySlug(ctx, tx, "login")
+		if err != nil {
+			return err
+		}
+		_, _, err = clients.Create(ctx, tx, clients.NewClient{
+			ClientID: id, Name: "Other", Type: clients.TypePublic, AuthMethod: clients.AuthNone, OwnerTenantID: &ten.ID,
+			Development: true, RedirectURIs: []string{redirectURI}, AllowedScopes: []string{"openid", "offline_access"},
+		}, audit.Actor{Type: audit.ActorSystem})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

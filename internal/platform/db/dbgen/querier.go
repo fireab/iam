@@ -35,7 +35,10 @@ type Querier interface {
 	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
 	GetPasswordCredential(ctx context.Context, accountID uuid.UUID) (PasswordCredential, error)
-	// The token and its Grant and IAM Session, locked for rotation.
+	// The token with its Grant, Client and IAM Session, read only (lookup
+	// before the Client is bound).
+	GetRefreshToken(ctx context.Context, tokenHash []byte) (GetRefreshTokenRow, error)
+	// The same, locked for rotation.
 	GetRefreshTokenForUpdate(ctx context.Context, tokenHash []byte) (GetRefreshTokenForUpdateRow, error)
 	GetTenantBySlug(ctx context.Context, slug string) (Tenant, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
@@ -86,14 +89,18 @@ type Querier interface {
 	ReplayOutboxEvent(ctx context.Context, id uuid.UUID) (int64, error)
 	RevokeGrant(ctx context.Context, arg RevokeGrantParams) error
 	RevokeGrantRefreshTokens(ctx context.Context, grantID uuid.UUID) (int64, error)
+	// Ends an IAM Session (here: refresh token reuse, docs/04 F5).
+	RevokeSession(ctx context.Context, arg RevokeSessionParams) error
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
 	// Only a verified Identifier can become primary.
 	SetPrimaryIdentifier(ctx context.Context, arg SetPrimaryIdentifierParams) (int64, error)
+	TouchGrant(ctx context.Context, id uuid.UUID) error
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
-	// One Grant per (IAM Session, Client, Tenant): a new login of the same
-	// session to the same Client refreshes it.
+	// One Grant per (IAM Session, Client, Tenant): a new code exchange of the
+	// same session for the same Client renews it. A revoked Grant is never
+	// revived (no row comes back): its session must sign in again.
 	UpsertGrant(ctx context.Context, arg UpsertGrantParams) (Grant, error)
 	UpsertPasswordCredential(ctx context.Context, arg UpsertPasswordCredentialParams) error
 	// Records a private_key_jwt jti; 0 rows means it was used before.

@@ -15,6 +15,7 @@ CREATE TABLE grants (
   expires_at     timestamptz NOT NULL,
   revoked_at     timestamptz,
   revoked_reason text,
+  last_used_at   timestamptz NOT NULL DEFAULT now(),  -- touched on every refresh
   created_at     timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT grants_session_client_tenant UNIQUE (session_id, client_id, tenant_id)
 );

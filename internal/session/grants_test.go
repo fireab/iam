@@ -21,8 +21,8 @@ func TestRefreshTokenFormat(t *testing.T) {
 	// Malformed tokens are refused before any database work.
 	s := &Store{}
 	for _, bad := range []string{"", "rt1", "rt2." + strings.SplitN(a, ".", 2)[1], "rt1.!!!.x", "rt1.AAAA." + strings.Repeat("a", 43), a + "x"} {
-		if _, err := s.Peek(context.Background(), bad); !errors.Is(err, ErrInvalidRefresh) {
-			t.Errorf("Peek(%q) = %v", bad, err)
+		if _, err := s.LookupRefresh(context.Background(), bad); !errors.Is(err, ErrInvalidRefresh) {
+			t.Errorf("LookupRefresh(%q) = %v", bad, err)
 		}
 	}
 }

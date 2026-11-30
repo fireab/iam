@@ -13,7 +13,12 @@ import (
 
 // accessTokenType wraps the token endpoint so access tokens carry the RFC
 // 9068 header typ: at+jwt (docs/03 §7), and every token response is sent
-// with Cache-Control: no-store (RFC 6749 §5.1), which the library omits. zitadel/oidc signs every JWT with
+// with Cache-Control: no-store (RFC 6749 §5.1), which the library omits.
+// It also passes the request's IP and user agent to the storage for audit.
+//
+// Re-signing changes the access token, so the ID token's at_hash (computed
+// by the library over its own access token) is recomputed and the ID token
+// signed again too. zitadel/oidc signs every JWT with
 // typ: JWT and offers no option; resource servers need the distinct type to
 // refuse an ID token presented as an access token. The wrapper verifies the
 // library's access token with our own key and signs the same payload again
@@ -22,6 +27,7 @@ import (
 func (p *Provider) accessTokenType(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &recorder{header: http.Header{}, status: http.StatusOK}
+		r = withRequestActor(r)
 		next.ServeHTTP(rec, r)
 		body := rec.body.Bytes()
 		if rec.status == http.StatusOK {
@@ -55,12 +61,7 @@ func (p *Provider) retype(r *http.Request, body []byte) ([]byte, error) {
 	if raw, ok := resp["access_token"]; !ok || json.Unmarshal(raw, &at) != nil || at == "" {
 		return body, nil
 	}
-	jws, err := jose.ParseSignedCompact(at, []jose.SignatureAlgorithm{p.storage.signer.Algorithm()})
-	if err != nil {
-		return nil, err
-	}
-	pub := p.storage.signer.PublicKey()
-	payload, err := jws.Verify(&pub)
+	payload, err := p.verifyOwn(at)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +70,40 @@ func (p *Provider) retype(r *http.Request, body []byte) ([]byte, error) {
 		return nil, err
 	}
 	resp["access_token"], _ = json.Marshal(retyped)
+
+	var idt string
+	if raw, ok := resp["id_token"]; ok && json.Unmarshal(raw, &idt) == nil && idt != "" {
+		idPayload, err := p.verifyOwn(idt)
+		if err != nil {
+			return nil, err
+		}
+		var claims map[string]any
+		if err := json.Unmarshal(idPayload, &claims); err != nil {
+			return nil, err
+		}
+		claims["at_hash"] = token.AccessTokenHash(retyped)
+		idPayload, err = json.Marshal(claims)
+		if err != nil {
+			return nil, err
+		}
+		resigned, err := token.SignWithType(r.Context(), p.storage.signer, token.TypeJWT, idPayload)
+		if err != nil {
+			return nil, err
+		}
+		resp["id_token"], _ = json.Marshal(resigned)
+	}
 	return json.Marshal(resp)
+}
+
+// verifyOwn checks that a token in the library's response was signed by our
+// active key and returns its payload.
+func (p *Provider) verifyOwn(compact string) ([]byte, error) {
+	jws, err := jose.ParseSignedCompact(compact, []jose.SignatureAlgorithm{p.storage.signer.Algorithm()})
+	if err != nil {
+		return nil, err
+	}
+	pub := p.storage.signer.PublicKey()
+	return jws.Verify(&pub)
 }
 
 // recorder buffers a response so it can be rewritten.
