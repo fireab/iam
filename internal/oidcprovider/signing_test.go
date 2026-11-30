@@ -82,7 +82,7 @@ func TestLibrarySignsThroughOurSigner(t *testing.T) {
 	}
 
 	// A wrong alg is refused rather than signed.
-	if _, err := (timedSigner{fs}).SignPayload([]byte("x"), jose.RS256); err == nil {
+	if _, err := (signingKey{fs}).Key().(jose.OpaqueSigner).SignPayload([]byte("x"), jose.RS256); err == nil {
 		t.Error("RS256 request signed with an ES256 key")
 	}
 }

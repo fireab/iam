@@ -108,6 +108,24 @@ func TestAuthRequestLifecycle(t *testing.T) {
 	}
 }
 
+func TestCodeNeverExtendsTheRequest(t *testing.T) {
+	rdb := testRedis(t)
+	s := newAuthRequests(rdb)
+	ctx := context.Background()
+	ar, _ := s.create(ctx, sampleRequest())
+	// Ten seconds left of the request's ten minutes.
+	rdb.Expire(ctx, redis.AuthRequestKey(ar.ID), 10*time.Second)
+	if err := s.complete(ctx, ar.ID, Login{Subject: "acc-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveCode(ctx, ar.ID, "late-code"); err != nil {
+		t.Fatal(err)
+	}
+	if ttl := rdb.TTL(ctx, redis.AuthRequestKey(ar.ID)).Val(); ttl > 10*time.Second {
+		t.Fatalf("issuing a code extended the request to %v", ttl)
+	}
+}
+
 func TestAuthRequestAndCodeExpire(t *testing.T) {
 	rdb := testRedis(t)
 	s := newAuthRequests(rdb)

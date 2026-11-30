@@ -164,19 +164,19 @@ func (s *authRequests) complete(ctx context.Context, id string, l Login) error {
 	if l.Subject == "" {
 		return errors.New("oidcprovider: login without subject")
 	}
-	return s.update(ctx, id, func(ar *authRequest) (time.Duration, error) {
+	return s.update(ctx, id, func(ar *authRequest, remaining time.Duration) (time.Duration, error) {
 		if ar.Done() {
 			return 0, errors.New("oidcprovider: auth request already completed")
 		}
 		ar.Subject, ar.AuthTime, ar.AMR, ar.ACR = l.Subject, l.AuthTime, l.AMR, l.ACR
-		return keepTTL, nil
+		return remaining, nil
 	})
 }
 
 // saveCode binds a new authorization code to an authenticated request. The
 // request then lives only as long as its code.
 func (s *authRequests) saveCode(ctx context.Context, id, code string) error {
-	return s.update(ctx, id, func(ar *authRequest) (time.Duration, error) {
+	return s.update(ctx, id, func(ar *authRequest, remaining time.Duration) (time.Duration, error) {
 		switch {
 		case !ar.Done():
 			return 0, errNotDone
@@ -184,7 +184,8 @@ func (s *authRequests) saveCode(ctx context.Context, id, code string) error {
 			return 0, errCodeAlreadyIssued
 		}
 		ar.CodeIssued = true
-		return redis.CodeTTL, nil
+		// Cut to the code's lifetime, never beyond the 10-minute end.
+		return min(redis.CodeTTL, remaining), nil
 	}, func(p goredis.Pipeliner) {
 		p.Set(ctx, redis.CodeKey(codeHash(code)), id, redis.CodeTTL)
 	})
@@ -213,13 +214,10 @@ func (s *authRequests) delete(ctx context.Context, id string) error {
 	return nil
 }
 
-// keepTTL tells update to keep the entry's remaining lifetime.
-const keepTTL = time.Duration(-1)
-
-// update changes an authRequest atomically (WATCH/MULTI). fn returns the
-// entry's new TTL (keepTTL to keep it) or a refusal; extra adds writes to
-// the same transaction.
-func (s *authRequests) update(ctx context.Context, id string, fn func(*authRequest) (time.Duration, error), extra ...func(goredis.Pipeliner)) error {
+// update changes an AuthRequest atomically (WATCH/MULTI). fn gets the
+// entry's remaining lifetime and returns its new one, or a refusal; extra
+// adds writes to the same transaction.
+func (s *authRequests) update(ctx context.Context, id string, fn func(ar *authRequest, remaining time.Duration) (time.Duration, error), extra ...func(goredis.Pipeliner)) error {
 	key := redis.AuthRequestKey(id)
 	for range 3 {
 		var refusal error
@@ -232,13 +230,21 @@ func (s *authRequests) update(ctx context.Context, id string, fn func(*authReque
 			if err != nil {
 				return err
 			}
+			remaining, err := tx.PTTL(ctx, key).Result()
+			if err != nil {
+				return err
+			}
 			var ar authRequest
 			if err := json.Unmarshal(b, &ar); err != nil {
 				return err
 			}
-			ttl, err := fn(&ar)
+			ttl, err := fn(&ar, remaining)
 			if err != nil {
 				refusal = err
+				return nil
+			}
+			if ttl <= 0 {
+				refusal = errAuthRequestNotFound // expired while we looked
 				return nil
 			}
 			nb, err := json.Marshal(&ar)
@@ -246,11 +252,7 @@ func (s *authRequests) update(ctx context.Context, id string, fn func(*authReque
 				return err
 			}
 			_, err = tx.TxPipelined(ctx, func(p goredis.Pipeliner) error {
-				if ttl == keepTTL {
-					p.SetArgs(ctx, key, nb, goredis.SetArgs{KeepTTL: true})
-				} else {
-					p.Set(ctx, key, nb, ttl)
-				}
+				p.Set(ctx, key, nb, ttl)
 				for _, w := range extra {
 					w(p)
 				}

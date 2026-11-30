@@ -177,7 +177,7 @@ func (s *KeyStore) LoadSigner(ctx context.Context) (Signer, error) {
 		return nil, fmt.Errorf("parse signing key %s: %w", active.Kid, err)
 	}
 	key, ok := parsed.(*ecdsa.PrivateKey)
-	if !ok || active.Alg != string(jose.ES256) {
+	if !ok || active.Alg != string(jose.ES256) || key.Curve != elliptic.P256() {
 		return nil, fmt.Errorf("signing key %s: unsupported key type or alg %q", active.Kid, active.Alg)
 	}
 	// The decrypted key must be the one its kid names (no key confusion).
@@ -268,14 +268,24 @@ func thumbprintKID(pub *ecdsa.PublicKey) (string, error) {
 
 // OpaqueSigner adapts a Signer to go-jose's OpaqueSigner, so a JOSE library
 // can produce tokens without ever holding the private key. go-jose's
-// interface carries no context, so ctx is bound here.
+// interface carries no context, so ctx is bound here: use it for one token.
 func OpaqueSigner(ctx context.Context, s Signer) jose.OpaqueSigner {
-	return opaque{ctx: ctx, s: s}
+	return opaque{s: s, ctx: func() (context.Context, context.CancelFunc) { return ctx, func() {} }}
+}
+
+// TimedOpaqueSigner is OpaqueSigner for a long-lived holder (a library's
+// signing key): each signature gets its own context bounded by timeout,
+// since there is no request context to bind once. A KMS-backed Signer gets
+// no request cancellation or trace parent this way.
+func TimedOpaqueSigner(s Signer, timeout time.Duration) jose.OpaqueSigner {
+	return opaque{s: s, ctx: func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.Background(), timeout)
+	}}
 }
 
 type opaque struct {
-	ctx context.Context
 	s   Signer
+	ctx func() (context.Context, context.CancelFunc)
 }
 
 func (o opaque) Public() *jose.JSONWebKey {
@@ -289,5 +299,7 @@ func (o opaque) SignPayload(payload []byte, alg jose.SignatureAlgorithm) ([]byte
 	if alg != o.s.Algorithm() {
 		return nil, fmt.Errorf("sign: alg %s requested, key is %s", alg, o.s.Algorithm())
 	}
-	return o.s.SignPayload(o.ctx, payload)
+	ctx, cancel := o.ctx()
+	defer cancel()
+	return o.s.SignPayload(ctx, payload)
 }

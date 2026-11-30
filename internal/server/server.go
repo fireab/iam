@@ -220,7 +220,16 @@ func liveness(w http.ResponseWriter, _ *http.Request) {
 // the UI handlers.
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		// docs/08 §4. URLs carry AuthRequest IDs and codes: never leak them
+		// in a Referer. Browsers ignore HSTS over plain http (dev).
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		// A default for JSON, redirects and plain text; HTML pages (the
+		// login UI) replace it with their own policy.
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }

@@ -90,8 +90,22 @@ func (p *Provider) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+DiscoveryPath, p.discovery)
 	mux.HandleFunc("GET "+ASMetadataPath, p.discovery)
+	mux.Handle(AuthorizePath, refuseRequestURI(p.op))
 	mux.Handle("/", p.op)
 	return mux
+}
+
+// refuseRequestURI answers request_uri_not_supported (OIDC Core §6.2):
+// zitadel/oidc does not parse request_uri and would otherwise go on with the
+// plain parameters as if it had not been sent.
+func refuseRequestURI(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err == nil && r.Form.Has("request_uri") {
+			http.Error(w, "request_uri_not_supported", http.StatusBadRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // discovery serves zitadel/oidc's metadata corrected to what this provider
@@ -109,6 +123,11 @@ func (p *Provider) discovery(w http.ResponseWriter, r *http.Request) {
 	d.RequestURIParameterSupported = false
 	d.CheckSessionIframe = ""
 	d.DeviceAuthorizationEndpoint = ""
+	// Not advertised until they work: userinfo (123ru7v3ck1), revocation
+	// and logout (123ru7v3ck2); introspection is opt-in and later.
+	d.UserinfoEndpoint, d.RevocationEndpoint, d.EndSessionEndpoint, d.IntrospectionEndpoint = "", "", "", ""
+	d.RevocationEndpointAuthMethodsSupported, d.IntrospectionEndpointAuthMethodsSupported = nil, nil
+	d.RevocationEndpointAuthSigningAlgValuesSupported, d.IntrospectionEndpointAuthSigningAlgValuesSupported = nil, nil
 	op.Discover(w, d)
 }
 

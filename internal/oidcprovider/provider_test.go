@@ -3,6 +3,7 @@ package oidcprovider
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,8 +19,11 @@ import (
 	iamcrypto "github.com/fireab/iam/internal/platform/crypto"
 	"github.com/fireab/iam/internal/platform/db/dbtest"
 	"github.com/fireab/iam/internal/platform/redis"
+	"github.com/fireab/iam/internal/platform/telemetry"
+	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/tenancy"
 	"github.com/fireab/iam/internal/token"
+	"github.com/fireab/iam/internal/web"
 )
 
 type testOP struct {
@@ -82,7 +86,13 @@ func newTestOP(t *testing.T) *testOP {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler = provider.Handler()
+	// The real public handler: server routing and security headers too.
+	handler = server.NewHandler(server.Deps{
+		Metrics:   telemetry.NewMetrics(),
+		Readiness: telemetry.NewReadiness(time.Second),
+		OIDC:      provider.Handler(),
+		Login:     http.HandlerFunc(web.LoginPlaceholder),
+	})
 	return &testOP{server: srv, provider: provider, storage: storage, rdb: rdb, clientID: clientID, signer: signer}
 }
 
@@ -196,6 +206,15 @@ func TestAuthorizeRejectsOutsideBaseline(t *testing.T) {
 			t.Errorf("%s: redirect %v, want error and no code", name, loc)
 		}
 	}
+	// response_type=token is refused by the library before our checks: the
+	// Client is registered for code only (RFC 6749 unauthorized_client).
+	if _, loc := get(t, o.authorizeURL(func(v url.Values) { v.Set("response_type", "token") })); loc.Query().Get("error") != "unauthorized_client" {
+		t.Errorf("implicit: %v, want unauthorized_client", loc)
+	}
+	// request_uri is refused, not ignored.
+	if status, _ := get(t, o.authorizeURL(func(v url.Values) { v.Set("request_uri", "https://evil.example.com/r") })); status != http.StatusBadRequest {
+		t.Errorf("request_uri: status %d, want 400", status)
+	}
 	// A wrong redirect URI or Client is never redirected to.
 	for name, mutate := range map[string]func(url.Values){
 		"trailing slash": func(v url.Values) { v.Set("redirect_uri", "http://localhost:3000/callback/") },
@@ -217,6 +236,24 @@ func TestAuthorizeRejectsOutsideBaseline(t *testing.T) {
 	}
 }
 
+func TestErrorsDoNotLeakInternals(t *testing.T) {
+	o := newTestOP(t)
+	// An unknown request ID on the callback: a fixed message, nothing from
+	// our code or Redis.
+	resp, err := http.Get(o.server.URL + AuthorizePath + "/callback?id=nope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if strings.Contains(string(body), "oidcprovider") || strings.Contains(strings.ToLower(string(body)), "redis") {
+		t.Errorf("callback body leaks internals: %q", body)
+	}
+	if !strings.Contains(string(body), "unknown or expired") {
+		t.Errorf("callback body = %q", body)
+	}
+}
+
 func TestDiscoveryAndJWKS(t *testing.T) {
 	o := newTestOP(t)
 	for _, p := range []string{DiscoveryPath, ASMetadataPath} {
@@ -235,6 +272,14 @@ func TestDiscoveryAndJWKS(t *testing.T) {
 		}
 		if gt, _ := json.Marshal(d["grant_types_supported"]); string(gt) != `["authorization_code","refresh_token"]` {
 			t.Errorf("%s grant types %s", p, gt)
+		}
+		if pk, _ := json.Marshal(d["code_challenge_methods_supported"]); string(pk) != `["S256"]` || d["request_uri_parameter_supported"] != false {
+			t.Errorf("%s PKCE %s, request_uri %v", p, pk, d["request_uri_parameter_supported"])
+		}
+		for _, k := range []string{"userinfo_endpoint", "revocation_endpoint", "end_session_endpoint", "introspection_endpoint"} {
+			if _, present := d[k]; present {
+				t.Errorf("%s advertises %s before it is implemented", p, k)
+			}
 		}
 	}
 	resp, err := http.Get(o.server.URL + JWKSPath)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -17,10 +18,35 @@ import (
 	"github.com/fireab/iam/internal/token"
 )
 
-// errNotYet marks the parts of op.Storage that later M1 tickets implement:
+// notYet marks the parts of op.Storage that later M1 tickets implement:
 // the token endpoint (123ru7v3ck0), userinfo (123ru7v3ck1), revocation and
-// logout (123ru7v3ck2). Until then those endpoints answer server_error.
-var errNotYet = oidc.ErrServerError().WithDescription("not implemented yet")
+// logout (123ru7v3ck2). Until then those endpoints answer server_error. A
+// new error each time: the library writes the request's state into it.
+func notYet() *oidc.Error { return oidc.ErrServerError().WithDescription("not implemented yet") }
+
+// serverError logs an internal failure and returns a bare server_error.
+// The library can write an error's full text, wrapped causes included, into
+// the response (docs/08: no internals in responses), so the cause stays in
+// our logs only.
+func serverError(ctx context.Context, op string, err error) *oidc.Error {
+	slog.ErrorContext(ctx, "oidc storage failure", "op", op, "err", err)
+	return oidc.ErrServerError()
+}
+
+// clientError maps the AuthRequest store's expected refusals to fixed
+// client-facing errors, and anything else to serverError.
+func clientError(ctx context.Context, op string, err error) error {
+	switch {
+	case errors.Is(err, errAuthRequestNotFound):
+		return oidc.ErrInvalidRequest().WithDescription("the authorization request is unknown or expired")
+	case errors.Is(err, errCodeNotFound):
+		return oidc.ErrInvalidGrant().WithDescription("the authorization code is invalid, expired or already used")
+	case errors.Is(err, errCodeAlreadyIssued), errors.Is(err, errNotDone):
+		return oidc.ErrInvalidRequest().WithDescription("the authorization request cannot issue a code")
+	default:
+		return serverError(ctx, op, err)
+	}
+}
 
 // Storage implements op.Storage on top of the domain modules (ADR 0001,
 // docs/02 §3). This ticket covers the authorization side: Clients,
@@ -51,7 +77,7 @@ func (s *Storage) GetClientByClientID(ctx context.Context, clientID string) (op.
 	case errors.Is(err, clients.ErrNotFound):
 		return nil, err
 	case err != nil:
-		return nil, oidc.ErrServerError().WithParent(err)
+		return nil, serverError(ctx, "get client", err)
 	case !c.Enabled:
 		return nil, errors.New("oidcprovider: client disabled")
 	}
@@ -62,7 +88,7 @@ func (s *Storage) GetClientByClientID(ctx context.Context, clientID string) (op.
 func (s *Storage) AuthorizeClientIDSecret(ctx context.Context, clientID, secret string) error {
 	_, err := s.auth.Authenticate(ctx, clients.Credentials{ClientID: clientID, Secret: secret})
 	if err != nil && !errors.Is(err, clients.ErrInvalidClient) {
-		return oidc.ErrServerError().WithParent(err)
+		return serverError(ctx, "authorize client", err)
 	}
 	return err
 }
@@ -94,12 +120,13 @@ func (s *Storage) CreateAuthRequest(ctx context.Context, r *oidc.AuthRequest, _ 
 	if err := checkBaseline(r); err != nil {
 		return nil, err
 	}
-	c, err := s.registry.Get(ctx, r.ClientID)
+	c, err := s.GetClientByClientID(ctx, r.ClientID)
 	if err != nil {
-		return nil, oidc.ErrServerError().WithParent(err)
+		return nil, err
 	}
-	// Only scopes the Client is registered for, standard ones included.
-	r.Scopes = slices.DeleteFunc(r.Scopes, func(sc string) bool { return !slices.Contains(c.AllowedScopes, sc) })
+	// Only scopes the Client is registered for, standard ones included (the
+	// library lets standard scopes through on its own).
+	r.Scopes = slices.DeleteFunc(r.Scopes, func(sc string) bool { return !c.IsScopeAllowed(sc) })
 	if !slices.Contains(r.Scopes, oidc.ScopeOpenID) {
 		return nil, oidc.ErrInvalidScope().WithDescription("openid is required and must be allowed for this client")
 	}
@@ -110,7 +137,7 @@ func (s *Storage) CreateAuthRequest(ctx context.Context, r *oidc.AuthRequest, _ 
 	}
 	ar, err := s.requests.create(ctx, r)
 	if err != nil {
-		return nil, oidc.ErrServerError().WithParent(err)
+		return nil, serverError(ctx, "create auth request", err)
 	}
 	return ar, nil
 }
@@ -120,6 +147,8 @@ func (s *Storage) CreateAuthRequest(ctx context.Context, r *oidc.AuthRequest, _ 
 func checkBaseline(r *oidc.AuthRequest) error {
 	switch {
 	case r.ResponseType != oidc.ResponseTypeCode:
+		// Second guard: the library already refuses response types the
+		// Client lacks (unauthorized_client), and Clients have only code.
 		// RFC 6749 §4.1.2.1; zitadel/oidc has no helper for this code.
 		return &oidc.Error{ErrorType: "unsupported_response_type", Description: "only response_type=code is supported"}
 	case r.CodeChallenge == "" || r.CodeChallengeMethod != oidc.CodeChallengeMethodS256:
@@ -138,7 +167,7 @@ func checkBaseline(r *oidc.AuthRequest) error {
 func (s *Storage) AuthRequestByID(ctx context.Context, id string) (op.AuthRequest, error) {
 	ar, err := s.requests.get(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, clientError(ctx, "get auth request", err)
 	}
 	return ar, nil
 }
@@ -147,19 +176,25 @@ func (s *Storage) AuthRequestByID(ctx context.Context, id string) (op.AuthReques
 func (s *Storage) AuthRequestByCode(ctx context.Context, code string) (op.AuthRequest, error) {
 	ar, err := s.requests.byCode(ctx, code)
 	if err != nil {
-		return nil, err
+		return nil, clientError(ctx, "auth request by code", err)
 	}
 	return ar, nil
 }
 
 // SaveAuthCode binds the code the library issued to an authenticated AuthRequest (one code per request, 60 s).
 func (s *Storage) SaveAuthCode(ctx context.Context, id, code string) error {
-	return s.requests.saveCode(ctx, id, code)
+	if err := s.requests.saveCode(ctx, id, code); err != nil {
+		return clientError(ctx, "save code", err)
+	}
+	return nil
 }
 
 // DeleteAuthRequest removes an AuthRequest once its code was exchanged.
 func (s *Storage) DeleteAuthRequest(ctx context.Context, id string) error {
-	return s.requests.delete(ctx, id)
+	if err := s.requests.delete(ctx, id); err != nil {
+		return serverError(ctx, "delete auth request", err)
+	}
+	return nil
 }
 
 // CompleteAuthRequest records a finished login on the authRequest; the
@@ -197,24 +232,24 @@ func (s *Storage) Health(ctx context.Context) error {
 
 // CreateAccessToken is implemented by the token endpoint ticket.
 func (s *Storage) CreateAccessToken(context.Context, op.TokenRequest) (string, time.Time, error) {
-	return "", time.Time{}, errNotYet
+	return "", time.Time{}, notYet()
 }
 
 // CreateAccessAndRefreshTokens is implemented by the token endpoint ticket.
 func (s *Storage) CreateAccessAndRefreshTokens(context.Context, op.TokenRequest, string) (string, string, time.Time, error) {
-	return "", "", time.Time{}, errNotYet
+	return "", "", time.Time{}, notYet()
 }
 
 // TokenRequestByRefreshToken is implemented by the token endpoint ticket.
 func (s *Storage) TokenRequestByRefreshToken(context.Context, string) (op.RefreshTokenRequest, error) {
-	return nil, errNotYet
+	return nil, notYet()
 }
 
 // TerminateSession is implemented by the logout ticket.
-func (s *Storage) TerminateSession(context.Context, string, string) error { return errNotYet }
+func (s *Storage) TerminateSession(context.Context, string, string) error { return notYet() }
 
 // RevokeToken is implemented by the revocation ticket.
-func (s *Storage) RevokeToken(context.Context, string, string, string) *oidc.Error { return errNotYet }
+func (s *Storage) RevokeToken(context.Context, string, string, string) *oidc.Error { return notYet() }
 
 // GetRefreshTokenInfo knows no refresh tokens until the token endpoint ticket.
 func (s *Storage) GetRefreshTokenInfo(context.Context, string, string) (string, string, error) {
@@ -228,17 +263,17 @@ func (s *Storage) SetUserinfoFromScopes(context.Context, *oidc.UserInfo, string,
 
 // SetUserinfoFromToken is implemented by the userinfo ticket.
 func (s *Storage) SetUserinfoFromToken(context.Context, *oidc.UserInfo, string, string, string) error {
-	return errNotYet
+	return notYet()
 }
 
 // SetIntrospectionFromToken is implemented with introspection (opt-in, later).
 func (s *Storage) SetIntrospectionFromToken(context.Context, *oidc.IntrospectionResponse, string, string, string) error {
-	return errNotYet
+	return notYet()
 }
 
 // GetPrivateClaimsFromScopes is implemented with the token claims.
 func (s *Storage) GetPrivateClaimsFromScopes(context.Context, string, string, []string) (map[string]any, error) {
-	return nil, errNotYet
+	return nil, notYet()
 }
 
 // ValidateJWTProfileScopes never succeeds: the JWT profile grant is not

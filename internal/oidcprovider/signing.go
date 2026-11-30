@@ -1,7 +1,6 @@
 package oidcprovider
 
 import (
-	"context"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -28,28 +27,9 @@ func (k signingKey) SignatureAlgorithm() jose.SignatureAlgorithm { return k.sign
 
 func (k signingKey) ID() string { return k.signer.KeyID() }
 
-// Key returns the opaque signer. go-jose gives it no context, so each
-// signature gets its own bounded one.
-func (k signingKey) Key() any { return timedSigner{k.signer} }
-
-// timedSigner is token.OpaqueSigner with a fresh timeout per signature
-// (a key is long-lived, so a context cannot be bound once).
-type timedSigner struct{ s token.Signer }
-
-func (t timedSigner) Public() *jose.JSONWebKey {
-	k := t.s.PublicKey()
-	return &k
-}
-
-func (t timedSigner) Algs() []jose.SignatureAlgorithm {
-	return []jose.SignatureAlgorithm{t.s.Algorithm()}
-}
-
-func (t timedSigner) SignPayload(payload []byte, alg jose.SignatureAlgorithm) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), signTimeout)
-	defer cancel()
-	return token.OpaqueSigner(ctx, t.s).SignPayload(payload, alg)
-}
+// Key returns the opaque signer; each signature gets its own bounded
+// context.
+func (k signingKey) Key() any { return token.TimedOpaqueSigner(k.signer, signTimeout) }
 
 // publicKey is one JWKS entry in the form zitadel/oidc's KeySet expects.
 type publicKey struct{ jose.JSONWebKey }

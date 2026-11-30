@@ -1,0 +1,761 @@
+openapi: 3.1.0
+info:
+  title: Central IAM OpenID Provider
+  version: 0.1.0
+  summary: OIDC / OAuth 2.0 protocol endpoints of the Central IAM.
+  description: |
+    The protocol endpoints are served by the certified `zitadel/oidc` library
+    (ADR 0001) on our storage; they are not hand-written handlers, so this
+    document describes their contract rather than generated code
+    (CLAUDE.md rule 4). Paths are relative to the issuer (`IAM_ISSUER`,
+    ADR 0003: one issuer). The Management API is in `api/openapi.yaml`.
+
+    Hard baseline (docs/08-security.md §1): authorization code flow with PKCE
+    S256 for every Client, exact redirect URI matching, `state` always,
+    `nonce` with `openid`, no implicit or hybrid flows.
+
+    `x-status` marks what works today: `implemented`, or `planned` with the
+    ClickUp ticket that delivers it. Planned endpoints answer
+    `server_error` until then and are not advertised in discovery.
+
+    Errors follow OAuth 2.0 (RFC 6749 §4.1.2.1, §5.2): authorization errors
+    are sent to the Client's redirect URI as query parameters once the Client
+    and redirect URI are known to be valid; otherwise the browser gets a
+    plain-text error page and is never redirected. Error descriptions never
+    contain internal details.
+servers:
+  - url: http://localhost:8080
+    description: Local development stack (issuer http://localhost:8080)
+tags:
+  - name: Discovery
+    description: Provider metadata and signing keys.
+  - name: Authorization
+    description: Browser-facing authorization code flow (docs/04 F1).
+  - name: Token
+    description: Back-channel token endpoints, authenticated by the Client.
+  - name: Session
+    description: Userinfo and logout.
+  - name: Login UI
+    description: The htmx login pages the provider redirects to (not a protocol endpoint).
+paths:
+  /.well-known/openid-configuration:
+    get:
+      tags: [Discovery]
+      operationId: getOpenIDConfiguration
+      summary: OpenID Provider metadata
+      description: |
+        OpenID Connect Discovery 1.0. Only what the provider accepts is
+        advertised: `response_types_supported` is `["code"]`,
+        `response_modes_supported` is `["query"]`, `grant_types_supported` is
+        `authorization_code` and `refresh_token`, PKCE method `S256` only,
+        no request objects. Endpoints that are still planned are left out.
+      x-status: implemented
+      security: []
+      responses:
+        "200":
+          description: Provider metadata.
+          headers:
+            Referrer-Policy:
+              $ref: "#/components/headers/NoReferrer"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderMetadata"
+              example:
+                issuer: http://localhost:8080
+                authorization_endpoint: http://localhost:8080/oauth/authorize
+                token_endpoint: http://localhost:8080/oauth/token
+                jwks_uri: http://localhost:8080/oauth/jwks
+                response_types_supported: [code]
+                response_modes_supported: [query]
+                grant_types_supported: [authorization_code, refresh_token]
+                code_challenge_methods_supported: [S256]
+                token_endpoint_auth_methods_supported: [none, client_secret_basic, private_key_jwt]
+                id_token_signing_alg_values_supported: [ES256]
+                scopes_supported: [openid, profile, email, offline_access]
+                subject_types_supported: [public]
+                request_parameter_supported: false
+                request_uri_parameter_supported: false
+  /.well-known/oauth-authorization-server:
+    get:
+      tags: [Discovery]
+      operationId: getAuthorizationServerMetadata
+      summary: OAuth 2.0 Authorization Server metadata
+      description: RFC 8414. The same document as the OpenID configuration.
+      x-status: implemented
+      security: []
+      responses:
+        "200":
+          description: Authorization server metadata.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderMetadata"
+  /oauth/jwks:
+    get:
+      tags: [Discovery]
+      operationId: getJWKS
+      summary: Token signing keys
+      description: |
+        The public keys that verify tokens: the active key, an announced
+        `next` key, and retired keys for the longest token lifetime after
+        retirement (docs/08 §3). Public halves only. Services cache it and
+        refetch on an unknown `kid`.
+      x-status: implemented
+      security: []
+      responses:
+        "200":
+          description: JSON Web Key Set (RFC 7517).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JWKS"
+              example:
+                keys:
+                  - kty: EC
+                    crv: P-256
+                    use: sig
+                    alg: ES256
+                    kid: sYnwyn1uqA-iT1tgkm2VquUrP2kJ88yzXH7H_mHbiVM
+                    x: Py20ZCLnfSiFFD3gNpyUUMxHV5Ozgft0iC0zP2mY7Y4
+                    y: MDzl8mi3MoxJ4zFbzryT27tET_Bes6zpuBwtjk8oSaI
+  /oauth/authorize:
+    get:
+      tags: [Authorization]
+      operationId: authorize
+      summary: Authorization endpoint
+      description: |
+        Starts the authorization code flow (docs/04 F1, docs/03 §5). After
+        validation the request is stored for 10 minutes (Redis `ar:{id}`)
+        and the browser is sent to the login UI. A finished login comes back
+        through `/oauth/authorize/callback`, which redirects to the Client
+        with a single-use code valid for 60 seconds.
+
+        Checks, in order: the Client exists and is enabled; `redirect_uri`
+        exactly matches a registered URI (else an error page, no redirect);
+        `response_type=code`; `code_challenge` with
+        `code_challenge_method=S256`; `state`; `nonce` when `openid` is
+        requested; `response_mode` empty or `query`. Scopes the Client is
+        not registered for are dropped; `openid` must remain.
+        `prompt=none` answers `login_required` (no IAM Session yet).
+        `request` and `request_uri` are not supported. Tenant selection
+        (`tenant`) arrives in M2.
+      x-status: implemented
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/ResponseType"
+        - $ref: "#/components/parameters/ClientID"
+        - $ref: "#/components/parameters/RedirectURI"
+        - $ref: "#/components/parameters/Scope"
+        - $ref: "#/components/parameters/State"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/CodeChallenge"
+        - $ref: "#/components/parameters/CodeChallengeMethod"
+        - name: response_mode
+          in: query
+          description: Only `query` (the default for `code`).
+          schema:
+            type: string
+            enum: [query]
+        - name: prompt
+          in: query
+          description: Space-separated `login`, `consent`, `select_account` or `none` (`none` answers `login_required`).
+          schema:
+            type: string
+          example: login
+        - name: max_age
+          in: query
+          description: Maximum authentication age in seconds (enforced with IAM Sessions, later M1).
+          schema:
+            type: integer
+            minimum: 0
+        - name: login_hint
+          in: query
+          schema:
+            type: string
+        - name: ui_locales
+          in: query
+          schema:
+            type: string
+          example: en am
+        - name: acr_values
+          in: query
+          schema:
+            type: string
+          example: urn:iam:acr:mfa
+        - name: request_uri
+          in: query
+          description: Not supported; its presence is answered with 400 `request_uri_not_supported`.
+          schema:
+            type: string
+      responses:
+        "302":
+          description: |
+            Redirect to the login UI (`/login?authRequest={id}`) for a valid
+            request, or to the Client's redirect URI with `error`,
+            `error_description` and `state` for a refused one.
+          headers:
+            Location:
+              description: Login UI or Client redirect URI.
+              schema:
+                type: string
+                format: uri-reference
+              examples:
+                login:
+                  value: /login?authRequest=WJb8EfQWlprUH_qo0ADD4w
+                refused:
+                  value: http://localhost:3000/callback?error=invalid_request&error_description=PKCE+with+code_challenge_method%3DS256+is+required&state=xyz
+            Referrer-Policy:
+              $ref: "#/components/headers/NoReferrer"
+        "400":
+          $ref: "#/components/responses/AuthorizationErrorPage"
+    post:
+      tags: [Authorization]
+      operationId: authorizePost
+      summary: Authorization endpoint (form POST)
+      description: |
+        The same request as GET with the parameters in an
+        `application/x-www-form-urlencoded` body (OIDC Core §3.1.2.1). Same
+        checks and responses.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [response_type, client_id, redirect_uri, scope, state, code_challenge, code_challenge_method]
+              properties:
+                response_type:
+                  type: string
+                  const: code
+                client_id:
+                  type: string
+                redirect_uri:
+                  type: string
+                  format: uri
+                scope:
+                  type: string
+                state:
+                  type: string
+                nonce:
+                  type: string
+                code_challenge:
+                  type: string
+                code_challenge_method:
+                  type: string
+                  const: S256
+            example:
+              response_type: code
+              client_id: sample-spa
+              redirect_uri: http://localhost:3000/callback
+              scope: openid email
+              state: xyz
+              nonce: n-0S6_WzA2Mj
+              code_challenge: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+              code_challenge_method: S256
+      responses:
+        "302":
+          description: As for GET.
+        "400":
+          $ref: "#/components/responses/AuthorizationErrorPage"
+  /oauth/authorize/callback:
+    get:
+      tags: [Authorization]
+      operationId: authorizeCallback
+      summary: Return from the login UI
+      description: |
+        The login UI sends the browser here after recording the login on the
+        request (`Provider.CompleteLogin`). If the request is authenticated
+        and has no code yet, a code is issued (one per request, 60 s,
+        stored as `code:{sha256}`) and the browser is redirected to the
+        Client. A request that is not authenticated, already has a code, or
+        expired gets an error instead.
+      x-status: implemented
+      security: []
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: The AuthRequest ID from the login redirect.
+          schema:
+            type: string
+          example: WJb8EfQWlprUH_qo0ADD4w
+      responses:
+        "302":
+          description: Redirect to the Client with `code` and `state`, or with an error.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+              examples:
+                code:
+                  value: http://localhost:3000/callback?code=2y8Z...&state=xyz
+                notAuthenticated:
+                  value: http://localhost:3000/callback?error=interaction_required&state=xyz
+        "400":
+          $ref: "#/components/responses/AuthorizationErrorPage"
+  /oauth/token:
+    post:
+      tags: [Token]
+      operationId: token
+      summary: Token endpoint
+      description: |
+        Exchanges an authorization code (with `code_verifier`) or a refresh
+        token for tokens. Codes are consumed on first use (`GETDEL`) and must
+        match the Client and PKCE challenge they were issued for. Refresh
+        tokens rotate on every use; reuse revokes the family (docs/04 F5).
+      x-status: planned (123ru7v3ck0)
+      security:
+        - clientSecretBasic: []
+        - privateKeyJWT: []
+        - publicClient: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/TokenRequest"
+            examples:
+              code:
+                value:
+                  grant_type: authorization_code
+                  code: 2y8Z...
+                  redirect_uri: http://localhost:3000/callback
+                  code_verifier: dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
+                  client_id: sample-spa
+      responses:
+        "200":
+          description: Tokens.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        "400":
+          $ref: "#/components/responses/OAuthError"
+        "401":
+          $ref: "#/components/responses/OAuthError"
+  /oidc/userinfo:
+    get:
+      tags: [Session]
+      operationId: userinfo
+      summary: UserInfo endpoint
+      description: OpenID Connect Core §5.3, with a Bearer access token.
+      x-status: planned (123ru7v3ck1)
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: Claims about the Account.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sub]
+                properties:
+                  sub:
+                    type: string
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/OAuthError"
+    post:
+      tags: [Session]
+      operationId: userinfoPost
+      summary: UserInfo endpoint (POST)
+      x-status: planned (123ru7v3ck1)
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: Claims about the Account.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/OAuthError"
+  /oauth/revoke:
+    post:
+      tags: [Token]
+      operationId: revoke
+      summary: Token revocation (RFC 7009)
+      x-status: planned (123ru7v3ck2)
+      security:
+        - clientSecretBasic: []
+        - privateKeyJWT: []
+        - publicClient: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+                token_type_hint:
+                  type: string
+                  enum: [refresh_token, access_token]
+      responses:
+        "200":
+          description: Revoked, or the token was not valid (RFC 7009 §2.2).
+        "400":
+          $ref: "#/components/responses/OAuthError"
+  /oauth/introspect:
+    post:
+      tags: [Token]
+      operationId: introspect
+      summary: Token introspection (RFC 7662)
+      description: Opt-in per Client (`introspection_enabled`); not offered in M1.
+      x-status: planned
+      security:
+        - clientSecretBasic: []
+        - privateKeyJWT: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+      responses:
+        "200":
+          description: Introspection response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [active]
+                properties:
+                  active:
+                    type: boolean
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/OAuthError"
+  /oidc/logout:
+    get:
+      tags: [Session]
+      operationId: endSession
+      summary: RP-initiated logout
+      description: OpenID Connect RP-Initiated Logout 1.0; `post_logout_redirect_uri` must match exactly.
+      x-status: planned (123ru7v3ck2)
+      security: []
+      parameters:
+        - name: id_token_hint
+          in: query
+          schema:
+            type: string
+        - name: post_logout_redirect_uri
+          in: query
+          schema:
+            type: string
+            format: uri
+        - name: state
+          in: query
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect to the post-logout redirect URI.
+        "400":
+          $ref: "#/components/responses/AuthorizationErrorPage"
+  /login:
+    get:
+      tags: [Login UI]
+      operationId: login
+      summary: Login page
+      description: |
+        Where the authorization endpoint sends the browser. The htmx login
+        flow (identifier first, password, enumeration-safe errors) is ticket
+        123ru7v3ck3; until then this answers 501 and authenticates no one.
+      x-status: placeholder (123ru7v3ck3)
+      security: []
+      parameters:
+        - name: authRequest
+          in: query
+          required: true
+          schema:
+            type: string
+          example: WJb8EfQWlprUH_qo0ADD4w
+      responses:
+        "501":
+          description: Login page not built yet.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: "The login page is not built yet.\n"
+components:
+  securitySchemes:
+    clientSecretBasic:
+      type: http
+      scheme: basic
+      description: client_secret_basic (docs/08 §1.7). Client ID and secret form-urlencoded, then Basic.
+    privateKeyJWT:
+      type: apiKey
+      in: query
+      name: client_assertion
+      description: |
+        private_key_jwt (RFC 7523), sent in the form body with
+        `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`.
+        `iss` = `sub` = client_id, `aud` exactly the token endpoint or the
+        issuer, `exp` at most 5 minutes ahead, `jti` single use per Client.
+    publicClient:
+      type: apiKey
+      in: query
+      name: client_id
+      description: Public Clients send only `client_id` (in the form body) and prove the code with PKCE.
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    ResponseType:
+      name: response_type
+      in: query
+      required: true
+      schema:
+        type: string
+        const: code
+      description: Only `code`. Others answer `unauthorized_client` (the Client is registered for code only).
+    ClientID:
+      name: client_id
+      in: query
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._-]{3,64}$"
+      example: sample-spa
+    RedirectURI:
+      name: redirect_uri
+      in: query
+      required: true
+      description: Must equal a registered redirect URI byte for byte.
+      schema:
+        type: string
+        format: uri
+      example: http://localhost:3000/callback
+    Scope:
+      name: scope
+      in: query
+      required: true
+      description: Space-separated; must include `openid`. Scopes the Client is not registered for are dropped.
+      schema:
+        type: string
+      example: openid email offline_access
+    State:
+      name: state
+      in: query
+      required: true
+      schema:
+        type: string
+      example: xyz
+    Nonce:
+      name: nonce
+      in: query
+      description: Required when `openid` is requested.
+      schema:
+        type: string
+      example: n-0S6_WzA2Mj
+    CodeChallenge:
+      name: code_challenge
+      in: query
+      required: true
+      description: BASE64URL(SHA-256(code_verifier)), RFC 7636.
+      schema:
+        type: string
+        minLength: 43
+        maxLength: 128
+      example: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+    CodeChallengeMethod:
+      name: code_challenge_method
+      in: query
+      required: true
+      schema:
+        type: string
+        const: S256
+  headers:
+    NoStore:
+      description: Responses must not be cached.
+      schema:
+        type: string
+        const: no-store
+    NoReferrer:
+      description: URLs carry AuthRequest IDs and codes; they are never sent on as Referer.
+      schema:
+        type: string
+        const: no-referrer
+  responses:
+    AuthorizationErrorPage:
+      description: |
+        The Client, redirect URI or request is not valid, so the browser is
+        not redirected; a short plain-text error is shown.
+      content:
+        text/plain:
+          schema:
+            type: string
+          examples:
+            unknownRequest:
+              value: "ErrorType=invalid_request Description=the authorization request is unknown or expired\n"
+            requestURI:
+              value: "request_uri_not_supported\n"
+    OAuthError:
+      description: OAuth 2.0 error response (RFC 6749 §5.2).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OAuthError"
+          example:
+            error: invalid_grant
+            error_description: the authorization code is invalid, expired or already used
+  schemas:
+    OAuthError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          enum:
+            - invalid_request
+            - invalid_client
+            - invalid_grant
+            - unauthorized_client
+            - unsupported_grant_type
+            - unsupported_response_type
+            - invalid_scope
+            - access_denied
+            - server_error
+            - login_required
+            - interaction_required
+        error_description:
+          type: string
+        state:
+          type: string
+    ProviderMetadata:
+      type: object
+      required: [issuer, authorization_endpoint, token_endpoint, jwks_uri, response_types_supported]
+      properties:
+        issuer:
+          type: string
+          format: uri
+        authorization_endpoint:
+          type: string
+          format: uri
+        token_endpoint:
+          type: string
+          format: uri
+        jwks_uri:
+          type: string
+          format: uri
+        response_types_supported:
+          type: array
+          items:
+            type: string
+        response_modes_supported:
+          type: array
+          items:
+            type: string
+        grant_types_supported:
+          type: array
+          items:
+            type: string
+        code_challenge_methods_supported:
+          type: array
+          items:
+            type: string
+        token_endpoint_auth_methods_supported:
+          type: array
+          items:
+            type: string
+        id_token_signing_alg_values_supported:
+          type: array
+          items:
+            type: string
+        scopes_supported:
+          type: array
+          items:
+            type: string
+        request_parameter_supported:
+          type: boolean
+        request_uri_parameter_supported:
+          type: boolean
+      additionalProperties: true
+    JWKS:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            type: object
+            required: [kty, kid, alg, use]
+            properties:
+              kty:
+                type: string
+              kid:
+                type: string
+              alg:
+                type: string
+              use:
+                type: string
+                const: sig
+              crv:
+                type: string
+              x:
+                type: string
+              y:
+                type: string
+            additionalProperties: true
+    TokenRequest:
+      type: object
+      required: [grant_type]
+      properties:
+        grant_type:
+          type: string
+          enum: [authorization_code, refresh_token]
+        code:
+          type: string
+        redirect_uri:
+          type: string
+          format: uri
+        code_verifier:
+          type: string
+        refresh_token:
+          type: string
+        client_id:
+          type: string
+        client_assertion:
+          type: string
+        client_assertion_type:
+          type: string
+          const: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+    TokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          const: Bearer
+        expires_in:
+          type: integer
+        refresh_token:
+          type: string
+        id_token:
+          type: string
+        scope:
+          type: string
