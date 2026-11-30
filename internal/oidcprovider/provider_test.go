@@ -78,7 +78,7 @@ func newTestOP(t *testing.T) *testOP {
 
 	registry := clients.NewRegistry(d.Pool, rdb)
 	auth, _ := clients.NewAuthenticator(registry, d.Pool, srv.URL+TokenPath, srv.URL)
-	storage := NewStorage(StorageDeps{Pool: d.Pool, Redis: rdb, Registry: registry, Auth: auth, Signer: signer, Sessions: session.NewStore(d.Pool, rdb)})
+	storage := NewStorage(StorageDeps{Pool: d.Pool, Redis: rdb, Registry: registry, Auth: auth, Signer: signer, Sessions: session.NewStore(d.Pool, rdb), JWKS: token.NewJWKSCache(keys, nil)})
 	cfg := ProviderConfig{Issuer: srv.URL, AllowInsecure: true}
 	key, _ := keyring.DeriveKey(iamcrypto.PurposeOIDCCode)
 	copy(cfg.CryptoKey[:], key)

@@ -104,8 +104,9 @@ paths:
         `next` key, and retired keys for the longest token lifetime after
         retirement (docs/08 §3). Public halves only. Served from a cache
         (memory, then Redis `jwks`, then PostgreSQL; one minute), so a key
-        change shows within about two minutes; `Cache-Control: public,
-        max-age=300`. Services cache it and refetch on an unknown `kid`.
+        change shows within about two minutes; the key this instance signs
+        with is always included. `Cache-Control: public, max-age=300`.
+        Services cache it and refetch on an unknown `kid`. ES256 only.
       x-status: implemented
       security: []
       responses:
@@ -372,8 +373,10 @@ paths:
         OpenID Connect Core §5.3. The bearer token must be one of our access
         tokens: `typ: at+jwt` (an ID token is refused), signed by a published
         key, issued by this issuer, not expired, with `aud` containing its
-        own `client_id` (a token for another API is refused), and its IAM
-        Session not revoked. Claims follow the token's scopes: `profile` →
+        own `client_id` (a token only for another API is refused), its IAM
+        Session not revoked (`sid` required), and its Client enabled; `aud`
+        may also name the issuer. 30 s clock leeway; responses are
+        `Cache-Control: no-store`. Claims follow the token's scopes: `profile` →
         `name`, `given_name`, `family_name`, `locale`, `picture`,
         `updated_at`; `email` → `email`, `email_verified` (the primary email
         Identifier). Phone claims arrive in M3, Tenant attributes in M4.

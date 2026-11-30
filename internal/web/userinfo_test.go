@@ -96,6 +96,11 @@ func TestUserinfo(t *testing.T) {
 			return c
 		}()),
 		"typ JWT": e.mint(t, token.TypeJWT, valid()),
+		"no sid": e.mint(t, token.TypeAccessToken, func() map[string]any {
+			c := valid()
+			delete(c, "sid")
+			return c
+		}()),
 	}
 	for name, tok := range cases {
 		status, body, h := b.userinfo(t, http.MethodGet, tok)
@@ -103,16 +108,56 @@ func TestUserinfo(t *testing.T) {
 			t.Errorf("%s: %d %v %q", name, status, body, h.Get("WWW-Authenticate"))
 		}
 	}
-	if status, _, h := b.userinfo(t, http.MethodGet, ""); status != http.StatusUnauthorized || h.Get("WWW-Authenticate") == "" {
-		t.Errorf("no token: %d", status)
+	if status, body, h := b.userinfo(t, http.MethodGet, ""); status != http.StatusUnauthorized || h.Get("WWW-Authenticate") != `Bearer realm="iam"` || body["error"] != "invalid_request" {
+		t.Errorf("no token: %d %v %q", status, body, h.Get("WWW-Authenticate"))
 	}
 
-	// A revoked IAM Session stops userinfo at once.
+	// The issuer as audience (tokens for other APIs that name us) is fine.
+	if status, _, _ := b.userinfo(t, http.MethodGet, e.mint(t, token.TypeAccessToken, func() map[string]any {
+		c := valid()
+		c["aud"] = []string{"https://inventory.example.com", e.srv.URL}
+		return c
+	}())); status != http.StatusOK {
+		t.Errorf("issuer audience: %d", status)
+	}
+	// The scheme is case-insensitive; responses are not cached.
+	req, _ := http.NewRequest(http.MethodGet, e.srv.URL+oidcprovider.UserinfoPath, nil)
+	req.Header.Set("Authorization", "bearer "+tr.AccessToken)
+	if resp, err := b.c.Do(req); err != nil || resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("lowercase bearer: %v %v", resp, err)
+	} else {
+		_ = resp.Body.Close()
+	}
+	// CORS preflight is answered, not refused for lack of a token.
+	pre, _ := http.NewRequest(http.MethodOptions, e.srv.URL+oidcprovider.UserinfoPath, nil)
+	pre.Header.Set("Origin", "https://spa.example.com")
+	pre.Header.Set("Access-Control-Request-Method", "GET")
+	pre.Header.Set("Access-Control-Request-Headers", "authorization")
+	if resp, err := b.c.Do(pre); err != nil || resp.StatusCode == http.StatusUnauthorized {
+		t.Errorf("preflight: %v %v", resp, err)
+	} else {
+		_ = resp.Body.Close()
+	}
+
 	ctx := context.Background()
-	_ = e.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE iam_sessions SET status = 'revoked' WHERE account_id = $1`, e.acct.ID)
-		return err
-	})
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if err := e.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, sql, args...)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A disabled Client's tokens stop working at once.
+	exec(`UPDATE clients SET enabled = false WHERE client_id = $1`, e.clientID)
+	if status, _, _ := b.userinfo(t, http.MethodGet, tr.AccessToken); status != http.StatusUnauthorized {
+		t.Errorf("disabled client: %d", status)
+	}
+	exec(`UPDATE clients SET enabled = true WHERE client_id = $1`, e.clientID)
+
+	// A revoked IAM Session stops userinfo at once.
+	exec(`UPDATE iam_sessions SET status = 'revoked' WHERE account_id = $1`, e.acct.ID)
 	if status, _, _ := b.userinfo(t, http.MethodGet, tr.AccessToken); status != http.StatusUnauthorized {
 		t.Errorf("revoked session: %d", status)
 	}
@@ -121,14 +166,15 @@ func TestUserinfo(t *testing.T) {
 func TestUserinfoProfileScope(t *testing.T) {
 	e := newEnv(t, fastArgon2)
 	ctx := context.Background()
-	_ = e.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE accounts SET display_name = 'Ana Bekele', given_name = 'Ana', family_name = 'Bekele', locale = 'am' WHERE id = $1`, e.acct.ID)
-		return err
-	})
-	_ = e.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+	if err := e.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE accounts SET display_name = 'Ana Bekele', given_name = 'Ana', family_name = 'Bekele', locale = 'am' WHERE id = $1`, e.acct.ID); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `UPDATE clients SET allowed_scopes = array_append(allowed_scopes, 'profile') WHERE client_id = $1`, e.clientID)
 		return err
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	b := e.browser(t)
 	tr := b.exchange(t, b.code(t, "openid profile"))
 	status, body, _ := b.userinfo(t, http.MethodGet, tr.AccessToken)
@@ -140,13 +186,35 @@ func TestUserinfoProfileScope(t *testing.T) {
 	}
 }
 
+func TestUserinfoIsFast(t *testing.T) {
+	if testing.Short() || os.Getenv("CI") != "" {
+		t.Skip("timing test: local benchmark only")
+	}
+	e := newEnv(t, fastArgon2)
+	b := e.browser(t)
+	at := b.exchange(t, b.code(t, "openid email")).AccessToken
+	var took []time.Duration
+	for range 200 {
+		start := time.Now()
+		if status, _, _ := b.userinfo(t, http.MethodGet, at); status != http.StatusOK {
+			t.Fatalf("userinfo = %d", status)
+		}
+		took = append(took, time.Since(start))
+	}
+	slices.Sort(took)
+	t.Logf("userinfo p50 %v, p99 %v", took[100], took[197])
+	if took[197] > 20*time.Millisecond {
+		t.Errorf("userinfo p99 %v, want < 20 ms (docs/02 §4)", took[197])
+	}
+}
+
 func TestDiscoveryAndJWKSAreFast(t *testing.T) {
 	if testing.Short() || os.Getenv("CI") != "" {
 		t.Skip("timing test: local benchmark only")
 	}
 	e := newEnv(t, fastArgon2)
 	c := e.srv.Client()
-	for _, path := range []string{oidcprovider.DiscoveryPath, oidcprovider.JWKSPath} {
+	for _, path := range []string{oidcprovider.DiscoveryPath, oidcprovider.ASMetadataPath, oidcprovider.JWKSPath} {
 		var took []time.Duration
 		for range 300 {
 			start := time.Now()

@@ -69,8 +69,7 @@ type StorageDeps struct {
 	Auth     *clients.Authenticator
 	Signer   token.Signer
 	Sessions *session.Store
-	// JWKS serves the published keys; nil serves the Signer's set loaded
-	// at start (no key changes seen until restart).
+	// JWKS serves the published keys (required).
 	JWKS *token.JWKSCache
 }
 
@@ -241,12 +240,19 @@ func (s *Storage) KeySet(ctx context.Context) ([]op.Key, error) {
 	return keySet(set), nil
 }
 
-// keys returns the published public keys.
+// keys returns the published public keys, always including the key this
+// instance signs with: until a running instance reloads its Signer after a
+// rotation (123ru7v3kbd), its key may already be retired, or past the
+// retired window, in the database, and its tokens must still verify.
 func (s *Storage) keys(ctx context.Context) (jose.JSONWebKeySet, error) {
-	if s.jwks == nil {
-		return s.signer.JWKS(), nil
+	set, err := s.jwks.Get(ctx)
+	if err != nil {
+		return jose.JSONWebKeySet{}, err
 	}
-	return s.jwks.Get(ctx)
+	if own := s.signer.PublicKey(); len(set.Key(own.KeyID)) == 0 {
+		set.Keys = append(slices.Clone(set.Keys), own)
+	}
+	return set, nil
 }
 
 // Health reports whether PostgreSQL and Redis answer.

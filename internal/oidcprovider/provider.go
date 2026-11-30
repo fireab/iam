@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/zitadel/oidc/v3/pkg/oidc"
@@ -43,9 +41,7 @@ type Provider struct {
 	storage *Storage
 	issuer  string
 
-	discoveryOnce sync.Once
-	discoveryDoc  []byte
-	discoveryErr  error
+	discoveryDoc []byte // built once in NewProvider: it depends only on the configuration
 }
 
 // NewProvider builds the provider with our endpoint paths and the M1
@@ -83,7 +79,14 @@ func NewProvider(cfg ProviderConfig, s *Storage) (*Provider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("oidcprovider: %w", err)
 	}
-	return &Provider{op: p, storage: s, issuer: cfg.Issuer}, nil
+	if s.jwks == nil {
+		return nil, errors.New("oidcprovider: storage needs a JWKS cache")
+	}
+	pr := &Provider{op: p, storage: s, issuer: cfg.Issuer}
+	if pr.discoveryDoc, err = json.Marshal(pr.discoveryConfig(context.Background())); err != nil {
+		return nil, fmt.Errorf("oidcprovider: discovery document: %w", err)
+	}
+	return pr, nil
 }
 
 // Discovery paths (docs/03 §2).
@@ -96,8 +99,9 @@ const (
 // /.well-known/, /oauth/ and /oidc/.
 func (p *Provider) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+DiscoveryPath, p.discovery)
-	mux.HandleFunc("GET "+ASMetadataPath, p.discovery)
+	discovery := cacheFor(discoveryMaxAge, http.HandlerFunc(p.discovery))
+	mux.Handle("GET "+DiscoveryPath, discovery)
+	mux.Handle("GET "+ASMetadataPath, discovery)
 	mux.Handle(AuthorizePath, refuseRequestURI(p.op))
 	mux.Handle(TokenPath, p.accessTokenType(p.op))
 	mux.Handle(UserinfoPath, p.userinfoAuth(p.op))
@@ -140,17 +144,8 @@ func refuseRequestURI(next http.Handler) http.Handler {
 // accepts: the library hard-codes implicit and hybrid response types and
 // the implicit and jwt-bearer grants, all of which we refuse (docs/03 §3,
 // docs/08 §1.1). Clients must not be told otherwise.
-func (p *Provider) discovery(w http.ResponseWriter, r *http.Request) {
-	p.discoveryOnce.Do(func() {
-		p.discoveryDoc, p.discoveryErr = json.Marshal(p.discoveryConfig(r.Context()))
-	})
-	if p.discoveryErr != nil {
-		slog.ErrorContext(r.Context(), "discovery document", "err", p.discoveryErr)
-		http.Error(w, `{"error":"server_error"}`, http.StatusInternalServerError)
-		return
-	}
+func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", int(discoveryMaxAge.Seconds())))
 	_, _ = w.Write(p.discoveryDoc) // #nosec G705 -- our own static JSON document
 }
 

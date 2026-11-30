@@ -107,7 +107,7 @@ GET /oauth/authorize?
 | custom (`inventory:read`, ...) | API Permissions; included only if the Member holds them |
 | Management API: `users:read`, `users:create`, `users:update`, `memberships:manage`, `roles:assign`, `sessions:revoke`, `attributes:write`, `clients:manage`, `policy:manage`, `branding:manage`, `audit:read`, `webhooks:manage` | Service Clients only (see [07](07-management-api.md)) |
 
-Scoped claims are served by `/oidc/userinfo`, not put in the ID token (the ID token has `sub`, `sid` and the login facts). Userinfo accepts only our access tokens (`typ: at+jwt`) whose `aud` contains their own `client_id`, and refuses tokens of a revoked IAM Session.
+Scoped claims are served by `/oidc/userinfo`, not put in the ID token (the ID token has `sub`, `sid` and the login facts). Userinfo accepts only our access tokens (`typ: at+jwt`, 30 s clock leeway) whose `aud` contains their own `client_id` or the issuer, with a `sid` whose IAM Session is not revoked and an enabled Client. Responses are `no-store`.
 
 ## 7. Tokens
 
@@ -162,8 +162,8 @@ Implementation notes (M1): `aud` is the `client_id` until `resource` arrives; th
 
 ### Signing
 
-- Algorithm **ES256** (default); RS256 is available for legacy Clients. `none` and HS* are never allowed.
-- `kid` in the header. JWKS publishes the active key plus the previous keys until the last token they signed has expired.
+- Algorithm **ES256**. RS256 for legacy Clients is not offered yet (M1 has only ES256 keys); it is added, and advertised in discovery, when a Client needs it. `none` and HS* are never allowed.
+- `kid` in the header. JWKS publishes the announced (`next`) key, the active key and the previous keys until the last token they signed has expired, read through a one-minute cache (memory, Redis `jwks`, PostgreSQL; a Redis copy is validated, never trusted) and always including the key the serving instance signs with. Verifiers may cache JWKS for five minutes (`max-age=300`) and refetch on an unknown `kid`, so a key must stay `next` for longer than about seven minutes before it signs.
 - Rotation every 90 days via the worker, and on demand from the platform console.
 
 ### ACR / AMR values

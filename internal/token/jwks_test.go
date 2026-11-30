@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/platform/config"
@@ -71,23 +72,42 @@ func TestJWKSFollowsKeyLifecycle(t *testing.T) {
 		t.Fatalf("served %v before the cache expired", got)
 	}
 	now = now.Add(JWKSTTL + time.Second)
-	if got := kids(t, cache); !got[activeKid] || !got[next.Kid] {
+	// A due cache answers with its copy at once and refreshes once.
+	if got := kids(t, cache); len(got) != 1 {
+		t.Fatalf("due cache did not answer with its copy: %v", got)
+	}
+	refreshed := func() map[string]bool {
+		t.Helper()
+		if err := cache.refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return kids(t, cache)
+	}
+	if got := refreshed(); !got[activeKid] || !got[next.Kid] {
 		t.Fatalf("after announcing a next key: %v", got)
 	}
 
 	// next → active, old → retired: both stay published.
 	exec(`UPDATE signing_keys SET status = 'retired', retired_at = now() WHERE kid = $1`, activeKid)
 	exec(`UPDATE signing_keys SET status = 'active', activated_at = now() WHERE kid = $1`, next.Kid)
-	now = now.Add(JWKSTTL + time.Second)
-	if got := kids(t, cache); !got[activeKid] || !got[next.Kid] {
+	if got := refreshed(); !got[activeKid] || !got[next.Kid] {
 		t.Fatalf("after promotion: %v, want the retired key kept", got)
 	}
 
 	// After the retired-key window the old key goes.
 	exec(`UPDATE signing_keys SET retired_at = now() - $1::interval WHERE kid = $2`, (RetiredKeyWindow + time.Hour).String(), activeKid)
-	now = now.Add(JWKSTTL + time.Second)
-	if got := kids(t, cache); got[activeKid] || !got[next.Kid] {
+	if got := refreshed(); got[activeKid] || !got[next.Kid] {
 		t.Fatalf("after the retired window: %v", got)
+	}
+}
+
+func TestJWKSRejectsBadRedisCopy(t *testing.T) {
+	bad := jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{KeyID: "x", Algorithm: "HS256", Use: "sig", Key: []byte("secret")}}}
+	if checkPublicSet(bad) == nil {
+		t.Error("symmetric key accepted")
+	}
+	if checkPublicSet(jose.JSONWebKeySet{}) == nil {
+		t.Error("empty set accepted")
 	}
 }
 
