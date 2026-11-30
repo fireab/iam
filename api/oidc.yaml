@@ -305,9 +305,16 @@ paths:
       description: |
         Exchanges an authorization code (with `code_verifier`) or a refresh
         token for tokens. Codes are consumed on first use (`GETDEL`) and must
-        match the Client and PKCE challenge they were issued for. Refresh
-        tokens rotate on every use; reuse revokes the family (docs/04 F5).
-      x-status: planned (123ru7v3ck0)
+        match the Client, the `redirect_uri` and the PKCE challenge they were
+        issued for; a wrong verifier also uses the code up. A refresh token
+        is issued only with `offline_access`. Refresh tokens
+        (`rt1.<tenant>.<secret>`) rotate on every use; presenting a used one
+        revokes the whole Grant and its tokens and emits
+        `security.refresh_reuse_detected` (docs/04 F5). Access tokens are JWTs
+        with `typ: at+jwt` (RFC 9068), 10 minutes, `aud` = client_id, and the
+        claims `scope`, `sid`, `auth_time`, `amr`. ID tokens last 5 minutes.
+        Responses carry `Cache-Control: no-store`.
+      x-status: implemented
       security:
         - clientSecretBasic: []
         - privateKeyJWT: []
@@ -326,6 +333,11 @@ paths:
                   redirect_uri: http://localhost:3000/callback
                   code_verifier: dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
                   client_id: sample-spa
+              refresh:
+                value:
+                  grant_type: refresh_token
+                  refresh_token: rt1.AZoi3...Q.h1V0...
+                  client_id: sample-spa
       responses:
         "200":
           description: Tokens.
@@ -336,6 +348,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TokenResponse"
+              example:
+                access_token: eyJhbGciOiJFUzI1NiIsImtpZCI6Ii4uLiIsInR5cCI6ImF0K2p3dCJ9...
+                token_type: Bearer
+                expires_in: 599
+                refresh_token: rt1.AZoi3...Q.h1V0...
+                id_token: eyJhbGciOiJFUzI1NiIsImtpZCI6Ii4uLiIsInR5cCI6IkpXVCJ9...
         "400":
           $ref: "#/components/responses/OAuthError"
         "401":

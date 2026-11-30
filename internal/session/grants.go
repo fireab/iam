@@ -1,0 +1,316 @@
+package session
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/platform/db/dbgen"
+	"github.com/fireab/iam/internal/platform/redis"
+)
+
+// Grant and refresh token lifetimes (docs/06 defaults: refresh tokens 30 d
+// absolute, 7 d idle; policy-driven later). With offline_access a Grant
+// outlives the browser session's idle and absolute timeouts; revoking the
+// IAM Session ends it.
+const (
+	RefreshLifetime = 30 * 24 * time.Hour
+	RefreshIdle     = 7 * 24 * time.Hour
+)
+
+// reuseLeeway is how long after its use a refresh token presented again is
+// refused without revoking anything: two tabs or a client retry refreshing
+// at once must not end the session. Later, it is a replay (docs/04 F5).
+const reuseLeeway = 2 * time.Second
+
+// Refresh and Grant errors. ErrInvalidRefresh covers unknown, expired and
+// revoked tokens alike; ErrRefreshReuse means a used token came back and
+// its Grant and IAM Session were revoked (docs/04 F5).
+var (
+	ErrInvalidRefresh = errors.New("session: refresh token is invalid or expired")
+	ErrRefreshReuse   = errors.New("session: refresh token reused; grant and session revoked")
+	ErrGrantRevoked   = errors.New("session: the grant for this session and client was revoked")
+)
+
+// refreshPrefix versions the refresh token format: rt1.<tenant>.<secret>.
+const refreshPrefix = "rt1"
+
+// GrantInput describes a Grant to create or renew at a code exchange.
+type GrantInput struct {
+	SessionID uuid.UUID
+	AccountID uuid.UUID
+	ClientID  uuid.UUID // the Client's row ID
+	ClientRef string    // the public client_id, for audit details
+	TenantID  uuid.UUID
+	Scopes    []string
+	Actor     audit.Actor // the request's IP and user agent
+}
+
+// Authorize creates (or renews) the Grant for a code exchange and, when
+// withRefresh is set (offline_access), issues the first refresh token of a
+// new family, returned once (only its SHA-256 is stored). A Grant revoked
+// earlier is never revived: ErrGrantRevoked.
+func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) (string, error) {
+	now := s.now()
+	var token string
+	err := s.pool.InTenantTx(ctx, in.TenantID, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		row, err := q.UpsertGrant(ctx, dbgen.UpsertGrantParams{
+			ID: uuid.Must(uuid.NewV7()), SessionID: in.SessionID, AccountID: in.AccountID,
+			ClientID: in.ClientID, TenantID: in.TenantID, Scopes: in.Scopes, ExpiresAt: ts(now.Add(RefreshLifetime)),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrGrantRevoked
+		}
+		if err != nil {
+			return fmt.Errorf("session: upsert grant: %w", err)
+		}
+		if withRefresh {
+			if token, err = s.insertRefresh(ctx, q, row.ID, in.TenantID, nil, now.Add(RefreshLifetime)); err != nil {
+				return err
+			}
+		}
+		return issued(ctx, tx, issuance{
+			actor: in.Actor, tenantID: in.TenantID, accountID: in.AccountID, grantID: row.ID,
+			clientRef: in.ClientRef, grantType: "authorization_code", refresh: withRefresh,
+		})
+	})
+	if err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+// RefreshInfo is what a refresh token stands for.
+type RefreshInfo struct {
+	TenantID  uuid.UUID
+	AccountID uuid.UUID
+	SessionID uuid.UUID
+	ClientID  string // public client_id
+	Scopes    []string
+	AuthTime  time.Time
+	AMR       []string
+	ACR       string
+}
+
+// LookupRefresh returns what a refresh token stands for, read only. It runs before
+// the library has checked that the authenticated Client owns the token, so
+// it changes nothing; a used token is reported by Rotate, after that check.
+func (s *Store) LookupRefresh(ctx context.Context, token string) (RefreshInfo, error) {
+	tenantID, ok := parseRefresh(token)
+	if !ok {
+		return RefreshInfo{}, ErrInvalidRefresh
+	}
+	var info RefreshInfo
+	err := s.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		row, err := dbgen.New(tx).GetRefreshToken(ctx, tokenHash(token))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrInvalidRefresh
+		}
+		if err != nil {
+			return fmt.Errorf("session: read refresh token: %w", err)
+		}
+		r := refreshRow(row)
+		if !r.UsedAt.Valid && !s.usable(r) {
+			return ErrInvalidRefresh
+		}
+		info = r.info()
+		return nil
+	})
+	return info, err
+}
+
+// Rotate uses a refresh token (after the Client was bound to it): under a
+// row lock it is marked used and a new token of the same family replaces it
+// (same absolute end, fresh idle window), and the Grant is touched. A token
+// used more than reuseLeeway ago is a replay: the Grant, all its tokens and
+// the IAM Session are revoked (committed) and ErrRefreshReuse returned.
+func (s *Store) Rotate(ctx context.Context, token string, actor audit.Actor) (string, error) {
+	tenantID, ok := parseRefresh(token)
+	if !ok {
+		return "", ErrInvalidRefresh
+	}
+	var next string
+	var result error
+	var evict string // session cache key to delete after a reuse revocation
+	err := s.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		row, err := q.GetRefreshTokenForUpdate(ctx, tokenHash(token))
+		if errors.Is(err, pgx.ErrNoRows) {
+			result = ErrInvalidRefresh
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("session: lock refresh token: %w", err)
+		}
+		r := refreshRow(row)
+		switch {
+		case r.RevokedAt.Valid:
+			result = ErrInvalidRefresh
+			return nil
+		case r.UsedAt.Valid && s.now().Sub(r.UsedAt.Time) < reuseLeeway:
+			result = ErrInvalidRefresh // a concurrent use, not a replay
+			return nil
+		case r.UsedAt.Valid:
+			result = ErrRefreshReuse
+			evict = redis.SessionKey(hex.EncodeToString(r.SessionTokenHash))
+			return revokeForReuse(ctx, tx, q, r)
+		case !s.usable(r):
+			result = ErrInvalidRefresh
+			return nil
+		}
+		if err := q.MarkRefreshTokenUsed(ctx, r.ID); err != nil {
+			return fmt.Errorf("session: mark refresh token used: %w", err)
+		}
+		if next, err = s.insertRefresh(ctx, q, r.GrantID, r.TenantID, &r.ID, r.ExpiresAt.Time); err != nil {
+			return err
+		}
+		if err := q.TouchGrant(ctx, r.GrantID); err != nil {
+			return fmt.Errorf("session: touch grant: %w", err)
+		}
+		return issued(ctx, tx, issuance{
+			actor: actor, tenantID: r.TenantID, accountID: r.AccountID, grantID: r.GrantID,
+			clientRef: r.ClientPublicID, grantType: "refresh_token", refresh: true,
+		})
+	})
+	if err != nil {
+		return "", err
+	}
+	if evict != "" && s.rdb != nil {
+		if err := s.rdb.Del(ctx, evict).Err(); err != nil {
+			slog.WarnContext(ctx, "revoked session still cached until its idle expiry", "err", err)
+		}
+	}
+	if result != nil {
+		return "", result
+	}
+	return next, nil
+}
+
+// refreshRow is one refresh token with its Grant, Client and IAM Session.
+type refreshRow dbgen.GetRefreshTokenForUpdateRow
+
+func (r refreshRow) info() RefreshInfo {
+	return RefreshInfo{
+		TenantID: r.TenantID, AccountID: r.AccountID, SessionID: r.SessionID, ClientID: r.ClientPublicID,
+		Scopes: r.Scopes, AuthTime: r.AuthTime.Time, AMR: r.Amr, ACR: r.Acr,
+	}
+}
+
+// usable applies the F5 re-checks: the token is neither revoked nor
+// expired, and its Grant, Client and IAM Session are still active.
+// Memberships and per-Tenant enablement join in M2, policy lifetimes in M3.
+func (s *Store) usable(r refreshRow) bool {
+	now := s.now()
+	return !r.RevokedAt.Valid &&
+		now.Before(r.ExpiresAt.Time) && now.Before(r.IdleExpiresAt.Time) &&
+		r.GrantStatus == dbgen.SessionStatusActive && now.Before(r.GrantExpiresAt.Time) &&
+		r.ClientEnabled && r.SessionStatus == dbgen.SessionStatusActive
+}
+
+// revokeForReuse revokes the Grant, all its refresh tokens and the IAM
+// Session, and records security.refresh_reuse_detected (audit and outbox),
+// in tx. A stolen token means the session itself may be compromised: its
+// owner signs in again (docs/04 F5, F10).
+func revokeForReuse(ctx context.Context, tx pgx.Tx, q *dbgen.Queries, r refreshRow) error {
+	reason := pgTextReuse
+	if err := q.RevokeGrant(ctx, dbgen.RevokeGrantParams{ID: r.GrantID, Reason: reason}); err != nil {
+		return fmt.Errorf("session: revoke grant: %w", err)
+	}
+	if _, err := q.RevokeGrantRefreshTokens(ctx, r.GrantID); err != nil {
+		return fmt.Errorf("session: revoke refresh tokens: %w", err)
+	}
+	if err := q.RevokeSession(ctx, dbgen.RevokeSessionParams{ID: r.SessionID, Reason: reason}); err != nil {
+		return fmt.Errorf("session: revoke session: %w", err)
+	}
+	const action = "security.refresh_reuse_detected"
+	if _, err := audit.Append(ctx, tx, audit.Event{
+		TenantID: &r.TenantID, ActorType: audit.ActorSystem, Action: action,
+		TargetType: "grant", TargetID: &r.GrantID, SubjectAccountID: &r.AccountID, Result: audit.Success,
+		Details: map[string]any{"client_id": r.ClientPublicID, "session_id": r.SessionID},
+	}); err != nil {
+		return fmt.Errorf("session: %w", err)
+	}
+	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &r.TenantID, Type: action, Payload: map[string]any{
+		"grant_id": r.GrantID, "session_id": r.SessionID, "account_id": r.AccountID, "client_id": r.ClientPublicID,
+	}}); err != nil {
+		return fmt.Errorf("session: %w", err)
+	}
+	return nil
+}
+
+// insertRefresh stores a new refresh token of a Grant and returns its value.
+func (s *Store) insertRefresh(ctx context.Context, q *dbgen.Queries, grantID, tenantID uuid.UUID, parent *uuid.UUID, familyEnd time.Time) (string, error) {
+	token := newRefresh(tenantID)
+	idleEnd := s.now().Add(RefreshIdle)
+	if familyEnd.Before(idleEnd) {
+		idleEnd = familyEnd
+	}
+	parentID := uuid.NullUUID{}
+	if parent != nil {
+		parentID = uuid.NullUUID{UUID: *parent, Valid: true}
+	}
+	if err := q.InsertRefreshToken(ctx, dbgen.InsertRefreshTokenParams{
+		ID: uuid.Must(uuid.NewV7()), GrantID: grantID, TenantID: tenantID, TokenHash: tokenHash(token),
+		ParentID: parentID, ExpiresAt: ts(familyEnd), IdleExpiresAt: ts(idleEnd),
+	}); err != nil {
+		return "", fmt.Errorf("session: insert refresh token: %w", err)
+	}
+	return token, nil
+}
+
+// issuance is one token issuance to audit.
+type issuance struct {
+	actor                        audit.Actor
+	tenantID, accountID, grantID uuid.UUID
+	clientRef, grantType         string
+	refresh                      bool
+}
+
+// issued audits a token issuance (docs/08 §1.9). Issuance is not published:
+// there is no webhook for it, and it is the highest-volume operation.
+func issued(ctx context.Context, tx pgx.Tx, in issuance) error {
+	in.actor.Type, in.actor.ID = audit.ActorAccount, &in.accountID
+	if _, err := audit.AppendBy(ctx, tx, in.actor, audit.Event{
+		TenantID: &in.tenantID, Action: "token.issued", TargetType: "grant", TargetID: &in.grantID,
+		SubjectAccountID: &in.accountID, Result: audit.Success,
+		Details: map[string]any{"client_id": in.clientRef, "grant_type": in.grantType, "refresh_token": in.refresh},
+	}); err != nil {
+		return fmt.Errorf("session: %w", err)
+	}
+	return nil
+}
+
+// newRefresh returns rt1.<tenant>.<256 random bits>. The Tenant lets a
+// refresh find its row under row-level security without a platform-wide
+// read; it is not secret, and only the whole value's SHA-256 is stored.
+func newRefresh(tenantID uuid.UUID) string {
+	secret := make([]byte, 32)
+	_, _ = rand.Read(secret) // crypto/rand.Read never fails (Go 1.24+)
+	return refreshPrefix + "." + base64.RawURLEncoding.EncodeToString(tenantID[:]) + "." +
+		base64.RawURLEncoding.EncodeToString(secret)
+}
+
+func parseRefresh(token string) (uuid.UUID, bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[0] != refreshPrefix || len(parts[2]) != 43 {
+		return uuid.Nil, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return uuid.Nil, false
+	}
+	id, err := uuid.FromBytes(raw)
+	return id, err == nil
+}

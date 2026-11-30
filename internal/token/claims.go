@@ -1,0 +1,62 @@
+package token
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// SessionClaims are the facts of the login behind a token (docs/03 §7).
+type SessionClaims struct {
+	SessionID uuid.UUID // the IAM Session (sid)
+	AuthTime  time.Time
+	AMR       []string
+	ACR       string
+}
+
+// AccessTokenClaims are the access token claims beyond the registered ones
+// the provider sets (iss, sub, aud, exp, iat, nbf, jti, client_id): scope
+// (RFC 9068 §2.2.3), sid, and the RFC 9068 §2.2.1 authentication claims.
+func AccessTokenClaims(sc SessionClaims, scopes []string) map[string]any {
+	claims := map[string]any{"scope": strings.Join(scopes, " ")}
+	addSession(claims, sc, true)
+	return claims
+}
+
+// IDTokenClaims are the ID token claims the provider does not set itself:
+// sid (OIDC Front/Back-Channel Logout) and, for a refreshed ID token, acr,
+// auth_time and amr (the provider copies them only from an authorization
+// request).
+func IDTokenClaims(sc SessionClaims, fromRefresh bool) map[string]any {
+	claims := map[string]any{}
+	addSession(claims, sc, fromRefresh)
+	return claims
+}
+
+func addSession(claims map[string]any, sc SessionClaims, withAuth bool) {
+	if sc.SessionID != uuid.Nil {
+		claims["sid"] = sc.SessionID.String()
+	}
+	if !withAuth {
+		return
+	}
+	if !sc.AuthTime.IsZero() {
+		claims["auth_time"] = sc.AuthTime.Unix()
+	}
+	if len(sc.AMR) > 0 {
+		claims["amr"] = sc.AMR
+	}
+	if sc.ACR != "" {
+		claims["acr"] = sc.ACR
+	}
+}
+
+// AccessTokenHash is the ID token at_hash of an access token signed with
+// ES256 (OIDC Core §3.1.3.6): base64url of the left half of its SHA-256.
+func AccessTokenHash(accessToken string) string {
+	sum := sha256.Sum256([]byte(accessToken))
+	return base64.RawURLEncoding.EncodeToString(sum[:len(sum)/2])
+}

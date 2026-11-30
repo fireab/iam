@@ -91,6 +91,7 @@ func (p *Provider) Handler() http.Handler {
 	mux.HandleFunc("GET "+DiscoveryPath, p.discovery)
 	mux.HandleFunc("GET "+ASMetadataPath, p.discovery)
 	mux.Handle(AuthorizePath, refuseRequestURI(p.op))
+	mux.Handle(TokenPath, p.accessTokenType(p.op))
 	mux.Handle("/", p.op)
 	return mux
 }

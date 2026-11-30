@@ -327,8 +327,9 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 	ctx := v.r.Context()
 	now := time.Now()
+	sessionID := uuid.Must(uuid.NewV7())
 	redirect, err := l.cfg.Requests.CompleteLogin(ctx, v.ar.ID, oidcprovider.Login{
-		Subject: accountID.String(), AuthTime: now, AMR: []string{amrPassword},
+		Subject: identity.Subject(accountID), SessionID: sessionID, AuthTime: now, AMR: []string{amrPassword},
 	})
 	if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
 		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
@@ -343,7 +344,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 	err = l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		var err error
 		sess, token, err = l.cfg.Sessions.Create(ctx, tx, session.New{
-			AccountID: accountID, AuthTime: now, AMR: []string{amrPassword},
+			ID: sessionID, AccountID: accountID, AuthTime: now, AMR: []string{amrPassword},
 			UserAgent: actor.UserAgent, IP: actor.IP,
 		})
 		if err != nil {
@@ -406,7 +407,7 @@ func (l *Login) reuseSession(v view) bool {
 		return false
 	}
 	redirect, err := l.cfg.Requests.CompleteLogin(ctx, v.ar.ID, oidcprovider.Login{
-		Subject: sess.AccountID.String(), AuthTime: sess.AuthTime, AMR: sess.AMR, ACR: sess.ACR,
+		Subject: identity.Subject(sess.AccountID), SessionID: sess.ID, AuthTime: sess.AuthTime, AMR: sess.AMR, ACR: sess.ACR,
 	})
 	switch {
 	case errors.Is(err, oidcprovider.ErrLoginRequestNotFound):

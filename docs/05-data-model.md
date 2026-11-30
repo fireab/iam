@@ -389,7 +389,7 @@ CREATE INDEX ON iam_sessions (account_id) WHERE status = 'active';
 
 CREATE TABLE grants (
   id           uuid PRIMARY KEY,
-  session_id   uuid REFERENCES iam_sessions(id) ON DELETE CASCADE,   -- NULL never for user grants
+  session_id   uuid NOT NULL REFERENCES iam_sessions(id) ON DELETE CASCADE,
   account_id   uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   client_id    uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
   tenant_id    uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -410,10 +410,15 @@ CREATE TABLE refresh_tokens (
   token_hash  bytea NOT NULL UNIQUE,
   parent_id   uuid,                         -- previous token in the rotation chain
   used_at     timestamptz,
+  revoked_at  timestamptz,                  -- set for the whole family on reuse (F5)
   expires_at  timestamptz NOT NULL,
   idle_expires_at timestamptz NOT NULL,
   created_at  timestamptz NOT NULL DEFAULT now()
 );
+-- grants and refresh_tokens have tenant RLS (§3). A refresh token is
+-- rt1.<base64url tenant id>.<base64url 256-bit secret>; the Tenant part lets
+-- a refresh find its row under RLS; only the SHA-256 of the whole value is
+-- stored. Expiry: 30 d for the family, 7 d idle per token.
 
 CREATE TABLE consents (
   account_id  uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,

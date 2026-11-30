@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
@@ -15,12 +14,12 @@ import (
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/redis"
+	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/token"
 )
 
 // notYet marks the parts of op.Storage that later M1 tickets implement:
-// the token endpoint (123ru7v3ck0), userinfo (123ru7v3ck1), revocation and
-// logout (123ru7v3ck2). Until then those endpoints answer server_error. A
+// userinfo (123ru7v3ck1), revocation and logout (123ru7v3ck2). Until then those endpoints answer server_error. A
 // new error each time: the library writes the request's state into it.
 func notYet() *oidc.Error { return oidc.ErrServerError().WithDescription("not implemented yet") }
 
@@ -56,15 +55,29 @@ type Storage struct {
 	auth     *clients.Authenticator
 	requests *authRequests
 	signer   token.Signer
+	sessions *session.Store
 	pool     *db.Pool
 	rdb      *redis.Client
+}
+
+// StorageDeps are the modules the adapter delegates to.
+type StorageDeps struct {
+	Pool     *db.Pool
+	Redis    *redis.Client
+	Registry *clients.Registry
+	Auth     *clients.Authenticator
+	Signer   token.Signer
+	Sessions *session.Store
 }
 
 var _ op.Storage = (*Storage)(nil)
 
 // NewStorage returns the adapter.
-func NewStorage(pool *db.Pool, rdb *redis.Client, registry *clients.Registry, auth *clients.Authenticator, signer token.Signer) *Storage {
-	return &Storage{registry: registry, auth: auth, requests: newAuthRequests(rdb), signer: signer, pool: pool, rdb: rdb}
+func NewStorage(d StorageDeps) *Storage {
+	return &Storage{
+		registry: d.Registry, auth: d.Auth, requests: newAuthRequests(d.Redis), signer: d.Signer,
+		sessions: d.Sessions, pool: d.Pool, rdb: d.Redis,
+	}
 }
 
 // --- Clients ---
@@ -230,21 +243,6 @@ func (s *Storage) Health(ctx context.Context) error {
 
 // --- Later M1 tickets (token, userinfo, revocation, logout) ---
 
-// CreateAccessToken is implemented by the token endpoint ticket.
-func (s *Storage) CreateAccessToken(context.Context, op.TokenRequest) (string, time.Time, error) {
-	return "", time.Time{}, notYet()
-}
-
-// CreateAccessAndRefreshTokens is implemented by the token endpoint ticket.
-func (s *Storage) CreateAccessAndRefreshTokens(context.Context, op.TokenRequest, string) (string, string, time.Time, error) {
-	return "", "", time.Time{}, notYet()
-}
-
-// TokenRequestByRefreshToken is implemented by the token endpoint ticket.
-func (s *Storage) TokenRequestByRefreshToken(context.Context, string) (op.RefreshTokenRequest, error) {
-	return nil, notYet()
-}
-
 // TerminateSession is implemented by the logout ticket.
 func (s *Storage) TerminateSession(context.Context, string, string) error { return notYet() }
 
@@ -269,11 +267,6 @@ func (s *Storage) SetUserinfoFromToken(context.Context, *oidc.UserInfo, string, 
 // SetIntrospectionFromToken is implemented with introspection (opt-in, later).
 func (s *Storage) SetIntrospectionFromToken(context.Context, *oidc.IntrospectionResponse, string, string, string) error {
 	return notYet()
-}
-
-// GetPrivateClaimsFromScopes is implemented with the token claims.
-func (s *Storage) GetPrivateClaimsFromScopes(context.Context, string, string, []string) (map[string]any, error) {
-	return nil, notYet()
 }
 
 // ValidateJWTProfileScopes never succeeds: the JWT profile grant is not
