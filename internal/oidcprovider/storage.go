@@ -18,10 +18,10 @@ import (
 	"github.com/fireab/iam/internal/token"
 )
 
-// notYet marks the parts of op.Storage that later M1 tickets implement:
-// revocation and logout (123ru7v3ck2). Until then those endpoints answer server_error. A
-// new error each time: the library writes the request's state into it.
-func notYet() *oidc.Error { return oidc.ErrServerError().WithDescription("not implemented yet") }
+// notOffered answers operations this provider does not offer (introspection is
+// opt-in and comes later). A new error each time: the library writes the
+// request's state into it.
+func notOffered() *oidc.Error { return oidc.ErrServerError().WithDescription("not implemented yet") }
 
 // serverError logs an internal failure and returns a bare server_error.
 // The library can write an error's full text, wrapped causes included, into
@@ -263,18 +263,7 @@ func (s *Storage) Health(ctx context.Context) error {
 	return s.rdb.Ping(ctx)
 }
 
-// --- Later M1 tickets (token, userinfo, revocation, logout) ---
-
-// TerminateSession is implemented by the logout ticket.
-func (s *Storage) TerminateSession(context.Context, string, string) error { return notYet() }
-
-// RevokeToken is implemented by the revocation ticket.
-func (s *Storage) RevokeToken(context.Context, string, string, string) *oidc.Error { return notYet() }
-
-// GetRefreshTokenInfo knows no refresh tokens until the token endpoint ticket.
-func (s *Storage) GetRefreshTokenInfo(context.Context, string, string) (string, string, error) {
-	return "", "", op.ErrInvalidRefreshToken
-}
+// --- Not offered ---
 
 // SetUserinfoFromScopes is deprecated in zitadel/oidc and stays empty.
 func (s *Storage) SetUserinfoFromScopes(context.Context, *oidc.UserInfo, string, string, []string) error {
@@ -283,7 +272,7 @@ func (s *Storage) SetUserinfoFromScopes(context.Context, *oidc.UserInfo, string,
 
 // SetIntrospectionFromToken is implemented with introspection (opt-in, later).
 func (s *Storage) SetIntrospectionFromToken(context.Context, *oidc.IntrospectionResponse, string, string, string) error {
-	return notYet()
+	return notOffered()
 }
 
 // ValidateJWTProfileScopes never succeeds: the JWT profile grant is not

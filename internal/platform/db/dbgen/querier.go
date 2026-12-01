@@ -24,6 +24,9 @@ type Querier interface {
 	CurrentScope(ctx context.Context) (CurrentScopeRow, error)
 	DeleteClientRedirectURIs(ctx context.Context, clientID uuid.UUID) error
 	DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) error
+	// Ends an Account's active IAM Sessions (logout); returns their IDs and
+	// token hashes so the cache entries can be deleted.
+	EndSessions(ctx context.Context, arg EndSessionsParams) ([]EndSessionsRow, error)
 	EnsureAuditPartitions(ctx context.Context, monthsAhead int32) error
 	GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash []byte) (IamSession, error)
@@ -92,6 +95,10 @@ type Querier interface {
 	RevokeGrantRefreshTokens(ctx context.Context, grantID uuid.UUID) (int64, error)
 	// Ends an IAM Session (here: refresh token reuse, docs/04 F5).
 	RevokeSession(ctx context.Context, arg RevokeSessionParams) error
+	// Every active Grant of the IAM Sessions, in all their Tenants (account
+	// scope, limited to this Account).
+	RevokeSessionGrants(ctx context.Context, arg RevokeSessionGrantsParams) ([]RevokeSessionGrantsRow, error)
+	RevokeSessionRefreshTokens(ctx context.Context, arg RevokeSessionRefreshTokensParams) (int64, error)
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
 	// Only a verified Identifier can become primary.
@@ -100,8 +107,11 @@ type Querier interface {
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
 	// One Grant per (IAM Session, Client, Tenant): a new code exchange of the
-	// same session for the same Client renews it. A revoked Grant is never
-	// revived (no row comes back): its session must sign in again.
+	// same session for the same Client renews it, also after the Client itself
+	// revoked it (RFC 7009): the user signed in to that Client again. Grants
+	// revoked for any other reason (logout, refresh token reuse, admins) are
+	// never revived (no row comes back). The caller also checks the session is
+	// still active.
 	UpsertGrant(ctx context.Context, arg UpsertGrantParams) (Grant, error)
 	UpsertPasswordCredential(ctx context.Context, arg UpsertPasswordCredentialParams) error
 	// Records a private_key_jwt jti; 0 rows means it was used before.

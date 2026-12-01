@@ -34,10 +34,11 @@ import (
 )
 
 const (
-	userEmail    = "ana@example.com"
-	userPassword = "tef bunna arat kilo"
-	clientID     = "login-test-spa"
-	redirectURI  = "http://localhost:3000/callback"
+	userEmail     = "ana@example.com"
+	userPassword  = "tef bunna arat kilo"
+	clientID      = "login-test-spa"
+	redirectURI   = "http://localhost:3000/callback"
+	postLogoutURI = "http://localhost:3000/signed-out"
 )
 
 type env struct {
@@ -78,6 +79,7 @@ func newEnv(t *testing.T, params identity.Argon2Params) *env {
 			ClientID: cid, Name: "SPA", Type: clients.TypePublic,
 			AuthMethod: clients.AuthNone, OwnerTenantID: &ten.ID, Development: true,
 			RedirectURIs: []string{redirectURI}, AllowedScopes: []string{"openid", "email", "offline_access"},
+			PostLogoutRedirectURIs: []string{postLogoutURI},
 		}, system); err != nil {
 			return err
 		}
@@ -279,7 +281,7 @@ func TestLoginEndToEnd(t *testing.T) {
 	}
 	cookie := ""
 	for _, c := range ok.header.Values("Set-Cookie") {
-		if strings.HasPrefix(c, web.SessionCookie+"=") {
+		if strings.HasPrefix(c, session.CookieName+"=") {
 			cookie = c
 		}
 	}

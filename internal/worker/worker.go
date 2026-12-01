@@ -71,6 +71,7 @@ var unconsumedEventTypes = []string{
 	"credential.changed",
 	"login.succeeded", "login.failed",
 	"security.refresh_reuse_detected",
+	"session.revoked", "grant.revoked",
 }
 
 // acknowledge marks an event delivered without doing anything.

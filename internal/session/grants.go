@@ -40,7 +40,7 @@ const reuseLeeway = 2 * time.Second
 var (
 	ErrInvalidRefresh = errors.New("session: refresh token is invalid or expired")
 	ErrRefreshReuse   = errors.New("session: refresh token reused; grant and session revoked")
-	ErrGrantRevoked   = errors.New("session: the grant for this session and client was revoked")
+	ErrGrantRevoked   = errors.New("session: the session or its grant for this client was revoked")
 )
 
 // refreshPrefix versions the refresh token format: rt1.<tenant>.<secret>.
@@ -59,13 +59,22 @@ type GrantInput struct {
 
 // Authorize creates (or renews) the Grant for a code exchange and, when
 // withRefresh is set (offline_access), issues the first refresh token of a
-// new family, returned once (only its SHA-256 is stored). A Grant revoked
-// earlier is never revived: ErrGrantRevoked.
+// new family, returned once (only its SHA-256 is stored). A Grant revoked by
+// its own Client is renewed; one revoked otherwise, or any Grant of a
+// session that is no longer active, is refused: ErrGrantRevoked.
 func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) (string, error) {
 	now := s.now()
 	var token string
 	err := s.pool.InTenantTx(ctx, in.TenantID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+		// A code issued just before a logout must not outlive it.
+		status, err := q.GetSessionStatus(ctx, in.SessionID)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != dbgen.SessionStatusActive) {
+			return ErrGrantRevoked
+		}
+		if err != nil {
+			return fmt.Errorf("session: session status: %w", err)
+		}
 		row, err := q.UpsertGrant(ctx, dbgen.UpsertGrantParams{
 			ID: uuid.Must(uuid.NewV7()), SessionID: in.SessionID, AccountID: in.AccountID,
 			ClientID: in.ClientID, TenantID: in.TenantID, Scopes: in.Scopes, ExpiresAt: ts(now.Add(RefreshLifetime)),

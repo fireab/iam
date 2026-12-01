@@ -219,6 +219,66 @@ func (q *Queries) RevokeSession(ctx context.Context, arg RevokeSessionParams) er
 	return err
 }
 
+const revokeSessionGrants = `-- name: RevokeSessionGrants :many
+UPDATE grants SET status = 'revoked', revoked_at = now(), revoked_reason = $1
+WHERE session_id = ANY($2::uuid[]) AND account_id = $3 AND status = 'active'
+RETURNING id, tenant_id, client_id
+`
+
+type RevokeSessionGrantsParams struct {
+	Reason     pgtype.Text
+	SessionIds []uuid.UUID
+	AccountID  uuid.UUID
+}
+
+type RevokeSessionGrantsRow struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+	ClientID uuid.UUID
+}
+
+// Every active Grant of the IAM Sessions, in all their Tenants (account
+// scope, limited to this Account).
+func (q *Queries) RevokeSessionGrants(ctx context.Context, arg RevokeSessionGrantsParams) ([]RevokeSessionGrantsRow, error) {
+	rows, err := q.db.Query(ctx, revokeSessionGrants, arg.Reason, arg.SessionIds, arg.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RevokeSessionGrantsRow{}
+	for rows.Next() {
+		var i RevokeSessionGrantsRow
+		if err := rows.Scan(&i.ID, &i.TenantID, &i.ClientID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const revokeSessionRefreshTokens = `-- name: RevokeSessionRefreshTokens :execrows
+UPDATE refresh_tokens rt SET revoked_at = now()
+FROM grants g
+WHERE g.id = rt.grant_id AND g.session_id = ANY($1::uuid[]) AND g.account_id = $2
+  AND rt.revoked_at IS NULL
+`
+
+type RevokeSessionRefreshTokensParams struct {
+	SessionIds []uuid.UUID
+	AccountID  uuid.UUID
+}
+
+func (q *Queries) RevokeSessionRefreshTokens(ctx context.Context, arg RevokeSessionRefreshTokensParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeSessionRefreshTokens, arg.SessionIds, arg.AccountID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const touchGrant = `-- name: TouchGrant :exec
 UPDATE grants SET last_used_at = now() WHERE id = $1
 `
@@ -232,8 +292,9 @@ const upsertGrant = `-- name: UpsertGrant :one
 INSERT INTO grants (id, session_id, account_id, client_id, tenant_id, scopes, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (session_id, client_id, tenant_id) DO UPDATE
-SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, last_used_at = now()
-WHERE grants.status = 'active'
+SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, last_used_at = now(),
+    status = 'active', revoked_at = NULL, revoked_reason = NULL
+WHERE grants.status = 'active' OR grants.revoked_reason = 'revoked_by_client'
 RETURNING id, session_id, account_id, client_id, tenant_id, scopes, status, expires_at, revoked_at, revoked_reason, last_used_at, created_at
 `
 
@@ -248,8 +309,11 @@ type UpsertGrantParams struct {
 }
 
 // One Grant per (IAM Session, Client, Tenant): a new code exchange of the
-// same session for the same Client renews it. A revoked Grant is never
-// revived (no row comes back): its session must sign in again.
+// same session for the same Client renews it, also after the Client itself
+// revoked it (RFC 7009): the user signed in to that Client again. Grants
+// revoked for any other reason (logout, refresh token reuse, admins) are
+// never revived (no row comes back). The caller also checks the session is
+// still active.
 func (q *Queries) UpsertGrant(ctx context.Context, arg UpsertGrantParams) (Grant, error) {
 	row := q.db.QueryRow(ctx, upsertGrant,
 		arg.ID,

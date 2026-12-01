@@ -1,0 +1,193 @@
+package session
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/platform/db/dbgen"
+	"github.com/fireab/iam/internal/platform/redis"
+)
+
+// CookieName is the browser's IAM Session cookie (docs/08 §4): Secure,
+// HttpOnly, SameSite=Lax, Path=/, a random token whose SHA-256 is stored.
+const CookieName = "__Host-iam_session"
+
+// Cookie returns the session cookie for a token, until expires.
+func Cookie(token string, expires time.Time) *http.Cookie {
+	return &http.Cookie{
+		Name: CookieName, Value: token, Path: "/", Expires: expires,
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	}
+}
+
+// ClearCookie returns the cookie that deletes the session cookie.
+func ClearCookie() *http.Cookie {
+	c := Cookie("", time.Time{}) // #nosec G124 -- Cookie sets Secure, HttpOnly and SameSite=Lax
+	c.MaxAge = -1
+	return c
+}
+
+// Revocation reasons stored on sessions and Grants.
+const (
+	ReasonLogout        = "logout"
+	ReasonClientRevoked = "revoked_by_client"
+)
+
+// RefreshOwner reports which Client and Account a refresh token belongs to,
+// whatever its state, for revocation (RFC 7009). ok is false for anything
+// that is not one of our refresh tokens.
+func (s *Store) RefreshOwner(ctx context.Context, token string) (clientID string, accountID uuid.UUID, ok bool, err error) {
+	tenantID, valid := parseRefresh(token)
+	if !valid {
+		return "", uuid.Nil, false, nil
+	}
+	err = s.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		row, err := dbgen.New(tx).GetRefreshToken(ctx, tokenHash(token))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("session: read refresh token: %w", err)
+		}
+		clientID, accountID, ok = row.ClientPublicID, row.AccountID, true
+		return nil
+	})
+	return clientID, accountID, ok, err
+}
+
+// RevokeRefresh revokes the Grant of a refresh token and all its tokens
+// (RFC 7009 §2.1: the whole family), if the token belongs to clientID. A
+// token of another Client, an unknown one or an already revoked Grant
+// changes nothing and is not an error (RFC 7009 §2.2).
+func (s *Store) RevokeRefresh(ctx context.Context, token, clientID string, actor audit.Actor) error {
+	tenantID, valid := parseRefresh(token)
+	if !valid {
+		return nil
+	}
+	return s.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		row, err := q.GetRefreshTokenForUpdate(ctx, tokenHash(token))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("session: lock refresh token: %w", err)
+		}
+		if row.ClientPublicID != clientID || row.GrantStatus != dbgen.SessionStatusActive {
+			return nil
+		}
+		reason := pgtype.Text{String: ReasonClientRevoked, Valid: true}
+		if err := q.RevokeGrant(ctx, dbgen.RevokeGrantParams{ID: row.GrantID, Reason: reason}); err != nil {
+			return fmt.Errorf("session: revoke grant: %w", err)
+		}
+		if _, err := q.RevokeGrantRefreshTokens(ctx, row.GrantID); err != nil {
+			return fmt.Errorf("session: revoke refresh tokens: %w", err)
+		}
+		actor.Type, actor.ID = audit.ActorAccount, &row.AccountID
+		if _, err := audit.AppendBy(ctx, tx, actor, audit.Event{
+			TenantID: &row.TenantID, Action: "token.revoked", TargetType: "grant", TargetID: &row.GrantID,
+			SubjectAccountID: &row.AccountID, Result: audit.Success,
+			Details: map[string]any{"client_id": clientID, "token_type": "refresh_token"},
+		}); err != nil {
+			return fmt.Errorf("session: %w", err)
+		}
+		return publishGrantRevoked(ctx, tx, grantRevoked{
+			tenantID: row.TenantID, grantID: row.GrantID, accountID: row.AccountID, clientID: clientID, reason: ReasonClientRevoked,
+		})
+	})
+}
+
+// End ends an Account's IAM Sessions (logout) in one transaction: the
+// sessions, every Grant they hold in any Tenant and their refresh tokens
+// are revoked, audited (session.revoked) and published, and their cache
+// entries deleted. Sessions that are not active, or not this Account's, are
+// skipped. It returns the IDs of the sessions it ended.
+func (s *Store) End(ctx context.Context, sessionIDs []uuid.UUID, accountID uuid.UUID, reason string, actor audit.Actor) ([]uuid.UUID, error) {
+	var ended []dbgen.EndSessionsRow
+	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		r := pgtype.Text{String: reason, Valid: true}
+		var err error
+		if ended, err = q.EndSessions(ctx, dbgen.EndSessionsParams{Ids: sessionIDs, AccountID: accountID, Reason: r}); err != nil {
+			return fmt.Errorf("session: end: %w", err)
+		}
+		if len(ended) == 0 {
+			return nil
+		}
+		ids := make([]uuid.UUID, len(ended))
+		for i, e := range ended {
+			ids[i] = e.ID
+		}
+		grants, err := q.RevokeSessionGrants(ctx, dbgen.RevokeSessionGrantsParams{SessionIds: ids, AccountID: accountID, Reason: r})
+		if err != nil {
+			return fmt.Errorf("session: revoke grants: %w", err)
+		}
+		if _, err := q.RevokeSessionRefreshTokens(ctx, dbgen.RevokeSessionRefreshTokensParams{SessionIds: ids, AccountID: accountID}); err != nil {
+			return fmt.Errorf("session: revoke refresh tokens: %w", err)
+		}
+		actor.Type, actor.ID = audit.ActorAccount, &accountID
+		for _, id := range ids {
+			if _, err := audit.AppendBy(ctx, tx, actor, audit.Event{
+				Action: "session.revoked", TargetType: "session", TargetID: &id, SubjectAccountID: &accountID,
+				Result: audit.Success, Details: map[string]any{"reason": reason},
+			}); err != nil {
+				return fmt.Errorf("session: %w", err)
+			}
+			if _, err := events.Publish(ctx, tx, events.Event{Type: "session.revoked", Payload: map[string]any{
+				"session_id": id, "account_id": accountID, "reason": reason,
+			}}); err != nil {
+				return fmt.Errorf("session: %w", err)
+			}
+		}
+		for _, g := range grants {
+			if err := publishGrantRevoked(ctx, tx, grantRevoked{tenantID: g.TenantID, grantID: g.ID, accountID: accountID, reason: reason}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]uuid.UUID, len(ended))
+	for i, e := range ended {
+		out[i] = e.ID
+		if s.rdb != nil {
+			if err := s.rdb.Del(ctx, redis.SessionKey(hex.EncodeToString(e.TokenHash))).Err(); err != nil {
+				slog.WarnContext(ctx, "ended session still cached until its idle expiry", "err", err)
+			}
+		}
+	}
+	return out, nil
+}
+
+// grantRevoked is one grant.revoked event.
+type grantRevoked struct {
+	tenantID, grantID, accountID uuid.UUID
+	clientID                     string // empty when not known here
+	reason                       string
+}
+
+// publishGrantRevoked emits grant.revoked to the Grant's Tenant (docs/03
+// webhook event types).
+func publishGrantRevoked(ctx context.Context, tx pgx.Tx, g grantRevoked) error {
+	payload := map[string]any{"grant_id": g.grantID, "account_id": g.accountID, "reason": g.reason}
+	if g.clientID != "" {
+		payload["client_id"] = g.clientID
+	}
+	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &g.tenantID, Type: "grant.revoked", Payload: payload}); err != nil {
+		return fmt.Errorf("session: %w", err)
+	}
+	return nil
+}

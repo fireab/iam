@@ -350,8 +350,8 @@ func TestConcurrentRefreshOneWinner(t *testing.T) {
 }
 
 func TestTokenLatency(t *testing.T) {
-	if testing.Short() || os.Getenv("CI") != "" {
-		t.Skip("timing test: local benchmark only")
+	if testing.Short() || raceEnabled || os.Getenv("CI") != "" {
+		t.Skip("timing test: run with make perf (no race detector, idle machine)")
 	}
 	e := newEnv(t, fastArgon2)
 	b := e.browser(t)

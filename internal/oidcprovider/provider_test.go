@@ -278,10 +278,11 @@ func TestDiscoveryAndJWKS(t *testing.T) {
 		if pk, _ := json.Marshal(d["code_challenge_methods_supported"]); string(pk) != `["S256"]` || d["request_uri_parameter_supported"] != false {
 			t.Errorf("%s PKCE %s, request_uri %v", p, pk, d["request_uri_parameter_supported"])
 		}
-		for _, k := range []string{"revocation_endpoint", "end_session_endpoint", "introspection_endpoint"} {
-			if _, present := d[k]; present {
-				t.Errorf("%s advertises %s before it is implemented", p, k)
-			}
+		if _, present := d["introspection_endpoint"]; present {
+			t.Errorf("%s advertises introspection, which is not offered", p)
+		}
+		if d["revocation_endpoint"] != o.server.URL+RevokePath || d["end_session_endpoint"] != o.server.URL+LogoutPath {
+			t.Errorf("%s revocation %v, end session %v", p, d["revocation_endpoint"], d["end_session_endpoint"])
 		}
 		if d["userinfo_endpoint"] != o.server.URL+UserinfoPath {
 			t.Errorf("%s userinfo_endpoint = %v", p, d["userinfo_endpoint"])

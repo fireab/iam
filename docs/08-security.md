@@ -51,6 +51,7 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
 
 - Login, reset, invitation and API-create responses are the same whether or not the Account exists, and take the same time.
 - Rate limits (sliding window): per IP, per Identifier, per Client, per Tenant. Logins back off progressively; after N failures a temporary lock applies, with an email/SMS notice to the Account.
+- **Logout:** RP-initiated logout needs an `id_token_hint`. It ends the browser's own session and the hint's `sid` only when that is the browser's session or the hint is unexpired, so a leaked old ID token cannot sign a user out in other browsers. Refusals show a localized error page, never redirect to the requested URI.
 - **SMS toll-fraud controls:** per-number, per-IP and per-country rate limits, a daily budget per Tenant, a country allow-list per Tenant, and a challenge before sending when traffic is anomalous.
 - Webhook URLs are checked against SSRF on registration and before each delivery: no private, loopback or link-local addresses, and redirects are not followed.
 
