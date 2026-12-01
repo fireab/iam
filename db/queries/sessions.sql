@@ -11,9 +11,9 @@ WHERE token_hash = @token_hash AND status = 'active'
 -- name: GetSessionStatus :one
 SELECT status FROM iam_sessions WHERE id = @id;
 
--- name: EndSession :one
--- Ends an Account's active IAM Session (logout); returns the token hash so
--- the cache entry can be deleted.
+-- name: EndSessions :many
+-- Ends an Account's active IAM Sessions (logout); returns their IDs and
+-- token hashes so the cache entries can be deleted.
 UPDATE iam_sessions SET status = 'revoked', revoked_at = now(), revoked_reason = @reason
-WHERE id = @id AND account_id = @account_id AND status = 'active'
-RETURNING token_hash;
+WHERE id = ANY(@ids::uuid[]) AND account_id = @account_id AND status = 'active'
+RETURNING id, token_hash;

@@ -15,5 +15,6 @@
   "login.error.server": "Something went wrong on our side. Try again in a moment.",
   "login.error.title": "Sign-in problem",
   "logout.title": "You are signed out",
-  "logout.body": "You have signed out of your account. You can close this window."
+  "logout.body": "You have signed out of your account. You can close this window.",
+  "logout.error": "This sign-out request could not be completed. Sign out again from the application."
 }

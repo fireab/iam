@@ -18,10 +18,10 @@ import (
 	"github.com/fireab/iam/internal/token"
 )
 
-// notYet answers operations this provider does not offer (introspection is
+// notOffered answers operations this provider does not offer (introspection is
 // opt-in and comes later). A new error each time: the library writes the
 // request's state into it.
-func notYet() *oidc.Error { return oidc.ErrServerError().WithDescription("not implemented yet") }
+func notOffered() *oidc.Error { return oidc.ErrServerError().WithDescription("not implemented yet") }
 
 // serverError logs an internal failure and returns a bare server_error.
 // The library can write an error's full text, wrapped causes included, into
@@ -272,7 +272,7 @@ func (s *Storage) SetUserinfoFromScopes(context.Context, *oidc.UserInfo, string,
 
 // SetIntrospectionFromToken is implemented with introspection (opt-in, later).
 func (s *Storage) SetIntrospectionFromToken(context.Context, *oidc.IntrospectionResponse, string, string, string) error {
-	return notYet()
+	return notOffered()
 }
 
 // ValidateJWTProfileScopes never succeeds: the JWT profile grant is not

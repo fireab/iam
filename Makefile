@@ -34,7 +34,7 @@ test-integration: ## Run all tests including PostgreSQL integration tests (needs
 	IAM_TEST_SMTP_URL="$(DEV_SMTP_URL)" IAM_TEST_MAILPIT_URL="$(DEV_MAILPIT_URL)" go test -race -count=1 ./...
 
 perf: ## Check the latency targets (docs/02 §4) without the race detector (needs `make up`)
-	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" go test -count=1 -run 'Fast|Latency|Flood' -v ./internal/web/ ./internal/identity/ | grep -E '^(---|ok|FAIL)|p99'
+	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" go test -count=1 -run 'Fast|Latency|Flood' -v ./internal/web/ ./internal/identity/
 
 vet: ## Run go vet
 	go vet ./...

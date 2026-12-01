@@ -6,10 +6,13 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/oidcprovider"
+	"github.com/fireab/iam/internal/session"
+	"github.com/fireab/iam/internal/token"
 	"github.com/fireab/iam/internal/web"
 )
 
@@ -106,13 +109,20 @@ func TestLogout(t *testing.T) {
 	b := e.browser(t)
 	tr := b.exchange(t, b.code(t, "openid email offline_access"))
 
-	// Without id_token_hint nothing is ended.
-	if r := b.logout(t, url.Values{"post_logout_redirect_uri": {postLogoutURI}, "client_id": {e.clientID}}); r.status == http.StatusFound {
-		t.Fatalf("logout without id_token_hint redirected: %s", r.header.Get("Location"))
+	// Refusals go to the HTML error page, never to the requested URI:
+	// without id_token_hint, and with an unregistered post-logout URI.
+	for name, q := range map[string]url.Values{
+		"no hint":          {"post_logout_redirect_uri": {postLogoutURI}, "client_id": {e.clientID}},
+		"unregistered uri": {"id_token_hint": {tr.IDToken}, "post_logout_redirect_uri": {"https://evil.example.com/"}},
+	} {
+		r := b.logout(t, q)
+		if r.status != http.StatusSeeOther || r.header.Get("Location") != oidcprovider.LoggedOutPath+"?error=1" {
+			t.Fatalf("%s: %d %s", name, r.status, r.header.Get("Location"))
+		}
 	}
-	// An unregistered post-logout URI is refused, never redirected to.
-	if r := b.logout(t, url.Values{"id_token_hint": {tr.IDToken}, "post_logout_redirect_uri": {"https://evil.example.com/"}}); r.status == http.StatusFound {
-		t.Fatalf("redirected to an unregistered URI: %s", r.header.Get("Location"))
+	if p := b.do(t, "GET", oidcprovider.LoggedOutPath+"?error=1", nil, nil); p.status != http.StatusBadRequest ||
+		!strings.Contains(p.body, "could not be completed") || !strings.Contains(p.header.Get("Content-Type"), "text/html") {
+		t.Fatalf("logout error page = %d %s", p.status, p.header.Get("Content-Type"))
 	}
 	if n := e.count(t, `SELECT count(*) FROM iam_sessions WHERE status = 'active'`); n != 1 {
 		t.Fatalf("%d active sessions after refused logouts, want 1", n)
@@ -125,7 +135,7 @@ func TestLogout(t *testing.T) {
 	}
 	cleared := false
 	for _, c := range r.header.Values("Set-Cookie") {
-		if strings.HasPrefix(c, web.SessionCookie+"=;") && strings.Contains(c, "Max-Age=0") {
+		if strings.HasPrefix(c, session.CookieName+"=;") && strings.Contains(c, "Max-Age=0") {
 			cleared = true
 		}
 	}
@@ -146,10 +156,51 @@ func TestLogout(t *testing.T) {
 	if n := e.count(t, `SELECT count(*) FROM outbox_events WHERE type IN ('session.revoked', 'grant.revoked')`); n != 2 {
 		t.Errorf("%d session/grant revoked outbox events, want 2", n)
 	}
+	// A code issued before the logout is worthless after it.
+	// (Issue one with a second browser session, log that session out, then
+	// redeem.)
+	b2 := e.browser(t)
+	id2 := b2.start(t, url.Values{"scope": {"openid email"}})
+	pw2 := b2.toPassword(t, id2, userEmail)
+	ok2 := b2.submitPassword(t, id2, pw2, userEmail, userPassword)
+	cb2 := b2.do(t, "GET", ok2.header.Get("Location"), nil, nil)
+	loc2, _ := url.Parse(cb2.header.Get("Location"))
+	tr2 := b2.exchange(t, b2.code(t, "openid email"))
+	late := loc2.Query().Get("code")
+	b2.logout(t, url.Values{"id_token_hint": {tr2.IDToken}})
+	if r := b2.exchange(t, late); r.status == http.StatusOK {
+		t.Fatal("a code issued before logout was exchanged after it")
+	}
+
 	// The next authorize asks for credentials again.
 	id := b.start(t, nil)
 	if p := b.do(t, "GET", web.LoginPath+"?authRequest="+id, nil, nil); p.status != http.StatusOK || !strings.Contains(p.body, `name="identifier"`) {
 		t.Fatalf("authorize after logout = %d, want the login form", p.status)
+	}
+}
+
+func TestLogoutFromAnotherBrowser(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	victim := e.browser(t)
+	tr := victim.exchange(t, victim.code(t, "openid email"))
+	_, id := e.verify(t, tr.IDToken)
+
+	// An expired ID token alone does not end a session in another browser.
+	stale := e.mint(t, token.TypeJWT, map[string]any{
+		"iss": e.srv.URL, "sub": id["sub"], "aud": id["aud"], "azp": e.clientID, "sid": id["sid"],
+		"iat": time.Now().Add(-time.Hour).Unix(), "exp": time.Now().Add(-50 * time.Minute).Unix(),
+	})
+	other := e.browser(t)
+	other.logout(t, url.Values{"id_token_hint": {stale}})
+	if n := e.count(t, `SELECT count(*) FROM iam_sessions WHERE status = 'active'`); n != 1 {
+		t.Fatalf("a stale hint from another browser ended the session (%d active)", n)
+	}
+	// A current one (the Client's own logout from a back end) does.
+	if r := other.logout(t, url.Values{"id_token_hint": {tr.IDToken}}); r.status != http.StatusFound {
+		t.Fatalf("logout with a current hint = %d", r.status)
+	}
+	if n := e.count(t, `SELECT count(*) FROM iam_sessions WHERE status = 'active'`); n != 0 {
+		t.Fatalf("%d active sessions after a current hint", n)
 	}
 }
 

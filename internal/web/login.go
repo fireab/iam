@@ -36,9 +36,6 @@ const (
 	staticPrefix       = "/login/static/"
 )
 
-// SessionCookie holds the IAM Session token (docs/08 §4).
-const SessionCookie = session.CookieName
-
 // pageCSP is the policy of the login pages: no inline script or style, no
 // framing (docs/08 §4). It replaces the default policy of other responses.
 // There is no form-action directive on purpose: browsers apply it to the
@@ -168,9 +165,13 @@ func (l *Login) render(w http.ResponseWriter, status int, name string, p page) {
 }
 
 // loggedOut is where RP-initiated logout lands without a
-// post_logout_redirect_uri.
+// post_logout_redirect_uri, and with ?error=1 when it was refused.
 func (l *Login) loggedOut(w http.ResponseWriter, r *http.Request) {
 	lc := l.localizer(r, nil)
+	if r.URL.Query().Get("error") != "" {
+		l.fail(w, http.StatusBadRequest, lc, "logout.error")
+		return
+	}
 	t := translate(lc)
 	l.render(w, http.StatusOK, "logged_out", page{Title: t["logged_out_title"], T: t})
 }
@@ -378,10 +379,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 		return
 	}
 	l.cfg.Sessions.Cache(ctx, token, sess)
-	http.SetCookie(v.w, &http.Cookie{
-		Name: SessionCookie, Value: token, Path: "/", Expires: sess.ExpiresAt,
-		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
-	})
+	http.SetCookie(v.w, session.Cookie(token, sess.ExpiresAt))
 	l.redirect(v, redirect)
 }
 
@@ -390,7 +388,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 // request allows it (no prompt=login, max_age satisfied). It reports whether
 // it answered.
 func (l *Login) reuseSession(v view) bool {
-	c, err := v.r.Cookie(SessionCookie)
+	c, err := v.r.Cookie(session.CookieName)
 	if err != nil || slices.Contains(v.ar.Prompt, "login") {
 		return false
 	}

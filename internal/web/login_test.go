@@ -281,7 +281,7 @@ func TestLoginEndToEnd(t *testing.T) {
 	}
 	cookie := ""
 	for _, c := range ok.header.Values("Set-Cookie") {
-		if strings.HasPrefix(c, web.SessionCookie+"=") {
+		if strings.HasPrefix(c, session.CookieName+"=") {
 			cookie = c
 		}
 	}

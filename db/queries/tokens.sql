@@ -1,15 +1,16 @@
 -- name: UpsertGrant :one
 -- One Grant per (IAM Session, Client, Tenant): a new code exchange of the
--- same session for the same Client renews it, also after the Client revoked
--- it (RFC 7009) — the user signed in to that Client again. A Grant revoked
--- for refresh token reuse is never revived (no row comes back): its session
--- was revoked too, and must sign in again.
+-- same session for the same Client renews it, also after the Client itself
+-- revoked it (RFC 7009): the user signed in to that Client again. Grants
+-- revoked for any other reason (logout, refresh token reuse, admins) are
+-- never revived (no row comes back). The caller also checks the session is
+-- still active.
 INSERT INTO grants (id, session_id, account_id, client_id, tenant_id, scopes, expires_at)
 VALUES (@id, @session_id, @account_id, @client_id, @tenant_id, @scopes, @expires_at)
 ON CONFLICT (session_id, client_id, tenant_id) DO UPDATE
 SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, last_used_at = now(),
     status = 'active', revoked_at = NULL, revoked_reason = NULL
-WHERE grants.status = 'active' OR grants.revoked_reason IS DISTINCT FROM 'refresh_token_reuse'
+WHERE grants.status = 'active' OR grants.revoked_reason = 'revoked_by_client'
 RETURNING *;
 
 -- name: TouchGrant :exec
@@ -62,12 +63,14 @@ UPDATE iam_sessions SET status = 'revoked', revoked_at = now(), revoked_reason =
 WHERE id = @id AND status = 'active';
 
 -- name: RevokeSessionGrants :many
--- Every active Grant of an IAM Session, in all its Tenants (account scope).
+-- Every active Grant of the IAM Sessions, in all their Tenants (account
+-- scope, limited to this Account).
 UPDATE grants SET status = 'revoked', revoked_at = now(), revoked_reason = @reason
-WHERE session_id = @session_id AND account_id = @account_id AND status = 'active'
+WHERE session_id = ANY(@session_ids::uuid[]) AND account_id = @account_id AND status = 'active'
 RETURNING id, tenant_id, client_id;
 
 -- name: RevokeSessionRefreshTokens :execrows
 UPDATE refresh_tokens rt SET revoked_at = now()
 FROM grants g
-WHERE g.id = rt.grant_id AND g.session_id = @session_id AND g.account_id = @account_id AND rt.revoked_at IS NULL;
+WHERE g.id = rt.grant_id AND g.session_id = ANY(@session_ids::uuid[]) AND g.account_id = @account_id
+  AND rt.revoked_at IS NULL;
