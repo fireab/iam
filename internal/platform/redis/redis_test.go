@@ -14,13 +14,13 @@ import (
 func TestKeys(t *testing.T) {
 	code := sha256.Sum256([]byte("raw-code"))
 	tests := map[string]string{
-		AuthRequestKey("ar1"):                    "iam:ar:ar1",
-		SessionKey("s1"):                         "iam:ses:s1",
-		RateLimitKey(RateLimitIP, "203.0.113.7"): "iam:rl:ip:203.0.113.7",
-		PolicyKey("ten1", "cli1", 7):             "iam:pol:ten1:cli1:7",
-		ClientKey("cli1", 3):                     "iam:cli:cli1:3",
-		WebAuthnKey("w1"):                        "iam:wa:w1",
-		JWKSKey():                                "iam:jwks",
+		AuthRequestKey("ar1"): "iam:ar:ar1",
+		SessionKey("s1"):      "iam:ses:s1",
+		RateLimitKey(RateLimitIP, "token", "203.0.113.7"): "iam:rl:ip:token:fec52565aa0cf18f57d7cf5b3ac72850",
+		PolicyKey("ten1", "cli1", 7):                      "iam:pol:ten1:cli1:7",
+		ClientKey("cli1", 3):                              "iam:cli:cli1:3",
+		WebAuthnKey("w1"):                                 "iam:wa:w1",
+		JWKSKey():                                         "iam:jwks",
 	}
 	for got, want := range tests {
 		if got != want {

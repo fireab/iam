@@ -62,7 +62,7 @@ Worker jobs take a PostgreSQL advisory lock, so running one worker per host is s
 
 ## 6. Observability
 
-**Metrics (Prometheus):** `iam_login_total{result,tenant}`, `iam_mfa_challenge_total{factor,result}`, `iam_token_issued_total{grant,client}`, `iam_token_latency_seconds`, `iam_refresh_reuse_detected_total`, `iam_rate_limited_total{scope}`, `iam_argon2_queue_depth`, `iam_argon2_busy_total`, `iam_argon2_duration_seconds`, `iam_breach_check_errors_total`, `iam_outbox_lag_seconds`, `iam_outbox_dispatched_total{result}`, `iam_outbox_dead_events`, `iam_outbox_dispatch_errors_total`, `iam_webhook_delivery_total{result}`, `iam_sms_sent_total{tenant,country}`, DB/Redis pool stats.
+**Metrics (Prometheus):** `iam_login_total{result,tenant}`, `iam_mfa_challenge_total{factor,result}`, `iam_token_issued_total{grant,client}`, `iam_token_latency_seconds`, `iam_refresh_reuse_detected_total`, `iam_rate_limited_total{scope}`, `iam_rate_limit_unavailable_total`, `iam_argon2_queue_depth`, `iam_argon2_busy_total`, `iam_argon2_duration_seconds`, `iam_breach_check_errors_total`, `iam_outbox_lag_seconds`, `iam_outbox_dispatched_total{result}`, `iam_outbox_dead_events`, `iam_outbox_dispatch_errors_total`, `iam_webhook_delivery_total{result}`, `iam_sms_sent_total{tenant,country}`, DB/Redis pool stats.
 
 **Alerts:**
 - token p99 > 100 ms for 5 min

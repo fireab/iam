@@ -26,6 +26,7 @@ import (
 	"github.com/fireab/iam/internal/platform/db/dbtest"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/platform/telemetry"
+	"github.com/fireab/iam/internal/ratelimit"
 	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
@@ -53,7 +54,14 @@ type env struct {
 // newEnv runs the whole public handler (provider + login UI) over TLS, so
 // Secure __Host- cookies work, on real PostgreSQL and Redis, with one
 // public Client and one active Account with a password.
-func newEnv(t *testing.T, params identity.Argon2Params) *env {
+// envLimits turns rate limiting on in a test environment.
+type envLimits struct {
+	limiter  *ratelimit.Limiter // nil: built on the test Redis
+	provider oidcprovider.RateLimits
+	login    web.LoginLimits
+}
+
+func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *env {
 	t.Helper()
 	url := os.Getenv("IAM_TEST_REDIS_URL")
 	if url == "" {
@@ -120,6 +128,21 @@ func newEnv(t *testing.T, params identity.Argon2Params) *env {
 	registry := clients.NewRegistry(d.Pool, rdb)
 	auth, _ := clients.NewAuthenticator(registry, d.Pool, srv.URL+oidcprovider.TokenPath, srv.URL)
 	pc := oidcprovider.ProviderConfig{Issuer: srv.URL}
+	var lim *envLimits
+	if len(limits) > 0 {
+		lim = &limits[0]
+		if lim.limiter == nil {
+			lim.limiter = ratelimit.New(rdb)
+		}
+		// All tests share one Redis and the address 127.0.0.1: start clean.
+		for _, k := range []string{"login", "token", "authorize", "revoke"} {
+			_ = rdb.Del(context.Background(), redis.RateLimitKey(redis.RateLimitIP, k, "127.0.0.1")).Err()
+		}
+		lim.provider.Limiter = lim.limiter
+		pc.RateLimits = lim.provider
+		lim.login.Limiter = lim.limiter
+		lim.login.IdentifierKey, _ = keyring.DeriveKey(iamcrypto.PurposeRateLimitIdentifier)
+	}
 	codeKey, _ := keyring.DeriveKey(iamcrypto.PurposeOIDCCode)
 	copy(pc.CryptoKey[:], codeKey)
 	sessions := session.NewStore(d.Pool, rdb)
@@ -134,6 +157,12 @@ func newEnv(t *testing.T, params identity.Argon2Params) *env {
 	login, err := web.NewLogin(web.LoginConfig{
 		Requests: provider, Pool: d.Pool, Passwords: passwords, Sessions: sessions,
 		Issuer: srv.URL, CSRFKey: csrfKey,
+		Limits: func() web.LoginLimits {
+			if lim == nil {
+				return web.LoginLimits{}
+			}
+			return lim.login
+		}(),
 	})
 	if err != nil {
 		t.Fatal(err)

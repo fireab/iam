@@ -377,15 +377,23 @@ func TestTokenLatency(t *testing.T) {
 // otherClient registers a second public Client in the test Tenant.
 func (e *env) otherClient(t *testing.T) string {
 	t.Helper()
+	id, _ := e.newClient(t, clients.TypePublic, clients.AuthNone)
+	return id
+}
+
+// newClient registers another Client of the login Tenant and returns its
+// ID and secret (empty unless it has one).
+func (e *env) newClient(t *testing.T, typ clients.Type, method clients.AuthMethod) (id, secret string) {
+	t.Helper()
 	ctx := context.Background()
-	id := "other-" + uuid.NewString()[:8]
+	id = "other-" + uuid.NewString()[:8]
 	err := e.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		ten, err := tenancy.GetBySlug(ctx, tx, "login")
 		if err != nil {
 			return err
 		}
-		_, _, err = clients.Create(ctx, tx, clients.NewClient{
-			ClientID: id, Name: "Other", Type: clients.TypePublic, AuthMethod: clients.AuthNone, OwnerTenantID: &ten.ID,
+		_, secret, err = clients.Create(ctx, tx, clients.NewClient{
+			ClientID: id, Name: "Other", Type: typ, AuthMethod: method, OwnerTenantID: &ten.ID,
 			Development: true, RedirectURIs: []string{redirectURI}, AllowedScopes: []string{"openid", "offline_access"},
 		}, audit.Actor{Type: audit.ActorSystem})
 		return err
@@ -393,5 +401,5 @@ func (e *env) otherClient(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return id
+	return id, secret
 }

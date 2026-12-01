@@ -30,6 +30,7 @@ import (
 	"github.com/fireab/iam/internal/platform/logging"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/platform/telemetry"
+	"github.com/fireab/iam/internal/ratelimit"
 	"github.com/fireab/iam/internal/seed"
 	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/session"
@@ -115,7 +116,9 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		slog.Info("signing key loaded", "kid", signer.KeyID(), "created", created, "jwks_keys", len(signer.JWKS().Keys))
 
 		sessions := session.NewStore(infra.pool, infra.rdb)
-		provider, err := newProvider(cfg, infra, signer, sessions)
+		limiter := ratelimit.New(infra.rdb)
+		deps.Metrics.Registry.MustRegister(limiter.Collectors()...)
+		provider, err := newProvider(cfg, infra, signer, sessions, limiter)
 		if err != nil {
 			return err
 		}
@@ -129,10 +132,23 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		if err != nil {
 			return err
 		}
+		idKey, err := infra.keyring.DeriveKey(crypto.PurposeRateLimitIdentifier)
+		if err != nil {
+			return err
+		}
+		rl := cfg.RateLimits
+		loginLimits := web.LoginLimits{
+			Limiter: limiter, PerIP: rule(rl.LoginIP), IdentifierKey: idKey,
+			Failures: ratelimit.FailurePolicy{
+				Window: rl.LoginFailureWindow, BackoffAfter: rl.LoginBackoffAfter, BackoffBase: time.Second,
+				BackoffMax: rl.LoginBackoffMax, LockAfter: rl.LoginLockAfter, LockFor: rl.LoginLockFor,
+			},
+		}
 		login, err := web.NewLogin(web.LoginConfig{
 			Requests: provider, Pool: infra.pool, Passwords: passwords,
 			Sessions: sessions,
 			Issuer:   strings.TrimSuffix(cfg.Issuer, "/"), CSRFKey: csrfKey,
+			Limits: loginLimits,
 		})
 		if err != nil {
 			return err
@@ -246,7 +262,7 @@ func newPasswords(cfg config.Config, in infra, deps server.Deps) (*identity.Pass
 }
 
 // newProvider builds the OpenID Provider on the domain modules.
-func newProvider(cfg config.Config, in infra, signer token.Signer, sessions *session.Store) (*oidcprovider.Provider, error) {
+func newProvider(cfg config.Config, in infra, signer token.Signer, sessions *session.Store, limiter *ratelimit.Limiter) (*oidcprovider.Provider, error) {
 	registry := clients.NewRegistry(in.pool, in.rdb)
 	issuer := strings.TrimSuffix(cfg.Issuer, "/")
 	auth, err := clients.NewAuthenticator(registry, in.pool, issuer+oidcprovider.TokenPath, issuer)
@@ -257,7 +273,12 @@ func newProvider(cfg config.Config, in infra, signer token.Signer, sessions *ses
 	if err != nil {
 		return nil, err
 	}
-	pc := oidcprovider.ProviderConfig{Issuer: issuer, AllowInsecure: cfg.Env == config.EnvDev}
+	rl := cfg.RateLimits
+	pc := oidcprovider.ProviderConfig{Issuer: issuer, AllowInsecure: cfg.Env == config.EnvDev,
+		RateLimits: oidcprovider.RateLimits{
+			Limiter: limiter, TokenIP: rule(rl.TokenIP), TokenClient: rule(rl.TokenClient),
+			AuthorizeIP: rule(rl.AuthorizeIP), RevokeIP: rule(rl.RevokeIP),
+		}}
 	copy(pc.CryptoKey[:], key)
 	return oidcprovider.NewProvider(pc, oidcprovider.NewStorage(oidcprovider.StorageDeps{
 		Pool: in.pool, Redis: in.rdb, Registry: registry, Auth: auth, Signer: signer, Sessions: sessions,
@@ -320,3 +341,6 @@ Commands:
   version   print build information
 `)
 }
+
+// rule converts a configured rate rule.
+func rule(r config.RateRule) ratelimit.Rule { return ratelimit.Rule{Limit: r.Limit, Window: r.Window} }

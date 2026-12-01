@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/fireab/iam/internal/platform/logging"
 )
@@ -42,6 +43,8 @@ type Config struct {
 	RedisURL           Secret
 	// Passwords configures password hashing and the breached-password check.
 	Passwords Passwords
+	// RateLimits configures request limits (docs/08 §5).
+	RateLimits RateLimits
 	// MasterKeyFile is the path of the master key file (a Docker secret).
 	// The key itself is never read from an environment variable
 	// (docs/08-security.md §3).
@@ -58,6 +61,30 @@ type Passwords struct {
 	// "local" (embedded list only). IAM_BREACH_CHECK; default hibp, local
 	// in dev so development needs no internet.
 	BreachCheck string
+}
+
+// RateRule is a limit of Limit events per Window, written "N/duration".
+type RateRule struct {
+	Limit  int
+	Window time.Duration
+}
+
+// RateLimits are the request limits (docs/08 §5), each IAM_RL_<NAME> as
+// "N/duration", and the failed-password lock per Identifier.
+type RateLimits struct {
+	LoginIP     RateRule // IAM_RL_LOGIN_IP, default 60/5m: sign-in form posts per IP
+	TokenIP     RateRule // IAM_RL_TOKEN_IP, default 300/1m
+	TokenClient RateRule // IAM_RL_TOKEN_CLIENT, default 600/1m
+	AuthorizeIP RateRule // IAM_RL_AUTHORIZE_IP, default 120/1m
+	RevokeIP    RateRule // IAM_RL_REVOKE_IP, default 60/1m
+	// LoginBackoffAfter failed passwords within LoginFailureWindow start
+	// the back-off (1 s doubling, at most LoginBackoffMax); LoginLockAfter
+	// lock the Identifier for LoginLockFor.
+	LoginFailureWindow time.Duration // IAM_LOGIN_FAILURE_WINDOW, default 15m
+	LoginBackoffAfter  int           // IAM_LOGIN_BACKOFF_AFTER, default 5
+	LoginBackoffMax    time.Duration // IAM_LOGIN_BACKOFF_MAX, default 5m
+	LoginLockAfter     int           // IAM_LOGIN_LOCK_AFTER, default 10
+	LoginLockFor       time.Duration // IAM_LOGIN_LOCK_FOR, default 15m
 }
 
 // The breached-password check modes.
@@ -109,6 +136,21 @@ func load(getenv func(string) string, readFile func(string) ([]byte, error)) (Co
 		defaultBreach = BreachCheckLocal
 	}
 	cfg.Passwords.BreachCheck = strings.ToLower(r.lookup("IAM_BREACH_CHECK", defaultBreach))
+	cfg.RateLimits = RateLimits{
+		LoginIP:            r.rate("IAM_RL_LOGIN_IP", RateRule{60, 5 * time.Minute}),
+		TokenIP:            r.rate("IAM_RL_TOKEN_IP", RateRule{300, time.Minute}),
+		TokenClient:        r.rate("IAM_RL_TOKEN_CLIENT", RateRule{600, time.Minute}),
+		AuthorizeIP:        r.rate("IAM_RL_AUTHORIZE_IP", RateRule{120, time.Minute}),
+		RevokeIP:           r.rate("IAM_RL_REVOKE_IP", RateRule{60, time.Minute}),
+		LoginFailureWindow: r.duration("IAM_LOGIN_FAILURE_WINDOW", 15*time.Minute, time.Minute, 24*time.Hour),
+		LoginBackoffAfter:  r.number("IAM_LOGIN_BACKOFF_AFTER", 5, 1, 100),
+		LoginBackoffMax:    r.duration("IAM_LOGIN_BACKOFF_MAX", 5*time.Minute, time.Second, time.Hour),
+		LoginLockAfter:     r.number("IAM_LOGIN_LOCK_AFTER", 10, 1, 1000),
+		LoginLockFor:       r.duration("IAM_LOGIN_LOCK_FOR", 15*time.Minute, time.Minute, 24*time.Hour),
+	}
+	if cfg.RateLimits.LoginLockAfter < cfg.RateLimits.LoginBackoffAfter {
+		r.err = errors.Join(r.err, errors.New("IAM_LOGIN_LOCK_AFTER must not be below IAM_LOGIN_BACKOFF_AFTER"))
+	}
 	if cfg.Issuer == "" && env == EnvDev {
 		cfg.Issuer = "http://localhost:8080"
 	}
@@ -191,6 +233,36 @@ type reader struct {
 	getenv   func(string) string
 	readFile func(string) ([]byte, error)
 	err      error
+}
+
+// rate reads a rate rule "N/duration" (1 s to 24 h windows).
+func (r *reader) rate(name string, fallback RateRule) RateRule {
+	v := r.lookup(name, "")
+	if v == "" {
+		return fallback
+	}
+	n, w, ok := strings.Cut(strings.TrimSpace(v), "/")
+	limit, err1 := strconv.Atoi(n)
+	window, err2 := time.ParseDuration(w)
+	if !ok || err1 != nil || err2 != nil || limit < 1 || window < time.Second || window > 24*time.Hour {
+		r.err = errors.Join(r.err, fmt.Errorf("%s must be N/duration, e.g. 30/5m, got %q", name, v))
+		return fallback
+	}
+	return RateRule{Limit: limit, Window: window}
+}
+
+// duration reads a duration setting with a default and inclusive bounds.
+func (r *reader) duration(name string, fallback, lo, hi time.Duration) time.Duration {
+	v := r.lookup(name, "")
+	if v == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(v))
+	if err != nil || d < lo || d > hi {
+		r.err = errors.Join(r.err, fmt.Errorf("%s must be a duration from %s to %s, got %q", name, lo, hi, v))
+		return fallback
+	}
+	return d
 }
 
 // number reads an integer setting with a default and inclusive bounds.

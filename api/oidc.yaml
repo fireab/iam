@@ -215,6 +215,8 @@ paths:
               $ref: "#/components/headers/NoReferrer"
         "400":
           $ref: "#/components/responses/AuthorizationErrorPage"
+        "429":
+          $ref: "#/components/responses/TooManyRequestsText"
     post:
       tags: [Authorization]
       operationId: authorizePost
@@ -364,6 +366,8 @@ paths:
           $ref: "#/components/responses/OAuthError"
         "401":
           $ref: "#/components/responses/OAuthError"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
   /oidc/userinfo:
     get:
       tags: [Session]
@@ -463,6 +467,8 @@ paths:
                 $ref: "#/components/schemas/OAuthError"
               example:
                 error: invalid_client
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/OAuthError"
   /oauth/introspect:
@@ -633,6 +639,8 @@ paths:
           $ref: "#/components/responses/LoginErrorPage"
         "422":
           $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
   /login/password:
     post:
       tags: [Login UI]
@@ -684,6 +692,8 @@ paths:
           $ref: "#/components/responses/LoginErrorPage"
         "403":
           $ref: "#/components/responses/LoginErrorPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
         "500":
           $ref: "#/components/responses/LoginErrorPage"
         "503":
@@ -824,6 +834,12 @@ components:
         type: string
         const: S256
   headers:
+    RetryAfter:
+      description: Seconds until the request may be retried (RFC 9110 §10.2.3).
+      schema:
+        type: integer
+        minimum: 1
+      example: 42
     NoStore:
       description: Responses must not be cached.
       schema:
@@ -835,6 +851,18 @@ components:
         type: string
         const: no-referrer
   responses:
+    TooManyRequests:
+      description: A rate limit was hit (docs/08 §5); retry after `Retry-After` seconds.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OAuthError"
+          example:
+            error: temporarily_unavailable
+            error_description: too many requests
     UserInfo:
       description: Claims about the Account allowed by the token's scopes.
       content:
@@ -866,6 +894,29 @@ components:
             type: string
         Cache-Control:
           $ref: "#/components/headers/NoStore"
+      content:
+        text/html:
+          schema:
+            type: string
+    TooManyRequestsText:
+      description: Too many authorization requests from this address (docs/08 §5); retry after `Retry-After` seconds.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        text/plain:
+          schema:
+            type: string
+          example: "Too many requests. Wait a moment and try again.\n"
+    LoginTooManyRequests:
+      description: |
+        Too many sign-in posts from this address, or the Identifier is in
+        back-off or locked after failed passwords (docs/08 §5). The same
+        localized HTML page for known and unknown addresses, saying when to
+        try again; retry after `Retry-After` seconds.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
       content:
         text/html:
           schema:
@@ -959,6 +1010,7 @@ components:
             - login_required
             - interaction_required
             - invalid_token
+            - temporarily_unavailable
         error_description:
           type: string
         state:

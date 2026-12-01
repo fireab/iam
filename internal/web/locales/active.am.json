@@ -13,6 +13,7 @@
   "login.error.busy": "በአሁኑ ጊዜ ብዙ ሰዎች እየገቡ ነው። ትንሽ ቆይተው እንደገና ይሞክሩ።",
   "login.error.forbidden": "ይህ ጥያቄ ሊረጋገጥ አልቻለም። ገጹን እንደገና ጭነው ይሞክሩ።",
   "login.error.server": "በእኛ በኩል ችግር ተፈጥሯል። ትንሽ ቆይተው እንደገና ይሞክሩ።",
+  "login.error.rate_limited": "በጣም ብዙ የመግቢያ ሙከራዎች። {{.Minutes}} ደቂቃ ቆይተው እንደገና ይሞክሩ።",
   "login.error.title": "የመግቢያ ችግር",
   "logout.title": "ወጥተዋል",
   "logout.body": "ከመለያዎ ወጥተዋል። ይህን መስኮት መዝጋት ይችላሉ።",

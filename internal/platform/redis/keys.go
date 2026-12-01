@@ -1,6 +1,7 @@
 package redis
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
 	"time"
@@ -63,10 +64,14 @@ const (
 	RateLimitClient     RateLimitScope = "client"
 )
 
-// RateLimitKey holds a sliding-window counter for one subject. Pass an IP, a
-// Client ID, or the hash of an Identifier, never a raw email or phone number.
-func RateLimitKey(scope RateLimitScope, subject string) string {
-	return Prefix + "rl:" + string(scope) + ":" + subject
+// RateLimitKey holds a sliding window for one rule (name, e.g. "token") and
+// subject: an IP, a Client ID, or the pseudonym of an Identifier, never a
+// raw email or phone number. The subject is hashed: IPv6 addresses contain
+// ':' and Client IDs come from the request, so the key stays well-formed
+// and short whatever is sent.
+func RateLimitKey(scope RateLimitScope, name, subject string) string {
+	sum := sha256.Sum256([]byte(subject))
+	return Prefix + "rl:" + string(scope) + ":" + name + ":" + hex.EncodeToString(sum[:16])
 }
 
 // PolicyKey caches the effective Policy for a Tenant and Client at a version.
