@@ -33,6 +33,8 @@ type ProviderConfig struct {
 	// CryptoKey keys zitadel/oidc's code construction (AES-GCM over the
 	// AuthRequest ID). Derive it from the master key.
 	CryptoKey [32]byte
+	// RateLimits throttle the protocol endpoints; zero value: none.
+	RateLimits RateLimits
 }
 
 // Provider is the zitadel/oidc OpenID Provider on our Storage.
@@ -42,6 +44,7 @@ type Provider struct {
 	issuer  string
 
 	discoveryDoc []byte // built once in NewProvider: it depends only on the configuration
+	limits       RateLimits
 }
 
 // NewProvider builds the provider with our endpoint paths and the M1
@@ -83,7 +86,7 @@ func NewProvider(cfg ProviderConfig, s *Storage) (*Provider, error) {
 	if s.jwks == nil {
 		return nil, errors.New("oidcprovider: storage needs a JWKS cache")
 	}
-	pr := &Provider{op: p, storage: s, issuer: cfg.Issuer}
+	pr := &Provider{op: p, storage: s, issuer: cfg.Issuer, limits: cfg.RateLimits}
 	if pr.discoveryDoc, err = json.Marshal(pr.discoveryConfig(context.Background())); err != nil {
 		return nil, fmt.Errorf("oidcprovider: discovery document: %w", err)
 	}
@@ -103,10 +106,11 @@ func (p *Provider) Handler() http.Handler {
 	discovery := cacheFor(discoveryMaxAge, http.HandlerFunc(p.discovery))
 	mux.Handle("GET "+DiscoveryPath, discovery)
 	mux.Handle("GET "+ASMetadataPath, discovery)
-	mux.Handle(AuthorizePath, refuseRequestURI(p.op))
-	mux.Handle(TokenPath, p.accessTokenType(p.op))
+	rl := p.limits
+	mux.Handle(AuthorizePath, p.limited("authorize", rl.AuthorizeIP, nil, true, refuseRequestURI(p.op)))
+	mux.Handle(TokenPath, p.limited("token", rl.TokenIP, &rl.TokenClient, false, p.accessTokenType(p.op)))
 	mux.Handle(UserinfoPath, p.userinfoAuth(p.op))
-	mux.Handle(RevokePath, withActor(p.op))
+	mux.Handle(RevokePath, p.limited("revoke", rl.RevokeIP, nil, false, withActor(p.op)))
 	mux.Handle(LogoutPath, p.logout(p.op))
 	mux.Handle(JWKSPath, cacheFor(jwksMaxAge, p.op))
 	mux.Handle("/", p.op)

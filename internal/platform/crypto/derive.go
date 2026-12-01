@@ -26,6 +26,9 @@ const (
 	PurposeOIDCCode KeyPurpose = "oidc-code"
 	// PurposeLoginCSRF keys the login pages' CSRF tokens.
 	PurposeLoginCSRF KeyPurpose = "login-csrf"
+	// PurposeRateLimitIdentifier keys the Identifier pseudonyms of
+	// failed-login counters.
+	PurposeRateLimitIdentifier KeyPurpose = "ratelimit-identifier"
 )
 
 // DeriveKey returns a 32-byte key for purpose, derived with HKDF-SHA256 from

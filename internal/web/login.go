@@ -2,17 +2,22 @@ package web
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +30,8 @@ import (
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/db"
+	"github.com/fireab/iam/internal/platform/redis"
+	"github.com/fireab/iam/internal/ratelimit"
 	"github.com/fireab/iam/internal/session"
 )
 
@@ -76,6 +83,19 @@ type LoginConfig struct {
 	Issuer string
 	// CSRFKey keys the form tokens (derive it from the master key).
 	CSRFKey []byte
+	// Limits throttle the sign-in forms; a nil Limiter disables them.
+	Limits LoginLimits
+}
+
+// LoginLimits are the sign-in limits (docs/08 §5): form posts per IP, and
+// the back-off and lock per Identifier after failed passwords. The
+// Identifier is counted under a keyed pseudonym, whether or not an Account
+// has it, so known and unknown addresses are throttled alike.
+type LoginLimits struct {
+	Limiter       *ratelimit.Limiter
+	PerIP         ratelimit.Rule
+	Failures      ratelimit.FailurePolicy
+	IdentifierKey []byte // HMAC key for Identifier pseudonyms (derive it from the master key)
 }
 
 // Login serves the sign-in pages (docs/04 F1): identifier first, then
@@ -268,7 +288,31 @@ func (l *Login) posted(w http.ResponseWriter, r *http.Request) (view, bool) {
 		l.fail(w, http.StatusForbidden, l.localizer(r, nil), "login.error.forbidden")
 		return view{}, false
 	}
+	if lim := l.cfg.Limits; lim.Limiter != nil {
+		if d := lim.Limiter.Allow(r.Context(), redis.RateLimitIP, "login", remoteIP(r), lim.PerIP); !d.Allowed {
+			l.tooMany(w, l.localizer(r, nil), d.RetryAfter)
+			return view{}, false
+		}
+	}
 	return l.load(w, r, id)
+}
+
+// tooMany renders the generic "too many attempts" page (429, Retry-After).
+// It says nothing about the Identifier.
+func (l *Login) tooMany(w http.ResponseWriter, lc *i18n.Localizer, retryAfter time.Duration) {
+	minutes := max(1, int(math.Ceil(retryAfter.Minutes())))
+	w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(retryAfter.Seconds()))))
+	t := translate(lc)
+	l.render(w, http.StatusTooManyRequests, "error", page{Title: t["error_title"], T: t,
+		Error: msg(lc, "login.error.rate_limited", map[string]string{"Minutes": strconv.Itoa(minutes)})})
+}
+
+// pseudonym is the rate-limit key of an Identifier: an HMAC, never the
+// address, computed alike for known and unknown addresses.
+func (l *Login) pseudonym(identifier string) string {
+	m := hmac.New(sha256.New, l.cfg.Limits.IdentifierKey)
+	m.Write([]byte(strings.ToLower(strings.TrimSpace(identifier))))
+	return hex.EncodeToString(m.Sum(nil))
 }
 
 // passwordSubmit is step 2. Unknown addresses, inactive Accounts and wrong
@@ -283,6 +327,20 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	email, emailErr := identity.NormalizeEmail(r.PostFormValue("identifier"))
 	password := r.PostFormValue("password")
+	actor := audit.Actor{Type: audit.ActorAccount, IP: clientIP(r), UserAgent: r.UserAgent()}
+
+	// Back-off and lock per Identifier, checked before any lookup or hash
+	// (docs/08 §5); the same for known and unknown addresses.
+	lim := l.cfg.Limits
+	var subject string
+	if lim.Limiter != nil {
+		subject = l.pseudonym(r.PostFormValue("identifier"))
+		if d, _ := lim.Limiter.CheckFailures(ctx, subject, lim.Failures); !d.Allowed {
+			l.recordFailure(ctx, actor, nil, v.ar.ClientID, "rate_limited")
+			l.tooMany(w, v.lc, d.RetryAfter)
+			return
+		}
+	}
 
 	var acc identity.Account
 	found := false
@@ -317,15 +375,20 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		l.serverError(w, r, v.lc, "verify password", err)
 		return
 	}
-	actor := audit.Actor{Type: audit.ActorAccount, IP: clientIP(r), UserAgent: r.UserAgent()}
 	if !verified {
-		var subject *uuid.UUID
+		var account *uuid.UUID
 		if found {
-			subject = &acc.ID
+			account = &acc.ID
 		}
-		l.recordFailure(ctx, actor, subject, v.ar.ClientID)
+		if lim.Limiter != nil {
+			lim.Limiter.RecordFailure(ctx, subject, lim.Failures)
+		}
+		l.recordFailure(ctx, actor, account, v.ar.ClientID, "bad_credentials")
 		l.passwordForm(v, email, "login.error.credentials")
 		return
+	}
+	if lim.Limiter != nil {
+		lim.Limiter.ResetFailures(ctx, subject)
 	}
 	l.signIn(v, acc.ID, actor)
 }
@@ -448,20 +511,20 @@ func (l *Login) redirect(v view, target string) {
 	http.Redirect(v.w, v.r, target, http.StatusSeeOther) // #nosec G710 -- checked to be on our own origin above
 }
 
-// recordFailure writes the login.failed audit and outbox records in their
-// own transaction (the failure must outlive the request). It never records
+// recordFailure writes the login.failed audit and outbox records (reason
+// bad_credentials or rate_limited) in their own transaction (the failure must outlive the request). It never records
 // the typed address. Every failure path writes the same records, so they
 // do not tell known and unknown addresses apart either.
-func (l *Login) recordFailure(ctx context.Context, actor audit.Actor, subject *uuid.UUID, clientID string) {
+func (l *Login) recordFailure(ctx context.Context, actor audit.Actor, subject *uuid.UUID, clientID, reason string) {
 	err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		actor.ID = subject
 		if _, err := audit.AppendBy(ctx, tx, actor, audit.Event{
 			Action: actionLoginFailed, SubjectAccountID: subject, Result: audit.Failure,
-			Details: map[string]any{"client_id": clientID, "reason": "bad_credentials"},
+			Details: map[string]any{"client_id": clientID, "reason": reason},
 		}); err != nil {
 			return err
 		}
-		payload := map[string]any{"client_id": clientID, "reason": "bad_credentials"}
+		payload := map[string]any{"client_id": clientID, "reason": reason}
 		if subject != nil {
 			payload["account_id"] = *subject
 		}
@@ -471,6 +534,14 @@ func (l *Login) recordFailure(ctx context.Context, actor audit.Actor, subject *u
 	if err != nil {
 		slog.ErrorContext(ctx, "record failed login", "err", err)
 	}
+}
+
+// remoteIP is the peer address as text, for rate-limit keys.
+func remoteIP(r *http.Request) string {
+	if ip := clientIP(r); ip != nil {
+		return ip.String()
+	}
+	return r.RemoteAddr
 }
 
 // clientIP is the peer address. Behind the load balancer (M8) the trusted

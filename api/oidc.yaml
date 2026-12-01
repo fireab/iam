@@ -215,6 +215,8 @@ paths:
               $ref: "#/components/headers/NoReferrer"
         "400":
           $ref: "#/components/responses/AuthorizationErrorPage"
+        "429":
+          description: Too many authorization requests from this address (plain text, `Retry-After`).
     post:
       tags: [Authorization]
       operationId: authorizePost
@@ -364,6 +366,8 @@ paths:
           $ref: "#/components/responses/OAuthError"
         "401":
           $ref: "#/components/responses/OAuthError"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
   /oidc/userinfo:
     get:
       tags: [Session]
@@ -463,6 +467,8 @@ paths:
                 $ref: "#/components/schemas/OAuthError"
               example:
                 error: invalid_client
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/OAuthError"
   /oauth/introspect:
@@ -633,6 +639,8 @@ paths:
           $ref: "#/components/responses/LoginErrorPage"
         "422":
           $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginErrorPage"
   /login/password:
     post:
       tags: [Login UI]
@@ -683,6 +691,8 @@ paths:
         "400":
           $ref: "#/components/responses/LoginErrorPage"
         "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "429":
           $ref: "#/components/responses/LoginErrorPage"
         "500":
           $ref: "#/components/responses/LoginErrorPage"
@@ -835,6 +845,20 @@ components:
         type: string
         const: no-referrer
   responses:
+    TooManyRequests:
+      description: A rate limit was hit (docs/08 §5); retry after `Retry-After` seconds.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+          example: 42
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OAuthError"
+          example:
+            error: temporarily_unavailable
+            error_description: too many requests
     UserInfo:
       description: Claims about the Account allowed by the token's scopes.
       content:
@@ -959,6 +983,7 @@ components:
             - login_required
             - interaction_required
             - invalid_token
+            - temporarily_unavailable
         error_description:
           type: string
         state:
