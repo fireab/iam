@@ -210,7 +210,7 @@ sequenceDiagram
   UA->>RP1: Logout
   RP1-->>UA: 302 /oidc/logout?id_token_hint&post_logout_redirect_uri
   UA->>IAM: end session
-  IAM->>IAM: revoke IAM Session + all its Grants (refresh tokens)
+  IAM->>IAM: verify id_token_hint (required), revoke IAM Session (sid) + all its Grants (refresh tokens), clear cookie
   IAM->>W: outbox: backchannel logout for each Grant
   W->>RP1: POST logout_token (sid)
   W->>RP2: POST logout_token (sid)

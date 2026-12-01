@@ -59,8 +59,9 @@ type GrantInput struct {
 
 // Authorize creates (or renews) the Grant for a code exchange and, when
 // withRefresh is set (offline_access), issues the first refresh token of a
-// new family, returned once (only its SHA-256 is stored). A Grant revoked
-// earlier is never revived: ErrGrantRevoked.
+// new family, returned once (only its SHA-256 is stored). A Grant revoked by
+// its Client is renewed; one revoked for refresh token reuse never is:
+// ErrGrantRevoked.
 func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) (string, error) {
 	now := s.now()
 	var token string

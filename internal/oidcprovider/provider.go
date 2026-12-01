@@ -68,13 +68,14 @@ func NewProvider(cfg ProviderConfig, s *Storage) (*Provider, error) {
 		opts = append(opts, op.WithAllowInsecure())
 	}
 	p, err := op.NewProvider(&op.Config{
-		CryptoKey:               cfg.CryptoKey,
-		CodeMethodS256:          true,
-		AuthMethodPost:          false, // docs/08 §1.7: client_secret_basic or private_key_jwt
-		AuthMethodPrivateKeyJWT: true,
-		GrantTypeRefreshToken:   true,
-		RequestObjectSupported:  false,
-		SupportedScopes:         []string{oidc.ScopeOpenID, oidc.ScopeProfile, oidc.ScopeEmail, oidc.ScopeOfflineAccess},
+		CryptoKey:                cfg.CryptoKey,
+		DefaultLogoutRedirectURI: LoggedOutPath,
+		CodeMethodS256:           true,
+		AuthMethodPost:           false, // docs/08 §1.7: client_secret_basic or private_key_jwt
+		AuthMethodPrivateKeyJWT:  true,
+		GrantTypeRefreshToken:    true,
+		RequestObjectSupported:   false,
+		SupportedScopes:          []string{oidc.ScopeOpenID, oidc.ScopeProfile, oidc.ScopeEmail, oidc.ScopeOfflineAccess},
 	}, s, op.StaticIssuer(cfg.Issuer), opts...)
 	if err != nil {
 		return nil, fmt.Errorf("oidcprovider: %w", err)
@@ -105,6 +106,8 @@ func (p *Provider) Handler() http.Handler {
 	mux.Handle(AuthorizePath, refuseRequestURI(p.op))
 	mux.Handle(TokenPath, p.accessTokenType(p.op))
 	mux.Handle(UserinfoPath, p.userinfoAuth(p.op))
+	mux.Handle(RevokePath, withActor(p.op))
+	mux.Handle(LogoutPath, p.logout(p.op))
 	mux.Handle(JWKSPath, cacheFor(jwksMaxAge, p.op))
 	mux.Handle("/", p.op)
 	return mux
@@ -169,11 +172,9 @@ func (p *Provider) discoveryConfig(ctx context.Context) *oidc.DiscoveryConfigura
 	d.RequestURIParameterSupported = false
 	d.CheckSessionIframe = ""
 	d.DeviceAuthorizationEndpoint = ""
-	// Not advertised until they work: revocation and logout (123ru7v3ck2);
-	// introspection is opt-in and later.
-	d.RevocationEndpoint, d.EndSessionEndpoint, d.IntrospectionEndpoint = "", "", ""
-	d.RevocationEndpointAuthMethodsSupported, d.IntrospectionEndpointAuthMethodsSupported = nil, nil
-	d.RevocationEndpointAuthSigningAlgValuesSupported, d.IntrospectionEndpointAuthSigningAlgValuesSupported = nil, nil
+	// Introspection is opt-in and comes later: not advertised.
+	d.IntrospectionEndpoint = ""
+	d.IntrospectionEndpointAuthMethodsSupported, d.IntrospectionEndpointAuthSigningAlgValuesSupported = nil, nil
 	return d
 }
 

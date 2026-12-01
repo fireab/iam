@@ -37,7 +37,7 @@ const (
 )
 
 // SessionCookie holds the IAM Session token (docs/08 §4).
-const SessionCookie = "__Host-iam_session"
+const SessionCookie = session.CookieName
 
 // pageCSP is the policy of the login pages: no inline script or style, no
 // framing (docs/08 §4). It replaces the default policy of other responses.
@@ -104,7 +104,7 @@ func NewLogin(cfg LoginConfig) (*Login, error) {
 		return nil, err
 	}
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"identifier", "password", "error"} {
+	for _, name := range []string{"identifier", "password", "error", "logged_out"} {
 		t, err := template.ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
@@ -127,6 +127,7 @@ func (l *Login) Handler() http.Handler {
 	mux.HandleFunc("GET "+LoginPath, l.identifierPage)
 	mux.HandleFunc("POST "+identifierPostPath, l.identifierSubmit)
 	mux.HandleFunc("POST "+passwordPostPath, l.passwordSubmit)
+	mux.HandleFunc("GET "+oidcprovider.LoggedOutPath, l.loggedOut)
 	mux.Handle("GET "+staticPrefix, l.static)
 	return mux
 }
@@ -164,6 +165,14 @@ func (l *Login) render(w http.ResponseWriter, status int, name string, p page) {
 	if err := l.pages[name].ExecuteTemplate(w, "layout", p); err != nil {
 		slog.Error("render login page", "page", name, "err", err)
 	}
+}
+
+// loggedOut is where RP-initiated logout lands without a
+// post_logout_redirect_uri.
+func (l *Login) loggedOut(w http.ResponseWriter, r *http.Request) {
+	lc := l.localizer(r, nil)
+	t := translate(lc)
+	l.render(w, http.StatusOK, "logged_out", page{Title: t["logged_out_title"], T: t})
 }
 
 // fail renders the error page with a generic, localized message.

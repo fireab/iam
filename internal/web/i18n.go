@@ -50,6 +50,8 @@ var texts = map[string]string{
 	"submit":            "login.submit",
 	"change_identifier": "login.change_identifier",
 	"error_title":       "login.error.title",
+	"logged_out_title":  "logout.title",
+	"logged_out_body":   "logout.body",
 }
 
 // translate returns the template strings in the localizer's language.

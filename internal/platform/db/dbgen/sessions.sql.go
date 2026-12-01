@@ -13,6 +13,27 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const endSession = `-- name: EndSession :one
+UPDATE iam_sessions SET status = 'revoked', revoked_at = now(), revoked_reason = $1
+WHERE id = $2 AND account_id = $3 AND status = 'active'
+RETURNING token_hash
+`
+
+type EndSessionParams struct {
+	Reason    pgtype.Text
+	ID        uuid.UUID
+	AccountID uuid.UUID
+}
+
+// Ends an Account's active IAM Session (logout); returns the token hash so
+// the cache entry can be deleted.
+func (q *Queries) EndSession(ctx context.Context, arg EndSessionParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, endSession, arg.Reason, arg.ID, arg.AccountID)
+	var token_hash []byte
+	err := row.Scan(&token_hash)
+	return token_hash, err
+}
+
 const getActiveSessionByTokenHash = `-- name: GetActiveSessionByTokenHash :one
 SELECT id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at FROM iam_sessions
 WHERE token_hash = $1 AND status = 'active'

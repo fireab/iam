@@ -13,5 +13,7 @@
   "login.error.busy": "Too many people are signing in right now. Wait a moment and try again.",
   "login.error.forbidden": "This request could not be verified. Reload the page and try again.",
   "login.error.server": "Something went wrong on our side. Try again in a moment.",
-  "login.error.title": "Sign-in problem"
+  "login.error.title": "Sign-in problem",
+  "logout.title": "You are signed out",
+  "logout.body": "You have signed out of your account. You can close this window."
 }

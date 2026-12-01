@@ -31,3 +31,10 @@ func requestActor(ctx context.Context) audit.Actor {
 	}
 	return audit.Actor{Type: audit.ActorAccount}
 }
+
+// withActor passes the request's IP and user agent to the storage calls.
+func withActor(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, withRequestActor(r))
+	})
+}

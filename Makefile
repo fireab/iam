@@ -18,7 +18,7 @@ DEV_REDIS_URL    ?= redis://localhost:6379/0
 DEV_SMTP_URL     ?= smtp://localhost:1025
 DEV_MAILPIT_URL  ?= http://localhost:8025
 
-.PHONY: build test race test-integration vet lint fmt tidy generate migrate seed run image up down logs clean
+.PHONY: build test race test-integration perf vet lint fmt tidy generate migrate seed run image up down logs clean
 
 build: ## Build bin/iam
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/iam ./cmd/iam
@@ -32,6 +32,9 @@ race: ## Run unit tests with the race detector
 test-integration: ## Run all tests including PostgreSQL integration tests (needs `make up`)
 	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" \
 	IAM_TEST_SMTP_URL="$(DEV_SMTP_URL)" IAM_TEST_MAILPIT_URL="$(DEV_MAILPIT_URL)" go test -race -count=1 ./...
+
+perf: ## Check the latency targets (docs/02 §4) without the race detector (needs `make up`)
+	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" go test -count=1 -run 'Fast|Latency|Flood' -v ./internal/web/ ./internal/identity/ | grep -E '^(---|ok|FAIL)|p99'
 
 vet: ## Run go vet
 	go vet ./...

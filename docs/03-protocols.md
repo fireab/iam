@@ -178,7 +178,8 @@ Implementation notes (M1): `aud` is the `client_id` until `resource` arrives; th
 
 ## 8. Logout and revocation
 
-- **RP-initiated:** `GET /oidc/logout?id_token_hint=...&post_logout_redirect_uri=...` ends the IAM Session.
+- **RP-initiated:** `GET /oidc/logout?id_token_hint=...&post_logout_redirect_uri=...` ends the IAM Session named by the hint's `sid`, and the browser's own session if it belongs to the same Account: the session, all its Grants (every Tenant) and their refresh tokens are revoked, the `__Host-iam_session` cookie is cleared, and `session.revoked` plus `grant.revoked` are published. `id_token_hint` is required (an expired one is accepted): without it a link could sign anyone out; a confirmation page may come later. The redirect goes only to a registered `post_logout_redirect_uri` (with `state`), otherwise to the IAM's "signed out" page.
+- **Revocation (RFC 7009):** `POST /oauth/revoke` with client authentication. A refresh token of the calling Client revokes its whole Grant (the family): audit `token.revoked`, webhook `grant.revoked`. Another Client's token, an unknown token and an access token are answered 200 and change nothing (access tokens expire within 10 min).
 - **Back-channel:** for every Grant in that session whose Client registered `backchannel_logout_uri`, the worker POSTs a signed `logout_token` (JWT containing `sid` and `events: {"http://schemas.openid.net/event/backchannel-logout": {}}`), with retries.
 - **Admin / system revocation:** same back-channel fan-out plus a `session.revoked` webhook.
 - Access tokens that were already issued stay valid until `exp`. Clients that need immediate cut-off enable **introspection**.
