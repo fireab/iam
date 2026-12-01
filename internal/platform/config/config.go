@@ -72,16 +72,19 @@ type RateRule struct {
 // RateLimits are the request limits (docs/08 §5), each IAM_RL_<NAME> as
 // "N/duration", and the failed-password lock per Identifier.
 type RateLimits struct {
-	LoginIP     RateRule // IAM_RL_LOGIN_IP, default 30/5m: sign-in form posts per IP
+	LoginIP     RateRule // IAM_RL_LOGIN_IP, default 60/5m: sign-in form posts per IP
 	TokenIP     RateRule // IAM_RL_TOKEN_IP, default 300/1m
 	TokenClient RateRule // IAM_RL_TOKEN_CLIENT, default 600/1m
 	AuthorizeIP RateRule // IAM_RL_AUTHORIZE_IP, default 120/1m
 	RevokeIP    RateRule // IAM_RL_REVOKE_IP, default 60/1m
-	// LoginBackoffAfter failed passwords within LoginLockFor start the
-	// back-off, LoginLockAfter lock the Identifier for LoginLockFor.
-	LoginBackoffAfter int           // IAM_LOGIN_BACKOFF_AFTER, default 5
-	LoginLockAfter    int           // IAM_LOGIN_LOCK_AFTER, default 10
-	LoginLockFor      time.Duration // IAM_LOGIN_LOCK_FOR, default 15m
+	// LoginBackoffAfter failed passwords within LoginFailureWindow start
+	// the back-off (1 s doubling, at most LoginBackoffMax); LoginLockAfter
+	// lock the Identifier for LoginLockFor.
+	LoginFailureWindow time.Duration // IAM_LOGIN_FAILURE_WINDOW, default 15m
+	LoginBackoffAfter  int           // IAM_LOGIN_BACKOFF_AFTER, default 5
+	LoginBackoffMax    time.Duration // IAM_LOGIN_BACKOFF_MAX, default 5m
+	LoginLockAfter     int           // IAM_LOGIN_LOCK_AFTER, default 10
+	LoginLockFor       time.Duration // IAM_LOGIN_LOCK_FOR, default 15m
 }
 
 // The breached-password check modes.
@@ -134,14 +137,16 @@ func load(getenv func(string) string, readFile func(string) ([]byte, error)) (Co
 	}
 	cfg.Passwords.BreachCheck = strings.ToLower(r.lookup("IAM_BREACH_CHECK", defaultBreach))
 	cfg.RateLimits = RateLimits{
-		LoginIP:           r.rate("IAM_RL_LOGIN_IP", RateRule{30, 5 * time.Minute}),
-		TokenIP:           r.rate("IAM_RL_TOKEN_IP", RateRule{300, time.Minute}),
-		TokenClient:       r.rate("IAM_RL_TOKEN_CLIENT", RateRule{600, time.Minute}),
-		AuthorizeIP:       r.rate("IAM_RL_AUTHORIZE_IP", RateRule{120, time.Minute}),
-		RevokeIP:          r.rate("IAM_RL_REVOKE_IP", RateRule{60, time.Minute}),
-		LoginBackoffAfter: r.number("IAM_LOGIN_BACKOFF_AFTER", 5, 1, 100),
-		LoginLockAfter:    r.number("IAM_LOGIN_LOCK_AFTER", 10, 1, 1000),
-		LoginLockFor:      r.duration("IAM_LOGIN_LOCK_FOR", 15*time.Minute, time.Minute, 24*time.Hour),
+		LoginIP:            r.rate("IAM_RL_LOGIN_IP", RateRule{60, 5 * time.Minute}),
+		TokenIP:            r.rate("IAM_RL_TOKEN_IP", RateRule{300, time.Minute}),
+		TokenClient:        r.rate("IAM_RL_TOKEN_CLIENT", RateRule{600, time.Minute}),
+		AuthorizeIP:        r.rate("IAM_RL_AUTHORIZE_IP", RateRule{120, time.Minute}),
+		RevokeIP:           r.rate("IAM_RL_REVOKE_IP", RateRule{60, time.Minute}),
+		LoginFailureWindow: r.duration("IAM_LOGIN_FAILURE_WINDOW", 15*time.Minute, time.Minute, 24*time.Hour),
+		LoginBackoffAfter:  r.number("IAM_LOGIN_BACKOFF_AFTER", 5, 1, 100),
+		LoginBackoffMax:    r.duration("IAM_LOGIN_BACKOFF_MAX", 5*time.Minute, time.Second, time.Hour),
+		LoginLockAfter:     r.number("IAM_LOGIN_LOCK_AFTER", 10, 1, 1000),
+		LoginLockFor:       r.duration("IAM_LOGIN_LOCK_FOR", 15*time.Minute, time.Minute, 24*time.Hour),
 	}
 	if cfg.RateLimits.LoginLockAfter < cfg.RateLimits.LoginBackoffAfter {
 		r.err = errors.Join(r.err, errors.New("IAM_LOGIN_LOCK_AFTER must not be below IAM_LOGIN_BACKOFF_AFTER"))

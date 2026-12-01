@@ -216,7 +216,7 @@ paths:
         "400":
           $ref: "#/components/responses/AuthorizationErrorPage"
         "429":
-          description: Too many authorization requests from this address (plain text, `Retry-After`).
+          $ref: "#/components/responses/TooManyRequestsText"
     post:
       tags: [Authorization]
       operationId: authorizePost
@@ -640,7 +640,7 @@ paths:
         "422":
           $ref: "#/components/responses/LoginPage"
         "429":
-          $ref: "#/components/responses/LoginErrorPage"
+          $ref: "#/components/responses/LoginTooManyRequests"
   /login/password:
     post:
       tags: [Login UI]
@@ -693,7 +693,7 @@ paths:
         "403":
           $ref: "#/components/responses/LoginErrorPage"
         "429":
-          $ref: "#/components/responses/LoginErrorPage"
+          $ref: "#/components/responses/LoginTooManyRequests"
         "500":
           $ref: "#/components/responses/LoginErrorPage"
         "503":
@@ -834,6 +834,12 @@ components:
         type: string
         const: S256
   headers:
+    RetryAfter:
+      description: Seconds until the request may be retried (RFC 9110 §10.2.3).
+      schema:
+        type: integer
+        minimum: 1
+      example: 42
     NoStore:
       description: Responses must not be cached.
       schema:
@@ -849,9 +855,7 @@ components:
       description: A rate limit was hit (docs/08 §5); retry after `Retry-After` seconds.
       headers:
         Retry-After:
-          schema:
-            type: integer
-          example: 42
+          $ref: "#/components/headers/RetryAfter"
       content:
         application/json:
           schema:
@@ -890,6 +894,29 @@ components:
             type: string
         Cache-Control:
           $ref: "#/components/headers/NoStore"
+      content:
+        text/html:
+          schema:
+            type: string
+    TooManyRequestsText:
+      description: Too many authorization requests from this address (docs/08 §5); retry after `Retry-After` seconds.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        text/plain:
+          schema:
+            type: string
+          example: "Too many requests. Wait a moment and try again.\n"
+    LoginTooManyRequests:
+      description: |
+        Too many sign-in posts from this address, or the Identifier is in
+        back-off or locked after failed passwords (docs/08 §5). The same
+        localized HTML page for known and unknown addresses, saying when to
+        try again; retry after `Retry-After` seconds.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
       content:
         text/html:
           schema:

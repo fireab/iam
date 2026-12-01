@@ -10,6 +10,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/redis"
@@ -63,6 +64,38 @@ func TestTokenClientLimit(t *testing.T) {
 	}
 }
 
+func TestUnauthenticatedRequestsDoNotUseClientLimit(t *testing.T) {
+	e := newEnv(t, fastArgon2, envLimits{provider: oidcprovider.RateLimits{
+		TokenIP: roomy, TokenClient: ratelimit.Rule{Limit: 2, Window: time.Minute}, AuthorizeIP: roomy, RevokeIP: roomy,
+	}})
+	b := e.browser(t)
+	id, secret := e.newClient(t, clients.TypeConfidential, clients.AuthClientSecretBasic)
+	post := func(secret string) int {
+		form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"rt1.nope"}}
+		req, _ := http.NewRequest("POST", e.srv.URL+oidcprovider.TokenPath, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.SetBasicAuth(url.QueryEscape(id), url.QueryEscape(secret))
+		resp, err := b.c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	// Requests naming the Client with a wrong secret fail client
+	// authentication and do not use up its allowance.
+	for i := range 5 {
+		if s := post("not-the-secret"); s != http.StatusUnauthorized {
+			t.Fatalf("forged request %d = %d, want 401", i+1, s)
+		}
+	}
+	// Authenticated requests count: the 3rd is refused.
+	got := []int{post(secret), post(secret), post(secret)}
+	if got[0] == http.StatusTooManyRequests || got[1] == http.StatusTooManyRequests || got[2] != http.StatusTooManyRequests {
+		t.Fatalf("authenticated statuses %v, want only the 3rd limited", got)
+	}
+}
+
 func TestIdentifierLockKnownAndUnknownAlike(t *testing.T) {
 	e := newEnv(t, fastArgon2, envLimits{
 		provider: oidcprovider.RateLimits{TokenIP: roomy, TokenClient: roomy, AuthorizeIP: roomy, RevokeIP: roomy},
@@ -94,8 +127,8 @@ func TestIdentifierLockKnownAndUnknownAlike(t *testing.T) {
 	if r := attempt(userEmail, userPassword); r.status != http.StatusTooManyRequests {
 		t.Fatalf("right password while locked = %d", r.status)
 	}
-	if n := e.count(t, `SELECT count(*) FROM audit_events WHERE action = 'login.failed' AND details->>'reason' = 'rate_limited'`); n < 3 {
-		t.Errorf("%d rate_limited audit events", n)
+	if n := e.count(t, `SELECT count(*) FROM audit_events WHERE action = 'login.failed' AND details->>'reason' = 'rate_limited'`); n != 2 {
+		t.Errorf("%d rate_limited audit events, want one per locked Identifier", n)
 	}
 }
 

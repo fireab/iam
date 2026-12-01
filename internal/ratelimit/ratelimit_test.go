@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,7 +49,7 @@ func TestSlidingWindow(t *testing.T) {
 	if d.Allowed || d.RetryAfter <= 3*time.Second || d.RetryAfter > 4*time.Second {
 		t.Fatalf("4th event = %+v, want refused for about 4 s", d)
 	}
-	if ttl := rdb.PTTL(ctx, redis.RateLimitKey(redis.RateLimitIP, "test:"+who)).Val(); ttl <= 0 || ttl > rule.Window {
+	if ttl := rdb.PTTL(ctx, redis.RateLimitKey(redis.RateLimitIP, "test", who)).Val(); ttl <= 0 || ttl > rule.Window {
 		t.Fatalf("key ttl = %v, want at most the window", ttl)
 	}
 	// The window slides: at t=10.5s one slot is free again, not three.
@@ -68,7 +69,46 @@ func TestSlidingWindow(t *testing.T) {
 	}
 }
 
-func TestFailureBackoffAndLock(t *testing.T) {
+func TestCheckThenRecord(t *testing.T) {
+	l, _ := testLimiter(t)
+	ctx := context.Background()
+	who := unique(t)
+	rule := Rule{Limit: 2, Window: time.Minute}
+	// Checks alone never use up the allowance.
+	for range 5 {
+		if d := l.Check(ctx, redis.RateLimitClient, "test", who, rule); !d.Allowed {
+			t.Fatal("a check counted as an event")
+		}
+	}
+	l.Record(ctx, redis.RateLimitClient, "test", who, rule)
+	l.Record(ctx, redis.RateLimitClient, "test", who, rule)
+	if d := l.Check(ctx, redis.RateLimitClient, "test", who, rule); d.Allowed || d.RetryAfter <= 0 {
+		t.Fatalf("after two records = %+v, want refused", d)
+	}
+}
+
+func TestWindowExpires(t *testing.T) {
+	// Real clock: the key expires in Redis and the subject is allowed again.
+	l, rdb := testLimiter(t)
+	ctx := context.Background()
+	who := unique(t)
+	rule := Rule{Limit: 1, Window: 300 * time.Millisecond}
+	if !l.Allow(ctx, redis.RateLimitIP, "test", who, rule).Allowed {
+		t.Fatal("first event refused")
+	}
+	if l.Allow(ctx, redis.RateLimitIP, "test", who, rule).Allowed {
+		t.Fatal("second event allowed")
+	}
+	time.Sleep(400 * time.Millisecond)
+	if n := rdb.Exists(ctx, redis.RateLimitKey(redis.RateLimitIP, "test", who)).Val(); n != 0 {
+		t.Error("key outlived its window")
+	}
+	if !l.Allow(ctx, redis.RateLimitIP, "test", who, rule).Allowed {
+		t.Fatal("still refused after the window")
+	}
+}
+
+func TestAttemptBackoffAndLock(t *testing.T) {
 	l, _ := testLimiter(t)
 	ctx := context.Background()
 	now := time.Now()
@@ -76,41 +116,81 @@ func TestFailureBackoffAndLock(t *testing.T) {
 	who := unique(t)
 	p := FailurePolicy{Window: 15 * time.Minute, BackoffAfter: 3, BackoffBase: time.Second, BackoffMax: time.Minute, LockAfter: 5, LockFor: 15 * time.Minute}
 
-	fail := func() {
+	attempt := func() {
 		t.Helper()
-		if d, _ := l.CheckFailures(ctx, who, p); !d.Allowed {
+		if d := l.Attempt(ctx, who, p); !d.Allowed {
 			t.Fatalf("attempt refused early: %+v", d)
 		}
-		l.RecordFailure(ctx, who, p)
 	}
-	fail()
-	fail()
-	fail() // 3 failures: back-off 1 s from now
-	if d, locked := l.CheckFailures(ctx, who, p); d.Allowed || locked || d.RetryAfter > time.Second {
-		t.Fatalf("after 3 failures = %+v locked=%v, want a 1 s back-off", d, locked)
+	attempt()
+	attempt()
+	attempt() // 3 failed attempts: back-off 1 s from the last
+	if d := l.Attempt(ctx, who, p); d.Allowed || d.RetryAfter != time.Second {
+		t.Fatalf("after 3 failures = %+v, want a 1 s back-off", d)
 	}
 	now = now.Add(time.Second)
-	fail() // 4 failures: back-off 2 s
-	if d, _ := l.CheckFailures(ctx, who, p); d.Allowed || d.RetryAfter > 2*time.Second || d.RetryAfter <= time.Second {
+	attempt() // 4: back-off 2 s
+	if d := l.Attempt(ctx, who, p); d.Allowed || d.RetryAfter != 2*time.Second {
 		t.Fatalf("after 4 failures = %+v, want a 2 s back-off", d)
 	}
 	now = now.Add(2 * time.Second)
-	fail() // 5 failures: locked for 15 minutes
-	d, locked := l.CheckFailures(ctx, who, p)
-	if d.Allowed || !locked || d.RetryAfter < 14*time.Minute {
-		t.Fatalf("after 5 failures = %+v locked=%v, want a 15 min lock", d, locked)
+	attempt() // 5: locked for 15 minutes
+	if d := l.Attempt(ctx, who, p); d.Allowed || d.RetryAfter != 15*time.Minute {
+		t.Fatalf("after 5 failures = %+v, want a 15 min lock", d)
 	}
+	if n := testutil.ToFloat64(l.limited.WithLabelValues("identifier_lock")); n != 1 {
+		t.Errorf("identifier_lock refusals = %v, want 1", n)
+	}
+	// Refused attempts are not counted: the lock does not extend itself.
 	now = now.Add(15*time.Minute + time.Second)
-	if d, _ := l.CheckFailures(ctx, who, p); !d.Allowed {
-		t.Fatalf("still refused after the lock: %+v", d)
-	}
+	attempt()
 	// A success clears the count.
-	l.RecordFailure(ctx, who, p)
-	l.RecordFailure(ctx, who, p)
-	l.RecordFailure(ctx, who, p)
-	l.ResetFailures(ctx, who)
-	if d, _ := l.CheckFailures(ctx, who, p); !d.Allowed {
-		t.Fatalf("refused after a reset: %+v", d)
+	l.Succeeded(ctx, who)
+	for range 3 {
+		attempt()
+	}
+}
+
+func TestBackoffCapped(t *testing.T) {
+	l, _ := testLimiter(t)
+	ctx := context.Background()
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	who := unique(t)
+	p := FailurePolicy{Window: time.Hour, BackoffAfter: 1, BackoffBase: time.Second, BackoffMax: 3 * time.Second, LockAfter: 100, LockFor: time.Hour}
+	for i := range 6 {
+		if d := l.Attempt(ctx, who, p); !d.Allowed {
+			t.Fatalf("attempt %d refused: %+v", i+1, d)
+		}
+		d := l.Attempt(ctx, who, p)
+		if d.Allowed || d.RetryAfter > p.BackoffMax {
+			t.Fatalf("back-off after %d = %+v, want at most %v", i+1, d, p.BackoffMax)
+		}
+		now = now.Add(d.RetryAfter)
+	}
+}
+
+func TestParallelAttemptsCountedOnce(t *testing.T) {
+	// Concurrent guesses cannot all pass at the same count.
+	l, _ := testLimiter(t)
+	ctx := context.Background()
+	who := unique(t)
+	p := FailurePolicy{Window: time.Hour, BackoffAfter: 3, BackoffBase: time.Minute, BackoffMax: time.Hour, LockAfter: 100, LockFor: time.Hour}
+	var mu sync.Mutex
+	passed := 0
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			if l.Attempt(ctx, who, p).Allowed {
+				mu.Lock()
+				passed++
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if passed != p.BackoffAfter {
+		t.Fatalf("%d of 20 parallel attempts passed, want %d", passed, p.BackoffAfter)
 	}
 }
 
@@ -123,17 +203,28 @@ func TestFailsOpenWithoutRedis(t *testing.T) {
 	defer func() { _ = rdb.Close() }()
 	l := New(rdb)
 	ctx := context.Background()
+	start := time.Now()
 	if d := l.Allow(ctx, redis.RateLimitIP, "test", "x", Rule{Limit: 1, Window: time.Minute}); !d.Allowed {
 		t.Fatal("refused while Redis is down")
 	}
-	if d, _ := l.CheckFailures(ctx, "x", DefaultFailurePolicy); !d.Allowed {
+	if d := l.Attempt(ctx, "x", DefaultFailurePolicy); !d.Allowed {
 		t.Fatal("identifier check refused while Redis is down")
 	}
-	l.RecordFailure(ctx, "x", DefaultFailurePolicy)
+	l.Succeeded(ctx, "x")
 	if n := testutil.ToFloat64(l.unavailable); n != 3 {
 		t.Errorf("iam_rate_limit_unavailable_total = %v, want 3", n)
 	}
-	if d := New(nil).Allow(ctx, redis.RateLimitIP, "test", "x", Rule{Limit: 1, Window: time.Minute}); !d.Allowed {
-		t.Error("nil Redis refused")
+	if took := time.Since(start); took > 3*callTimeout+300*time.Millisecond {
+		t.Errorf("three calls with Redis down took %v, want each bounded by %v", took, callTimeout)
+	}
+	// A nil Limiter, or one without Redis, allows everything.
+	var none *Limiter
+	for _, off := range []*Limiter{none, New(nil)} {
+		if !off.Allow(ctx, redis.RateLimitIP, "test", "x", Rule{Limit: 0, Window: time.Minute}).Allowed ||
+			!off.Attempt(ctx, "x", DefaultFailurePolicy).Allowed {
+			t.Error("a disabled limiter refused")
+		}
+		off.Succeeded(ctx, "x")
+		off.Record(ctx, redis.RateLimitIP, "test", "x", Rule{Limit: 1, Window: time.Minute})
 	}
 }

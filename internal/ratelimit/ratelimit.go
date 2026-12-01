@@ -3,15 +3,18 @@
 // IP and per Client, and a back-off and temporary lock per Identifier after
 // failed passwords. Redis is optional (ADR 0006): when it is unavailable
 // every check allows the request, counts the failure and logs a warning.
+//
+// A nil *Limiter is valid and allows everything, so callers need no checks.
 package ratelimit
 
 import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -39,7 +42,11 @@ type Decision struct {
 	RetryAfter time.Duration // when not allowed
 }
 
-// Limiter checks and records events in Redis.
+var allowed = Decision{Allowed: true}
+
+// Limiter checks and records events in Redis. Scores are the app servers'
+// clock (kept in sync by NTP); a skew between instances only shifts a
+// window by that much.
 type Limiter struct {
 	rdb *redis.Client
 	now func() time.Time
@@ -68,19 +75,25 @@ func (l *Limiter) Collectors() []prometheus.Collector {
 	return []prometheus.Collector{l.limited, l.unavailable}
 }
 
-// slidingWindow records an event if the window has room. KEYS[1] the
-// sorted set; ARGV now (ms), window (ms), limit, member. Returns 0 when
-// allowed, else the milliseconds until the oldest event leaves the window.
-var slidingWindow = goredis.NewScript(`
-local now, window, limit = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)
+func (l *Limiter) off() bool { return l == nil || l.rdb == nil }
+
+// window runs the sliding-window script. KEYS[1] the sorted set; ARGV now
+// (ms), window (ms), limit, member ("" = only check, do not record).
+// Returns 0 when there is room (and records the member if given), else the
+// milliseconds until the oldest event leaves the window. Refused events are
+// not added, so a set never holds more than limit members.
+var window = goredis.NewScript(`
+local now, win, limit = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - win)
 if redis.call('ZCARD', KEYS[1]) < limit then
-  redis.call('ZADD', KEYS[1], now, ARGV[4])
-  redis.call('PEXPIRE', KEYS[1], window)
+  if ARGV[4] ~= '' then
+    redis.call('ZADD', KEYS[1], now, ARGV[4])
+    redis.call('PEXPIRE', KEYS[1], win)
+  end
   return 0
 end
 local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
-local wait = tonumber(oldest[2]) + window - now
+local wait = tonumber(oldest[2]) + win - now
 if wait < 1 then wait = 1 end
 return wait
 `)
@@ -88,23 +101,56 @@ return wait
 // Allow records one event for (scope, name, subject) under rule and reports
 // whether it fits. name separates rules sharing a scope ("token", "login").
 func (l *Limiter) Allow(ctx context.Context, scope redis.RateLimitScope, name, subject string, rule Rule) Decision {
-	if l.rdb == nil {
-		return Decision{Allowed: true}
+	return l.run(ctx, scope, name, subject, rule, true)
+}
+
+// Check reports whether an event would fit, without recording it; Record
+// counts it afterwards. Together they count only events that turn out to
+// matter (a per-Client limit counts authenticated requests only, so
+// requests merely naming a Client cannot use up its allowance).
+func (l *Limiter) Check(ctx context.Context, scope redis.RateLimitScope, name, subject string, rule Rule) Decision {
+	return l.run(ctx, scope, name, subject, rule, false)
+}
+
+// Record counts one event without refusing anything.
+func (l *Limiter) Record(ctx context.Context, scope redis.RateLimitScope, name, subject string, rule Rule) {
+	if l.off() {
+		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	key := redis.RateLimitKey(scope, name+":"+subject)
+	key := redis.RateLimitKey(scope, name, subject)
 	now := l.now().UnixMilli()
-	wait, err := slidingWindow.Run(ctx, l.rdb, []string{key}, now, rule.Window.Milliseconds(), rule.Limit, member(now)).Int64()
+	pipe := l.rdb.TxPipeline()
+	pipe.ZAdd(ctx, key, goredis.Z{Score: float64(now), Member: member(now)})
+	pipe.PExpire(ctx, key, rule.Window)
+	if _, err := pipe.Exec(ctx); err != nil {
+		l.failOpen(ctx, err)
+	}
+}
+
+func (l *Limiter) run(ctx context.Context, scope redis.RateLimitScope, name, subject string, rule Rule, record bool) Decision {
+	if l.off() {
+		return allowed
+	}
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	now := l.now().UnixMilli()
+	m := ""
+	if record {
+		m = member(now)
+	}
+	wait, err := window.Run(ctx, l.rdb, []string{redis.RateLimitKey(scope, name, subject)},
+		now, rule.Window.Milliseconds(), rule.Limit, m).Int64()
 	if err != nil {
 		l.failOpen(ctx, err)
-		return Decision{Allowed: true}
+		return allowed
 	}
 	if wait > 0 {
 		l.limited.WithLabelValues(string(scope)).Inc()
 		return Decision{RetryAfter: time.Duration(wait) * time.Millisecond}
 	}
-	return Decision{Allowed: true}
+	return allowed
 }
 
 func (l *Limiter) failOpen(ctx context.Context, err error) {
@@ -120,10 +166,10 @@ func member(now int64) string {
 }
 
 // FailurePolicy is the per-Identifier back-off and lock after failed
-// passwords (docs/08 §5): from BackoffAfter failures within Window, each
-// next attempt waits BackoffBase·2^(failures−BackoffAfter), at most
-// BackoffMax, after the last failure; from LockAfter failures the
-// Identifier is locked until LockFor after the last failure.
+// passwords (docs/08 §5): counting failures within Window, from
+// BackoffAfter failures each next attempt waits BackoffBase·2^(n−BackoffAfter),
+// at most BackoffMax, after the last one; from LockAfter failures the
+// Identifier is locked until LockFor after the last one.
 type FailurePolicy struct {
 	Window       time.Duration
 	BackoffAfter int
@@ -133,86 +179,89 @@ type FailurePolicy struct {
 	LockFor      time.Duration
 }
 
-// DefaultFailurePolicy backs off from the 5th failure and locks from the 10th
-// within 15 minutes, for 15 minutes.
+// DefaultFailurePolicy backs off from the 5th failure within 15 minutes
+// (1 s doubling, at most 5 min) and locks from the 10th, for 15 minutes.
 var DefaultFailurePolicy = FailurePolicy{
 	Window: 15 * time.Minute, BackoffAfter: 5, BackoffBase: time.Second, BackoffMax: 5 * time.Minute,
 	LockAfter: 10, LockFor: 15 * time.Minute,
 }
 
-// ErrLocked reports a lock (as opposed to a back-off wait).
-var ErrLocked = errors.New("ratelimit: locked")
+// attempt checks and reserves a password attempt in one step. KEYS[1] the
+// failure set; ARGV now, window, backoffAfter, base, max, lockAfter,
+// lockFor (ms), member. The attempt is added as a failure before the
+// password is checked (a success clears the set), so parallel guesses
+// cannot all pass at the same count. Returns {wait ms, locked}.
+var attempt = goredis.NewScript(`
+local now, win = tonumber(ARGV[1]), tonumber(ARGV[2])
+local after, base, max = tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5])
+local lockAfter, lockFor = tonumber(ARGV[6]), tonumber(ARGV[7])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - win)
+local n = redis.call('ZCARD', KEYS[1])
+if n >= after then
+  local last = tonumber(redis.call('ZRANGE', KEYS[1], -1, -1, 'WITHSCORES')[2])
+  local wait, locked
+  if n >= lockAfter then
+    wait, locked = last + lockFor - now, 1
+  else
+    wait, locked = math.min(base * 2 ^ math.min(n - after, 30), max) + last - now, 0
+  end
+  if wait > 0 then return {math.ceil(wait), locked} end
+end
+redis.call('ZADD', KEYS[1], now, ARGV[8])
+redis.call('PEXPIRE', KEYS[1], math.max(win, lockFor))
+return {0, 0}
+`)
 
-// CheckFailures reports whether a password attempt for subject (an
-// Identifier pseudonym) may go ahead now. Locked is set when the lock, not
-// the back-off, applies.
-func (l *Limiter) CheckFailures(ctx context.Context, subject string, p FailurePolicy) (d Decision, locked bool) {
-	if l.rdb == nil {
-		return Decision{Allowed: true}, false
+// Attempt reports whether a password attempt for subject (an Identifier
+// pseudonym) may go ahead, and if so counts it as a failure until
+// Succeeded clears it.
+func (l *Limiter) Attempt(ctx context.Context, subject string, p FailurePolicy) Decision {
+	if l.off() {
+		return allowed
 	}
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	key := redis.RateLimitKey(redis.RateLimitIdentifier, "fail:"+subject)
-	now := l.now()
-	pipe := l.rdb.TxPipeline()
-	pipe.ZRemRangeByScore(ctx, key, "-inf", strconv.FormatInt(now.Add(-p.Window).UnixMilli(), 10))
-	count := pipe.ZCard(ctx, key)
-	last := pipe.ZRevRangeWithScores(ctx, key, 0, 0)
-	if _, err := pipe.Exec(ctx); err != nil {
-		l.failOpen(ctx, err)
-		return Decision{Allowed: true}, false
+	now := l.now().UnixMilli()
+	res, err := attempt.Run(ctx, l.rdb, []string{redis.RateLimitKey(redis.RateLimitIdentifier, "fail", subject)},
+		now, p.Window.Milliseconds(), p.BackoffAfter, p.BackoffBase.Milliseconds(), p.BackoffMax.Milliseconds(),
+		p.LockAfter, p.LockFor.Milliseconds(), member(now)).Int64Slice()
+	if err == nil && len(res) != 2 {
+		err = fmt.Errorf("unexpected reply %v", res)
 	}
-	f := int(count.Val())
-	if f < p.BackoffAfter || len(last.Val()) == 0 {
-		return Decision{Allowed: true}, false
+	if err != nil {
+		l.failOpen(ctx, fmt.Errorf("attempt: %w", err))
+		return allowed
 	}
-	lastAt := time.UnixMilli(int64(last.Val()[0].Score))
-	var until time.Time
-	if f >= p.LockAfter {
-		until, locked = lastAt.Add(p.LockFor), true
-	} else {
-		wait := p.BackoffBase << min(f-p.BackoffAfter, 30)
-		if wait > p.BackoffMax || wait <= 0 {
-			wait = p.BackoffMax
-		}
-		until = lastAt.Add(wait)
-	}
-	if now.Before(until) {
+	if res[0] > 0 {
 		scope := "identifier_backoff"
-		if locked {
+		if res[1] == 1 {
 			scope = "identifier_lock"
 		}
 		l.limited.WithLabelValues(scope).Inc()
-		return Decision{RetryAfter: until.Sub(now)}, locked
+		return Decision{RetryAfter: time.Duration(res[0]) * time.Millisecond}
 	}
-	return Decision{Allowed: true}, false
+	return allowed
 }
 
-// RecordFailure counts a failed password for subject.
-func (l *Limiter) RecordFailure(ctx context.Context, subject string, p FailurePolicy) {
-	if l.rdb == nil {
+// Succeeded clears subject's failures after a successful login.
+func (l *Limiter) Succeeded(ctx context.Context, subject string) {
+	if l.off() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	key := redis.RateLimitKey(redis.RateLimitIdentifier, "fail:"+subject)
-	now := l.now().UnixMilli()
-	pipe := l.rdb.TxPipeline()
-	pipe.ZAdd(ctx, key, goredis.Z{Score: float64(now), Member: member(now)})
-	pipe.PExpire(ctx, key, max(p.Window, p.LockFor))
-	if _, err := pipe.Exec(ctx); err != nil {
+	if err := l.rdb.Del(ctx, redis.RateLimitKey(redis.RateLimitIdentifier, "fail", subject)).Err(); err != nil {
 		l.failOpen(ctx, err)
 	}
 }
 
-// ResetFailures clears subject's failures after a successful login.
-func (l *Limiter) ResetFailures(ctx context.Context, subject string) {
-	if l.rdb == nil {
-		return
+// PeerIP is the TCP peer address, the per-IP subject. Behind the load
+// balancer (M8) it must come from the trusted proxy header instead, or
+// every user shares one limit.
+func PeerIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
 	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	if err := l.rdb.Del(ctx, redis.RateLimitKey(redis.RateLimitIdentifier, "fail:"+subject)).Err(); err != nil {
-		l.failOpen(ctx, err)
-	}
+	return host
 }

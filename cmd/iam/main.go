@@ -140,8 +140,8 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		loginLimits := web.LoginLimits{
 			Limiter: limiter, PerIP: rule(rl.LoginIP), IdentifierKey: idKey,
 			Failures: ratelimit.FailurePolicy{
-				Window: rl.LoginLockFor, BackoffAfter: rl.LoginBackoffAfter, BackoffBase: time.Second,
-				BackoffMax: 5 * time.Minute, LockAfter: rl.LoginLockAfter, LockFor: rl.LoginLockFor,
+				Window: rl.LoginFailureWindow, BackoffAfter: rl.LoginBackoffAfter, BackoffBase: time.Second,
+				BackoffMax: rl.LoginBackoffMax, LockAfter: rl.LoginLockAfter, LockFor: rl.LoginLockFor,
 			},
 		}
 		login, err := web.NewLogin(web.LoginConfig{

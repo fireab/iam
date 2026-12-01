@@ -3,8 +3,8 @@ package oidcprovider
 import (
 	"fmt"
 	"math"
-	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/fireab/iam/internal/platform/redis"
@@ -21,51 +21,88 @@ type RateLimits struct {
 	RevokeIP    ratelimit.Rule
 }
 
-// limited applies a per-IP limit and, when clientRule is set, a per-Client
-// limit to an endpoint. Refusals answer 429 with Retry-After: JSON for the
-// back-channel endpoints, plain text for the browser-facing authorize.
-func (p *Provider) limited(name string, ipRule ratelimit.Rule, clientRule *ratelimit.Rule, browser bool, next http.Handler) http.Handler {
+// refusal answers a request over a limit.
+type refusal func(w http.ResponseWriter, retryAfter time.Duration)
+
+// perIP applies a per-IP limit to an endpoint.
+func (p *Provider) perIP(name string, rule ratelimit.Rule, refuse refusal, next http.Handler) http.Handler {
 	l := p.limits.Limiter
-	if l == nil {
-		return next
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		if d := l.Allow(ctx, redis.RateLimitIP, name, remoteIP(r), ipRule); !d.Allowed {
-			tooMany(w, d.RetryAfter, browser)
+		if d := l.Allow(r.Context(), redis.RateLimitIP, name, ratelimit.PeerIP(r), rule); !d.Allowed {
+			refuse(w, d.RetryAfter)
 			return
-		}
-		if clientRule != nil {
-			if id := clientID(r); id != "" {
-				if d := l.Allow(ctx, redis.RateLimitClient, name, id, *clientRule); !d.Allowed {
-					tooMany(w, d.RetryAfter, browser)
-					return
-				}
-			}
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-// tooMany answers 429 Too Many Requests with Retry-After in whole seconds.
-func tooMany(w http.ResponseWriter, retryAfter time.Duration, browser bool) {
-	h := w.Header()
-	h.Set("Retry-After", fmt.Sprint(int(math.Ceil(retryAfter.Seconds()))))
-	h.Set("Cache-Control", "no-store")
-	if browser {
-		http.Error(w, "Too many requests. Wait a moment and try again.", http.StatusTooManyRequests)
-		return
-	}
-	h.Set("Content-Type", "application/json")
+// perClient applies a per-Client limit that counts only requests whose
+// Client authenticated: the check runs before the library, the count after
+// it, and a 401 (invalid_client) is not counted. A caller merely naming a
+// Client cannot use up that Client's allowance.
+func (p *Provider) perClient(name string, rule ratelimit.Rule, refuse refusal, next http.Handler) http.Handler {
+	l := p.limits.Limiter
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := claimedClientID(r)
+		if id == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if d := l.Check(r.Context(), redis.RateLimitClient, name, id, rule); !d.Allowed {
+			refuse(w, d.RetryAfter)
+			return
+		}
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		if sw.status != http.StatusUnauthorized {
+			l.Record(r.Context(), redis.RateLimitClient, name, id, rule)
+		}
+	})
+}
+
+// statusWriter remembers the response status.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusWriter) WriteHeader(status int) {
+	s.status = status
+	s.ResponseWriter.WriteHeader(status)
+}
+
+func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// retryAfter sets the 429 headers: Retry-After in whole seconds.
+func retryAfter(w http.ResponseWriter, d time.Duration) {
+	w.Header().Set("Retry-After", fmt.Sprint(int(math.Ceil(d.Seconds()))))
+	w.Header().Set("Cache-Control", "no-store")
+}
+
+// tooManyJSON answers a back-channel endpoint. RFC 6749 defines no error
+// code for this at the token endpoint; temporarily_unavailable (its
+// authorization endpoint code) is the closest.
+func tooManyJSON(w http.ResponseWriter, d time.Duration) {
+	retryAfter(w, d)
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusTooManyRequests)
 	_, _ = w.Write([]byte(`{"error":"temporarily_unavailable","error_description":"too many requests"}`))
 }
 
-// clientID is the Client a back-channel request names: the Basic user name
-// or the client_id form parameter (not yet authenticated: the limit only
-// counts requests per claimed Client).
-func clientID(r *http.Request) string {
+// tooManyText answers the browser-facing authorize endpoint.
+func tooManyText(w http.ResponseWriter, d time.Duration) {
+	retryAfter(w, d)
+	http.Error(w, "Too many requests. Wait a moment and try again.", http.StatusTooManyRequests)
+}
+
+// claimedClientID is the Client a back-channel request names: the Basic
+// user name, form-urldecoded as RFC 6749 §2.3.1 requires (as the library
+// does, so encodings cannot dodge the limit), or the client_id parameter.
+func claimedClientID(r *http.Request) string {
 	if id, _, ok := r.BasicAuth(); ok {
+		if dec, err := url.QueryUnescape(id); err == nil {
+			return dec
+		}
 		return id
 	}
 	if r.Method == http.MethodPost {
@@ -75,14 +112,4 @@ func clientID(r *http.Request) string {
 		}
 	}
 	return ""
-}
-
-// remoteIP is the TCP peer. Behind the load balancer (M8) it must come
-// from the trusted proxy header instead, or every user shares one limit.
-func remoteIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }

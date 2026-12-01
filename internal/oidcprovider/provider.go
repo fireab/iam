@@ -107,10 +107,11 @@ func (p *Provider) Handler() http.Handler {
 	mux.Handle("GET "+DiscoveryPath, discovery)
 	mux.Handle("GET "+ASMetadataPath, discovery)
 	rl := p.limits
-	mux.Handle(AuthorizePath, p.limited("authorize", rl.AuthorizeIP, nil, true, refuseRequestURI(p.op)))
-	mux.Handle(TokenPath, p.limited("token", rl.TokenIP, &rl.TokenClient, false, p.accessTokenType(p.op)))
+	mux.Handle(AuthorizePath, p.perIP("authorize", rl.AuthorizeIP, tooManyText, refuseRequestURI(p.op)))
+	mux.Handle(TokenPath, p.perIP("token", rl.TokenIP, tooManyJSON,
+		p.perClient("token", rl.TokenClient, tooManyJSON, p.accessTokenType(p.op))))
 	mux.Handle(UserinfoPath, p.userinfoAuth(p.op))
-	mux.Handle(RevokePath, p.limited("revoke", rl.RevokeIP, nil, false, withActor(p.op)))
+	mux.Handle(RevokePath, p.perIP("revoke", rl.RevokeIP, tooManyJSON, withActor(p.op)))
 	mux.Handle(LogoutPath, p.logout(p.op))
 	mux.Handle(JWKSPath, cacheFor(jwksMaxAge, p.op))
 	mux.Handle("/", p.op)
