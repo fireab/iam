@@ -17,8 +17,9 @@ import (
 // ErrNotFound is returned when no Tenant matches.
 var ErrNotFound = errors.New("tenancy: tenant not found")
 
-// Tenant is a customer organization. M1 has one seeded Tenant; full
-// tenancy (policies, Memberships, isolation) arrives in M2.
+// Tenant is a customer organization. Accounts are global and reach a
+// Tenant through a Membership (ADR 0002); every tenant table is isolated
+// by row-level security (docs/05 §3).
 type Tenant struct {
 	ID   uuid.UUID
 	Slug string
@@ -27,8 +28,9 @@ type Tenant struct {
 
 var slugPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
-// CreateTenant creates a Tenant in tx and writes the tenant.created audit
-// event on the new Tenant's chain.
+// CreateTenant creates a Tenant and its (empty) Policy row in tx, which
+// must be platform-scoped, and writes the tenant.created audit event on the
+// new Tenant's chain.
 func CreateTenant(ctx context.Context, tx pgx.Tx, slug, name string, by audit.Actor) (Tenant, error) {
 	if !slugPattern.MatchString(slug) || name == "" {
 		return Tenant{}, fmt.Errorf("tenancy: slug must be lowercase letters, digits and inner hyphens (1–63), name is required")
@@ -36,6 +38,9 @@ func CreateTenant(ctx context.Context, tx pgx.Tx, slug, name string, by audit.Ac
 	row, err := dbgen.New(tx).InsertTenant(ctx, dbgen.InsertTenantParams{ID: uuid.Must(uuid.NewV7()), Slug: slug, Name: name})
 	if err != nil {
 		return Tenant{}, fmt.Errorf("tenancy: insert: %w", err)
+	}
+	if err := dbgen.New(tx).InsertTenantPolicy(ctx, row.ID); err != nil {
+		return Tenant{}, fmt.Errorf("tenancy: insert policy: %w", err)
 	}
 	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
 		TenantID: &row.ID, Action: "tenant.created", TargetType: "tenant", TargetID: &row.ID, Result: audit.Success,

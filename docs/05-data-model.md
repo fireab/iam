@@ -171,10 +171,13 @@ CREATE TABLE tenants (
   updated_at    timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE tenant_policies (
+-- RLS on tenants keys on id: a tenant-scoped transaction sees only its Tenant.
+
+CREATE TABLE tenant_policies (            -- one row per Tenant, written with it
   tenant_id   uuid PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
   version     int   NOT NULL DEFAULT 1,
-  policy      jsonb NOT NULL,             -- schema in 06-policy.md; validated in app
+  policy      jsonb NOT NULL DEFAULT '{}' -- schema in 06-policy.md (M3); validated in app
+              CHECK (jsonb_typeof(policy) = 'object'),
   updated_by  uuid,
   updated_at  timestamptz NOT NULL DEFAULT now()
 );
@@ -188,12 +191,13 @@ CREATE TABLE memberships (
   status      membership_status NOT NULL DEFAULT 'pending',
   attributes  jsonb NOT NULL DEFAULT '{}',   -- Tenant Attribute values, validated against defs
   added_by    uuid,                          -- account or client id
-  added_via   text NOT NULL,                 -- 'invitation' | 'api' | 'platform_admin'
+  added_via   text NOT NULL                  -- 'invitation' | 'api' | 'platform_admin' | 'seed' | 'migration'
+              CHECK (added_via IN ('invitation','api','platform_admin','seed','migration')),
   created_at  timestamptz NOT NULL DEFAULT now(),
   updated_at  timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (tenant_id, account_id)
+  CONSTRAINT memberships_tenant_account UNIQUE (tenant_id, account_id)
 );
-CREATE INDEX ON memberships (account_id);
+CREATE INDEX memberships_account ON memberships (account_id);
 CREATE INDEX memberships_attr_gin ON memberships USING gin (attributes jsonb_path_ops);
 
 CREATE TYPE attr_type AS ENUM ('string','number','bool','enum','date');
@@ -290,8 +294,9 @@ CREATE TABLE tenant_client_enablements (
   client_id   uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
   enabled     boolean NOT NULL DEFAULT true,
   updated_at  timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (tenant_id, client_id)
+  CONSTRAINT tenant_client_enablements_pkey PRIMARY KEY (tenant_id, client_id)
 );
+CREATE INDEX tenant_client_enablements_client ON tenant_client_enablements (client_id);
 
 -- Service Client allowed Management API scopes & onboarding subset
 CREATE TABLE service_client_settings (
@@ -589,12 +594,20 @@ CREATE POLICY tenant_isolation ON memberships
 ```
 
 An unset scope or tenant matches nothing, and `WITH CHECK` stops a Tenant
-from writing another Tenant's rows. The application sets both with
+from writing another Tenant's rows. The `tenants` table carries the same policy
+on `id`. RLS applies per table, so every `audit_events` partition gets the
+policy too (`audit_restrict_grants()`, run whenever the worker creates one).
+A guard test (`internal/platform/db/rls_guard_test.go`) fails if any table or
+partition with a `tenant_id` column lacks RLS enabled, forced and the
+`tenant_isolation` policy. Migration 00012 made every Account that held a Grant
+an active Member (`added_via = 'migration'`, uuid v7 stamped with the first
+Grant's time) of that Grant's Tenant; Accounts without a Grant get no
+Membership from it (`iam seed` adds the dev ones). The application sets both with
 `set_config(..., true)` (parameterised `SET LOCAL`) through
 `db.Pool.InTenantTx`, `InAccountTx` and `InPlatformTx`.
 
 - `account` scope (account portal, login) is limited in the app layer to rows of the signed-in Account.
-- `platform` scope is set only by the Platform console / worker code paths, which are audited, and for reads of global configuration that no Tenant owns on the protocol path (Clients and signing keys during authorize/token, before an Active Tenant is known). Those tables have no tenant RLS in M1; M2 revisits Client reads when Tenant Clients get ownership rules.
+- `platform` scope is set only by the Platform console / worker code paths, which are audited, and for reads of global configuration that no Tenant owns on the protocol path (Clients and signing keys during authorize/token, before an Active Tenant is known). Those tables have no tenant RLS. Decided in M2 (123ru7v3k74): `clients` keeps no tenant RLS, because the protocol path must read a Client before any Tenant is known; a Tenant Client's ownership (`owner_tenant_id`) and a Platform Client's per-Tenant enablement (`tenant_client_enablements`, which has RLS) are enforced in the app (Platform vs Tenant Clients, M2). The RLS guard test lists `clients` as its one recorded exemption.
 - Database roles: `iam_app` (RLS enforced; no UPDATE/DELETE on `audit_events`), `iam_worker` (same plus the purge jobs), `iam_migrator` (DDL). The application never connects as a superuser or as the table owner. `serve`/`worker` use `IAM_DB_URL` (app role) and `iam migrate` uses `IAM_MIGRATE_DB_URL` (migrator). The dev stack creates `iam_app` in `deploy/compose/postgres-init/`; production roles are provisioned with the production deployment (M8).
 - A tenant-scoped API listing users **joins through `memberships`** (which RLS filters) to `accounts`, so a Tenant never sees Accounts that are not its Members.
 
