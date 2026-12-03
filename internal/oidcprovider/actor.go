@@ -7,13 +7,21 @@ import (
 	"net/netip"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/clients"
 )
 
-type actorKey struct{}
+type (
+	actorKey           struct{}
+	secretTransportKey struct{}
+)
 
 // withRequestActor puts the request's IP and user agent in the context,
 // so storage methods (which zitadel/oidc calls with the context only) can
 // audit them.
+//
+// It also records where a client secret was presented (Basic header or
+// form body), which zitadel/oidc does not pass on, so the authenticator can
+// hold each Client to its registered method.
 func withRequestActor(r *http.Request) *http.Request {
 	a := audit.Actor{Type: audit.ActorAccount, UserAgent: r.UserAgent()}
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
@@ -21,7 +29,20 @@ func withRequestActor(r *http.Request) *http.Request {
 			a.IP = &ip
 		}
 	}
-	return r.WithContext(context.WithValue(r.Context(), actorKey{}, a))
+	ctx := context.WithValue(r.Context(), actorKey{}, a)
+	if _, _, ok := r.BasicAuth(); ok {
+		ctx = context.WithValue(ctx, secretTransportKey{}, clients.SecretInBasicHeader)
+	} else if r.PostFormValue("client_secret") != "" { // parses the form; the copy below keeps it
+		ctx = context.WithValue(ctx, secretTransportKey{}, clients.SecretInFormBody)
+	}
+	return r.WithContext(ctx)
+}
+
+// secretTransport is where the request's client secret was presented, or
+// "" when withRequestActor did not see one.
+func secretTransport(ctx context.Context) clients.SecretTransport {
+	t, _ := ctx.Value(secretTransportKey{}).(clients.SecretTransport)
+	return t
 }
 
 // requestActor returns the actor put in the context by withRequestActor.

@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +32,7 @@ import (
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/ratelimit"
 	"github.com/fireab/iam/internal/session"
+	"github.com/fireab/iam/internal/token"
 )
 
 // Paths of the login UI (docs/03 §2: /login/*).
@@ -56,12 +56,9 @@ const (
 	actionLoginFailed    = "login.failed"
 )
 
-// amrPassword is the AMR value of a password login (RFC 8176), and
-// acrPassword its assurance level (docs/03 §7: single factor).
-const (
-	amrPassword = "pwd"
-	acrPassword = "urn:iam:acr:pwd" // #nosec G101 -- an ACR identifier (docs/03 §7), not a credential
-)
+// amrPassword is the AMR value of a password login (RFC 8176); its acr is
+// token.ACRPassword.
+const amrPassword = "pwd"
 
 //go:embed templates/*.html
 var templateFS embed.FS
@@ -424,7 +421,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 	now := time.Now()
 	sessionID := uuid.Must(uuid.NewV7())
 	redirect, err := l.cfg.Requests.CompleteLogin(ctx, v.ar.ID, oidcprovider.Login{
-		Subject: identity.Subject(accountID), SessionID: sessionID, AuthTime: now, AMR: []string{amrPassword}, ACR: acrPassword,
+		Subject: identity.Subject(accountID), SessionID: sessionID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
 	})
 	if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
 		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
@@ -435,11 +432,11 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 		return
 	}
 	var sess session.Session
-	var token string
+	var cookieValue string
 	err = l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		var err error
-		sess, token, err = l.cfg.Sessions.Create(ctx, tx, session.New{
-			ID: sessionID, AccountID: accountID, AuthTime: now, AMR: []string{amrPassword}, ACR: acrPassword,
+		sess, cookieValue, err = l.cfg.Sessions.Create(ctx, tx, session.New{
+			ID: sessionID, AccountID: accountID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
 			UserAgent: actor.UserAgent, IP: actor.IP,
 		})
 		if err != nil {
@@ -463,8 +460,8 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 		l.serverError(v.w, v.r, v.lc, "create session", err)
 		return
 	}
-	l.cfg.Sessions.Cache(ctx, token, sess)
-	http.SetCookie(v.w, session.Cookie(token, sess.ExpiresAt))
+	l.cfg.Sessions.Cache(ctx, cookieValue, sess)
+	http.SetCookie(v.w, session.Cookie(cookieValue, sess.ExpiresAt))
 	l.redirect(v, redirect)
 }
 
@@ -474,7 +471,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 // it answered.
 func (l *Login) reuseSession(v view) bool {
 	c, err := v.r.Cookie(session.CookieName)
-	if err != nil || slices.Contains(v.ar.Prompt, "login") {
+	if err != nil || v.ar.PromptLogin() {
 		return false
 	}
 	ctx := v.r.Context()

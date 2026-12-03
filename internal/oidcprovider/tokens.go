@@ -119,7 +119,9 @@ func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bo
 	if err != nil {
 		return "", serverError(ctx, "authorize grant", err)
 	}
-	// The tokens of this exchange are built from ar next (tenant_id).
+	// The tokens of this exchange are built from ar next: tenant_id comes
+	// from here (not stored with the request; GetPrivateClaimsFromRequest
+	// refuses a token without it).
 	ar.TenantID = *c.OwnerTenantID
 	return refresh, nil
 }
@@ -139,10 +141,15 @@ func refreshError(ctx context.Context, err error) error {
 
 // GetPrivateClaimsFromRequest adds the access token claims the library
 // does not set (token.AccessTokenClaims).
-func (s *Storage) GetPrivateClaimsFromRequest(_ context.Context, req op.TokenRequest, _ []string) (map[string]any, error) {
+func (s *Storage) GetPrivateClaimsFromRequest(ctx context.Context, req op.TokenRequest, _ []string) (map[string]any, error) {
 	var sc token.SessionClaims
 	if sb, ok := req.(sessionBound); ok {
 		sc = sb.sessionClaims()
+		// tenant_id is mandatory (docs/03 §7): an AuthRequest gets it from
+		// authorize() during the code exchange, a refresh from its Grant.
+		if sc.TenantID == uuid.Nil {
+			return nil, serverError(ctx, "token claims", errors.New("no tenant for the token"))
+		}
 	}
 	return token.AccessTokenClaims(sc, req.GetScopes()), nil
 }

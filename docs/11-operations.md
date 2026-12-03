@@ -99,7 +99,7 @@ SAMPLE_RP_CLIENT_SECRET=... make sample-rp
 **Conformance suite** (OpenID Foundation, **Basic OP** plan, `oidcc-basic-certification-test-plan[server_metadata=discovery][client_registration=static_client]`). `deploy/conformance/run.sh` (`make conformance`) runs it against a throwaway stack, Compose project `iam-conformance` with its own in-memory database (the dev stack is untouched):
 
 - The IAM runs behind Caddy as `https://iam.conformance.test` (self-signed). The suite (pinned release, `SUITE_REF` in `run.sh` and the image tags in `compose.yml`) is `https://localhost.emobix.co.uk:8443`. Both names resolve inside the Compose network only; the host needs no `/etc/hosts` change.
-- `iam seed --conformance <redirect URI>` creates the Clients `conformance-1`, `conformance-2` and `conformance-post` and the Account `conformance@example.com`, with fresh secrets on every run. It prints them as JSON, and the runner puts them into the suite's configuration (`basic-op.json` is a template). They never touch the repository.
+- `iam seed --conformance <redirect URI>` creates the Clients `conformance-1`, `conformance-2` (`client_secret_basic`) and `conformance-post` (`client_secret_post`) and the Account `conformance@example.com`, with fresh secrets on every run. It prints them as JSON, and the runner puts them into the suite's configuration (`basic-op.json` is a template). They never touch the repository.
 - The suite's headless browser signs in through the real login pages: the `browser` tasks in `basic-op.json` fill in the identifier and password forms.
 - CI runs it on every push and pull request (job `conformance`, after lint and tests). Any unexpected failure, warning or skip fails the build. Intended deviations are listed with a reason in `expected-failures.json` and `expected-skips.json`.
 
@@ -114,18 +114,17 @@ KEEP=1 make conformance         # leave the stack up afterwards
 - With `KEEP=1`, open https://localhost.emobix.co.uk:8443 (accept the self-signed certificate), then *View all logs*: every module's log, the failing condition and the HTTP exchanges. Stop the stack with `docker compose -p iam-conformance -f deploy/conformance/compose.yml down -v`.
 - `deploy/conformance/results/` holds the exported plan (a zip of the JSON logs, also the CI artifact `conformance-basic-op`), `seed.log`, and on failure `stack.log` (IAM and TLS proxy logs). The logs contain the throwaway Clients' secrets: they are only valid for that run.
 - A new failure: read the failing condition in the module log, fix the IAM, and rerun. A deliberate deviation goes into `expected-failures.json` with the module, the condition and a comment that cites the design doc.
-- To move to a newer suite release, change `SUITE_REF` and both image tags together.
+- To move to a newer suite release, change `SUITE_REF`, both image tags and `scripts.sha256` together (the runner refuses scripts whose checksum differs).
 
 **Known deviations** (all intended, each listed with its reason in `expected-failures.json` / `expected-skips.json`):
 
 | Module | Result | Why |
 |---|---|---|
 | `oidcc-ensure-request-without-nonce-succeeds-for-code-flow` | failure | `nonce` is required with `openid` (docs/08 §1.3) |
-| `oidcc-server-client-secret-post` | failure | `client_secret_post` is not offered (docs/08 §1.7) |
 | `oidcc-server` | warning | `tenant_id` in the ID token (ADR 0003) |
 | `oidcc-scope-profile` | warning | Accounts hold only some profile claims |
 | `oidcc-claims-essential` | warning | no `claims` request parameter |
 | `oidcc-codereuse-30seconds` | warning | a replayed code is refused, but its access token is not revoked (10 min TTL) |
 | `oidcc-scope-address`, `-phone`, `-all`, unsigned request object | skipped | not supported, not advertised |
 
-The conformance Clients are the only ones registered with `pkce_optional` (docs/08 §1.1), because the plan sends no PKCE; `oidcc-ensure-request-with-valid-pkce-succeeds` covers PKCE.
+The conformance Clients are the only ones registered with `pkce_optional` (ADR 0007), because the plan sends no PKCE; `oidcc-ensure-request-with-valid-pkce-succeeds` covers PKCE.

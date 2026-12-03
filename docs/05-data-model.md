@@ -242,8 +242,8 @@ CREATE TABLE clients (
   name                 text NOT NULL,
   first_party          boolean NOT NULL DEFAULT false,   -- only Platform Admin may set
   development          boolean NOT NULL DEFAULT false,   -- may register http://localhost / 127.0.0.1 / [::1] redirect URIs
-  pkce_optional        boolean NOT NULL DEFAULT false,   -- confidential only (CHECK): may omit PKCE, docs/08 §1.1
-  token_endpoint_auth  text NOT NULL,           -- none | private_key_jwt | client_secret_basic
+  pkce_optional        boolean NOT NULL DEFAULT false,   -- confidential only (CHECK): may omit PKCE, ADR 0007
+  token_endpoint_auth  text NOT NULL,           -- none | private_key_jwt | client_secret_basic | client_secret_post
   backchannel_logout_uri text,
   post_logout_redirect_uris text[] NOT NULL DEFAULT '{}',
   audience             text,                    -- for APIs: identifier used as aud
@@ -256,7 +256,7 @@ CREATE TABLE clients (
   CHECK (type <> 'service' OR owner = 'tenant'),
   CHECK (client_id ~ '^[A-Za-z0-9._-]{3,64}$'),
   CHECK ((type = 'public' AND token_endpoint_auth = 'none') OR
-         (type <> 'public' AND token_endpoint_auth IN ('private_key_jwt','client_secret_basic')))
+         (type <> 'public' AND token_endpoint_auth IN ('private_key_jwt','client_secret_basic','client_secret_post')))
 );
 -- Triggers: any UPDATE of clients sets version = old + 1; inserting,
 -- changing or deleting client_redirect_uris / client_jwks rows touches the

@@ -53,8 +53,8 @@ paths:
         no request objects, `claims_supported` listing every claim we issue,
         `acr_values_supported` the levels a login can reach today
         (`urn:iam:acr:pwd`).
-        Endpoints that are still planned (revocation, end session,
-        introspection) are left out.
+        Revocation and end session are advertised; introspection (planned,
+        opt-in per Client) is left out.
       x-status: implemented
       security: []
       responses:
@@ -76,7 +76,7 @@ paths:
                 response_modes_supported: [query]
                 grant_types_supported: [authorization_code, refresh_token]
                 code_challenge_methods_supported: [S256]
-                token_endpoint_auth_methods_supported: [none, client_secret_basic, private_key_jwt]
+                token_endpoint_auth_methods_supported: [none, client_secret_basic, client_secret_post, private_key_jwt]
                 id_token_signing_alg_values_supported: [ES256]
                 scopes_supported: [openid, profile, email, offline_access]
                 subject_types_supported: [public]
@@ -172,7 +172,7 @@ paths:
             enum: [query]
         - name: prompt
           in: query
-          description: Space-separated `login`, `consent`, `select_account` or `none`. `login` always asks for credentials; `none` never shows a page (the IAM Session, or `login_required`).
+          description: Space-separated `login`, `consent`, `select_account` or `none`. `login` always asks for credentials; `none` never shows a sign-in form (the IAM Session answers, or the browser goes back with `login_required`; an expired request still gets the error page).
           schema:
             type: string
           example: login
@@ -333,11 +333,15 @@ paths:
         revokes the whole Grant and its tokens and emits
         `security.refresh_reuse_detected` (docs/04 F5). Access tokens are JWTs
         with `typ: at+jwt` (RFC 9068), 10 minutes, `aud` = client_id, and the
-        claims `scope`, `sid`, `auth_time`, `amr`. ID tokens last 5 minutes.
+        claims `scope`, `tenant_id`, `sid`, `auth_time`, `amr`, `acr`. ID
+        tokens last 5 minutes and carry `tenant_id` too. A Client
+        authenticates with the method it is registered with; a secret in the
+        other place (Basic header vs form body) is `invalid_client`.
         Responses carry `Cache-Control: no-store`.
       x-status: implemented
       security:
         - clientSecretBasic: []
+        - clientSecretPost: []
         - privateKeyJWT: []
         - publicClient: []
       requestBody:
@@ -445,6 +449,7 @@ paths:
       x-status: implemented
       security:
         - clientSecretBasic: []
+        - clientSecretPost: []
         - privateKeyJWT: []
         - publicClient: []
       requestBody:
@@ -462,7 +467,10 @@ paths:
                   enum: [refresh_token, access_token]
                 client_id:
                   type: string
-                  description: For public Clients (no other authentication).
+                  description: For public Clients (no other authentication), or with `client_secret`.
+                client_secret:
+                  type: string
+                  description: Only for a client_secret_post Client.
             example:
               token: rt1.AZoi3...Q.h1V0...
               token_type_hint: refresh_token
@@ -774,6 +782,14 @@ components:
       type: http
       scheme: basic
       description: client_secret_basic (docs/08 §1.7). Client ID and secret form-urlencoded, then Basic.
+    clientSecretPost:
+      type: apiKey
+      in: query
+      name: client_secret
+      description: |
+        client_secret_post (RFC 6749 §2.3.1, docs/08 §1.7): `client_id` and
+        `client_secret` in the form body. Only for Clients registered with
+        this method.
     privateKeyJWT:
       type: apiKey
       in: query
@@ -843,7 +859,7 @@ components:
     CodeChallenge:
       name: code_challenge
       in: query
-      description: BASE64URL(SHA-256(code_verifier)), RFC 7636. Required unless the Client is confidential and registered with `pkce_optional` (docs/08 §1.1).
+      description: BASE64URL(SHA-256(code_verifier)), RFC 7636. Required unless the Client is confidential and registered with `pkce_optional` (ADR 0007).
       schema:
         type: string
         minLength: 43
@@ -1135,6 +1151,9 @@ components:
           type: string
         client_id:
           type: string
+        client_secret:
+          type: string
+          description: Only for a client_secret_post Client.
         client_assertion:
           type: string
         client_assertion_type:

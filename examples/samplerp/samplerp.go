@@ -129,8 +129,12 @@ func (a *App) Handler() http.Handler {
 
 func (a *App) home(w http.ResponseWriter, r *http.Request) {
 	data := map[string]any{"Issuer": a.cfg.Issuer}
-	if s := a.session(r); s != nil && s.idToken != "" {
-		data["Claims"], data["Userinfo"] = pretty(s.claims), pretty(s.userinfo)
+	if s := a.session(r); s != nil {
+		a.mu.Lock()
+		if s.idToken != "" {
+			data["Claims"], data["Userinfo"] = pretty(s.claims), pretty(s.userinfo)
+		}
+		a.mu.Unlock()
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -160,23 +164,16 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 // callback finishes the flow: state, code exchange, ID token, userinfo.
 func (a *App) callback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	s := a.session(r)
 	q := r.URL.Query()
+	s, nonce, verifier, ok := a.claimPending(r, q.Get("state"))
 	switch {
-	case s == nil || s.state == "" || time.Since(s.started) > pendingTTL:
-		a.fail(w, r, "no pending login", nil)
-		return
-	case q.Get("state") != s.state:
-		a.fail(w, r, "state mismatch", nil)
+	case !ok:
+		a.fail(w, r, "no pending login for this state", nil)
 		return
 	case q.Get("error") != "":
 		a.fail(w, r, "authorization failed: "+q.Get("error"), errors.New(q.Get("error_description")))
 		return
 	}
-	a.mu.Lock()
-	nonce, verifier := s.nonce, s.verifier
-	s.state, s.nonce, s.verifier = "", "", "" // one use
-	a.mu.Unlock()
 
 	tok, err := a.exchange(ctx, q.Get("code"), verifier)
 	if err != nil {
@@ -205,14 +202,19 @@ func (a *App) callback(w http.ResponseWriter, r *http.Request) {
 
 // logout forgets the local session and asks the provider to end its one.
 func (a *App) logout(w http.ResponseWriter, r *http.Request) {
-	s := a.session(r)
+	var idToken string
+	if s := a.session(r); s != nil {
+		a.mu.Lock()
+		idToken = s.idToken
+		a.mu.Unlock()
+	}
 	a.drop(w, r)
-	if s == nil || s.idToken == "" {
+	if idToken == "" {
 		http.Redirect(w, r, a.cfg.BaseURL+"/", http.StatusSeeOther)
 		return
 	}
 	q := url.Values{
-		"id_token_hint":            {s.idToken},
+		"id_token_hint":            {idToken},
 		"client_id":                {a.cfg.ClientID},
 		"post_logout_redirect_uri": {a.cfg.BaseURL + "/"},
 	}
@@ -343,6 +345,26 @@ func (a *App) fail(w http.ResponseWriter, r *http.Request, msg string, err error
 	http.Error(w, msg, http.StatusBadRequest)
 }
 
+// claimPending checks the callback's state against the browser's pending
+// login and consumes it (one use), under the lock so two callbacks cannot
+// both pass. It returns the nonce and PKCE verifier of that login.
+func (a *App) claimPending(r *http.Request, state string) (s *browserSession, nonce, verifier string, ok bool) {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return nil, "", "", false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s = a.sessions[c.Value]
+	if s == nil || s.state == "" || state != s.state || time.Since(s.started) > pendingTTL {
+		return nil, "", "", false
+	}
+	nonce, verifier = s.nonce, s.verifier
+	s.state, s.nonce, s.verifier = "", "", ""
+	return s, nonce, verifier, true
+}
+
+// session returns the browser's session. Read its fields under a.mu.
 func (a *App) session(r *http.Request) *browserSession {
 	c, err := r.Cookie(cookieName)
 	if err != nil {

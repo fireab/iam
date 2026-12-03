@@ -18,8 +18,9 @@ import (
 // Conformance Clients and Account for the OpenID Foundation conformance
 // suite's Basic OP plan (docs/12-plan.md M1; runbook in docs/11 §8). The
 // suite needs two Clients ("client" and "client2", the second to check that
-// codes and refresh tokens are bound to their Client) and a third for its
-// client_secret_post module.
+// codes and refresh tokens are bound to their Client), both
+// client_secret_basic, and a client_secret_post one for its module of that
+// name.
 const (
 	ConformanceClient     = "conformance-1"
 	ConformanceClient2    = "conformance-2"
@@ -57,10 +58,16 @@ func Conformance(ctx context.Context, pool *db.Pool, redirectURI string) (Confor
 		if err != nil {
 			return fmt.Errorf("seed: conformance needs the dev Tenant: %w", err)
 		}
-		for id, secret := range map[string]*string{
-			ConformanceClient: &out.ClientSecret, ConformanceClient2: &out.Client2Secret, ConformanceClientPost: &out.PostClientSecret,
+		for _, c := range []struct {
+			id     string
+			method clients.AuthMethod
+			secret *string
+		}{
+			{ConformanceClient, clients.AuthClientSecretBasic, &out.ClientSecret},
+			{ConformanceClient2, clients.AuthClientSecretBasic, &out.Client2Secret},
+			{ConformanceClientPost, clients.AuthClientSecretPost, &out.PostClientSecret},
 		} {
-			if *secret, err = conformanceClient(ctx, tx, t.ID, id, redirectURI, by); err != nil {
+			if *c.secret, err = conformanceClient(ctx, tx, t.ID, c.id, c.method, redirectURI, by); err != nil {
 				return err
 			}
 		}
@@ -98,14 +105,15 @@ func Conformance(ctx context.Context, pool *db.Pool, redirectURI string) (Confor
 	return out, nil
 }
 
-// conformanceClient creates one confidential client_secret_basic Client, or
+// conformanceClient creates one confidential Client with a secret method, or
 // gives the existing one a new secret, and returns the secret.
-func conformanceClient(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, clientID, redirectURI string, by audit.Actor) (string, error) {
+func conformanceClient(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, clientID string, method clients.AuthMethod, redirectURI string, by audit.Actor) (string, error) {
 	existing, err := clients.Lookup(ctx, tx, clientID)
 	switch {
 	case err == nil:
-		if len(existing.RedirectURIs) != 1 || existing.RedirectURIs[0] != redirectURI {
-			return "", fmt.Errorf("seed: client %s is registered for %v, not %s", clientID, existing.RedirectURIs, redirectURI)
+		if len(existing.RedirectURIs) != 1 || existing.RedirectURIs[0] != redirectURI || existing.AuthMethod != method {
+			return "", fmt.Errorf("seed: client %s is registered as %s for %v, not %s for %s",
+				clientID, existing.AuthMethod, existing.RedirectURIs, method, redirectURI)
 		}
 		return clients.ResetSecret(ctx, tx, existing, by)
 	case !errors.Is(err, clients.ErrNotFound):
@@ -113,8 +121,8 @@ func conformanceClient(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, clien
 	}
 	_, secret, err := clients.Create(ctx, tx, clients.NewClient{
 		ClientID: clientID, Name: "OpenID conformance " + clientID, Type: clients.TypeConfidential,
-		AuthMethod: clients.AuthClientSecretBasic, OwnerTenantID: &tenantID, Development: true,
-		// The Basic OP plan sends no PKCE (docs/08 §1.1 allows the opt-out
+		AuthMethod: method, OwnerTenantID: &tenantID, Development: true,
+		// The Basic OP plan sends no PKCE (ADR 0007 allows the opt-out
 		// for confidential Clients only).
 		PKCEOptional:  true,
 		AllowedScopes: []string{"openid", "profile", "email", "offline_access"},

@@ -11,8 +11,12 @@ import (
 	"strings"
 	"time"
 
+	goredis "github.com/redis/go-redis/v9"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
+
+	"github.com/fireab/iam/internal/platform/redis"
+	"github.com/fireab/iam/internal/token"
 )
 
 // Protocol endpoint paths (docs/03 §2), relative to the issuer.
@@ -76,7 +80,7 @@ func NewProvider(cfg ProviderConfig, s *Storage) (*Provider, error) {
 		CryptoKey:                cfg.CryptoKey,
 		DefaultLogoutRedirectURI: LoggedOutPath,
 		CodeMethodS256:           true,
-		AuthMethodPost:           false, // docs/08 §1.7: client_secret_basic or private_key_jwt
+		AuthMethodPost:           true, // docs/08 §1.7; each Client is held to its registered method
 		AuthMethodPrivateKeyJWT:  true,
 		GrantTypeRefreshToken:    true,
 		RequestObjectSupported:   false,
@@ -161,7 +165,7 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 
 // claimsSupported are the claims this provider can return (docs/03 §7).
 var claimsSupported = []string{
-	"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "acr", "amr", "sid", "azp", "at_hash",
+	"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "acr", "amr", "sid", "azp", "at_hash", "tenant_id",
 	"name", "given_name", "family_name", "locale", "picture", "updated_at", "email", "email_verified",
 }
 
@@ -173,7 +177,7 @@ func (p *Provider) discoveryConfig(ctx context.Context) *oidc.DiscoveryConfigura
 	d.ClaimsSupported = claimsSupported
 	// Only what a login can achieve today: password (docs/03 §7); mfa and
 	// phr arrive with the second factors (M4).
-	d.ACRValuesSupported = []string{"urn:iam:acr:pwd"}
+	d.ACRValuesSupported = []string{token.ACRPassword}
 	d.ResponseTypesSupported = []string{string(oidc.ResponseTypeCode)}
 	d.ResponseModesSupported = []string{string(oidc.ResponseModeQuery)}
 	d.GrantTypesSupported = []oidc.GrantType{oidc.GrantTypeCode, oidc.GrantTypeRefreshToken}
@@ -201,6 +205,20 @@ func (p *Provider) CompleteLogin(ctx context.Context, authRequestID string, l Lo
 	return op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), authRequestID), nil
 }
 
+// pendingOnly maps a lookup of an AuthRequest for the login UI: unknown,
+// expired and completed ones are all ErrLoginRequestNotFound.
+func pendingOnly(ar *authRequest, err error) error {
+	switch {
+	case errors.Is(err, errAuthRequestNotFound), errors.Is(err, ErrLoginRequestNotFound):
+		return ErrLoginRequestNotFound
+	case err != nil:
+		return err
+	case ar.Done():
+		return ErrLoginRequestNotFound
+	}
+	return nil
+}
+
 // ErrLoginRequestNotFound is returned for an unknown, expired or already
 // completed AuthRequest.
 var ErrLoginRequestNotFound = errors.New("oidcprovider: sign-in request not found, expired or already used")
@@ -221,14 +239,15 @@ type LoginRequest struct {
 // PromptNone reports whether the request forbids any interaction.
 func (l LoginRequest) PromptNone() bool { return slices.Contains(l.Prompt, oidc.PromptNone) }
 
+// PromptLogin reports whether the request asks for credentials even when
+// the browser has an IAM Session.
+func (l LoginRequest) PromptLogin() bool { return slices.Contains(l.Prompt, oidc.PromptLogin) }
+
 // LoginRequest returns a pending AuthRequest for the login UI. A completed
 // one is not offered again.
 func (p *Provider) LoginRequest(ctx context.Context, id string) (LoginRequest, error) {
 	ar, err := p.storage.requests.get(ctx, id)
-	if errors.Is(err, errAuthRequestNotFound) || (err == nil && ar.Done()) {
-		return LoginRequest{}, ErrLoginRequestNotFound
-	}
-	if err != nil {
+	if err = pendingOnly(ar, err); err != nil {
 		return LoginRequest{}, err
 	}
 	return LoginRequest{ID: ar.ID, ClientID: ar.ClientID, LoginHint: ar.LoginHint, UILocales: ar.UILocales,
@@ -239,14 +258,20 @@ func (p *Provider) LoginRequest(ctx context.Context, id string) (LoginRequest, e
 // (OIDC Core §3.1.2.6): the request is discarded and the browser goes back
 // to the Client's (already validated) redirect URI with login_required.
 func (p *Provider) LoginRequired(ctx context.Context, id string) (string, error) {
-	ar, err := p.storage.requests.get(ctx, id)
-	if errors.Is(err, errAuthRequestNotFound) || (err == nil && ar.Done()) {
-		return "", ErrLoginRequestNotFound
+	// Read and delete in one transaction, so a login completing at the same
+	// moment cannot lose its request after issuing a code.
+	var ar authRequest
+	err := p.storage.requests.update(ctx, id, func(cur *authRequest, remaining time.Duration) (time.Duration, error) {
+		if cur.Done() {
+			return 0, errAlreadyCompleted
+		}
+		ar = *cur
+		return remaining, nil
+	}, func(pipe goredis.Pipeliner) { pipe.Del(ctx, redis.AuthRequestKey(id)) })
+	if errors.Is(err, errAlreadyCompleted) {
+		err = ErrLoginRequestNotFound
 	}
-	if err != nil {
-		return "", err
-	}
-	if err := p.storage.requests.delete(ctx, id); err != nil {
+	if err = pendingOnly(&ar, err); err != nil {
 		return "", err
 	}
 	u, err := url.Parse(ar.RedirectURI)

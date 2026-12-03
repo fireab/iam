@@ -100,9 +100,11 @@ func (s *Storage) GetClientByClientID(ctx context.Context, clientID string) (op.
 	return client{c}, nil
 }
 
-// AuthorizeClientIDSecret checks client_secret_basic credentials.
+// AuthorizeClientIDSecret checks client_secret_basic and client_secret_post
+// credentials; where the secret came from is in the context
+// (withRequestActor), and must match the Client's method.
 func (s *Storage) AuthorizeClientIDSecret(ctx context.Context, clientID, secret string) error {
-	_, err := s.auth.Authenticate(ctx, clients.Credentials{ClientID: clientID, Secret: secret})
+	_, err := s.auth.Authenticate(ctx, clients.Credentials{ClientID: clientID, Secret: secret, SecretVia: secretTransport(ctx)})
 	if err != nil && !errors.Is(err, clients.ErrInvalidClient) {
 		return serverError(ctx, "authorize client", err)
 	}
@@ -137,11 +139,11 @@ func (s *Storage) CreateAuthRequest(ctx context.Context, r *oidc.AuthRequest, hi
 	if err != nil {
 		return nil, err
 	}
-	cc, ok := c.(client)
+	registered, ok := c.(client)
 	if !ok {
 		return nil, serverError(ctx, "client type", errors.New("unexpected client implementation"))
 	}
-	if err := checkBaseline(r, cc.c.PKCEOptional); err != nil {
+	if err := checkBaseline(r, registered.c.PKCEOptional); err != nil {
 		return nil, err
 	}
 	// Only scopes the Client is registered for, standard ones included (the

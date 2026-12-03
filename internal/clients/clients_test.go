@@ -265,11 +265,27 @@ func TestAuthenticateNoneAndSecret(t *testing.T) {
 	if c, err := auth.Authenticate(ctx, Credentials{ClientID: pub.ClientID}); err != nil || c.ID != pub.ID {
 		t.Fatalf("public: %v", err)
 	}
-	if c, err := auth.Authenticate(ctx, Credentials{ClientID: web.ClientID, Secret: secret}); err != nil || c.ID != web.ID {
+	if c, err := auth.Authenticate(ctx, Credentials{ClientID: web.ClientID, Secret: secret, SecretVia: SecretInBasicHeader}); err != nil || c.ID != web.ID {
 		t.Fatalf("right secret: %v", err)
 	}
+	// The secret must come where the Client's method says (Basic header).
+	if _, err := auth.Authenticate(ctx, Credentials{ClientID: web.ClientID, Secret: secret, SecretVia: SecretInFormBody}); !errors.Is(err, ErrInvalidClient) {
+		t.Fatalf("basic client, secret in the form body: %v", err)
+	}
+	if _, err := auth.Authenticate(ctx, Credentials{ClientID: web.ClientID, Secret: secret}); !errors.Is(err, ErrInvalidClient) {
+		t.Fatalf("basic client, unknown transport: %v", err)
+	}
+	postIn := publicClient(p+"-post", tenant)
+	postIn.Type, postIn.AuthMethod = TypeConfidential, AuthClientSecretPost
+	postClient, postSecret := create(t, d, postIn)
+	if c, err := auth.Authenticate(ctx, Credentials{ClientID: postClient.ClientID, Secret: postSecret, SecretVia: SecretInFormBody}); err != nil || c.ID != postClient.ID {
+		t.Fatalf("client_secret_post: %v", err)
+	}
+	if _, err := auth.Authenticate(ctx, Credentials{ClientID: postClient.ClientID, Secret: postSecret, SecretVia: SecretInBasicHeader}); !errors.Is(err, ErrInvalidClient) {
+		t.Fatalf("post client, secret in the Basic header: %v", err)
+	}
 	// A failed authentication returns no Client.
-	if c, err := auth.Authenticate(ctx, Credentials{ClientID: web.ClientID, Secret: "wrong"}); err == nil || c.ID != uuid.Nil {
+	if c, err := auth.Authenticate(ctx, Credentials{ClientID: web.ClientID, Secret: "wrong", SecretVia: SecretInBasicHeader}); err == nil || c.ID != uuid.Nil {
 		t.Fatalf("wrong secret returned %+v, %v", c, err)
 	}
 	for name, cr := range map[string]Credentials{
@@ -289,7 +305,7 @@ func TestAuthenticateNoneAndSecret(t *testing.T) {
 		_, err := tx.Exec(ctx, `UPDATE clients SET enabled = false WHERE id = $1`, web.ID)
 		return err
 	})
-	if _, err := auth.Authenticate(ctx, Credentials{ClientID: web.ClientID, Secret: secret}); !errors.Is(err, ErrInvalidClient) {
+	if _, err := auth.Authenticate(ctx, Credentials{ClientID: web.ClientID, Secret: secret, SecretVia: SecretInBasicHeader}); !errors.Is(err, ErrInvalidClient) {
 		t.Errorf("disabled client: %v", err)
 	}
 }
@@ -310,10 +326,10 @@ func TestChangesWriteAuditAndOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	auth, _ := NewAuthenticator(NewRegistry(d.Pool, nil), d.Pool, tokenEndpoint)
-	if _, err := auth.Authenticate(ctx, Credentials{ClientID: c.ClientID, Secret: oldSecret}); !errors.Is(err, ErrInvalidClient) {
+	if _, err := auth.Authenticate(ctx, Credentials{ClientID: c.ClientID, Secret: oldSecret, SecretVia: SecretInBasicHeader}); !errors.Is(err, ErrInvalidClient) {
 		t.Errorf("old secret after reset: %v", err)
 	}
-	if _, err := auth.Authenticate(ctx, Credentials{ClientID: c.ClientID, Secret: newSecret}); err != nil {
+	if _, err := auth.Authenticate(ctx, Credentials{ClientID: c.ClientID, Secret: newSecret, SecretVia: SecretInBasicHeader}); err != nil {
 		t.Errorf("new secret: %v", err)
 	}
 	_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
@@ -426,7 +442,7 @@ func TestAuthenticatePrivateKeyJWT(t *testing.T) {
 	if _, err := auth.Authenticate(ctx, Credentials{ClientID: c.ClientID, Assertion: sign(key, "k1", nil), AssertionType: "other"}); !errors.Is(err, ErrInvalidClient) {
 		t.Errorf("wrong assertion type: %v", err)
 	}
-	if _, err := auth.Authenticate(ctx, Credentials{ClientID: c.ClientID, Secret: "x"}); !errors.Is(err, ErrInvalidClient) {
+	if _, err := auth.Authenticate(ctx, Credentials{ClientID: c.ClientID, Secret: "x", SecretVia: SecretInBasicHeader}); !errors.Is(err, ErrInvalidClient) {
 		t.Errorf("jwt client with a secret: %v", err)
 	}
 }

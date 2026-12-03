@@ -7,14 +7,14 @@
 | **OAuth 2.0** (RFC 6749) | Authorization framework | ✅ |
 | **OAuth 2.1** (draft) rules | No implicit or password grant, PKCE everywhere, exact redirect URIs | ✅ |
 | **OAuth 2.0 Security BCP** (RFC 9700) | Hard security baseline | ✅ |
-| **PKCE** (RFC 7636), `S256` only | Code interception protection for every Client (a confidential Client may opt out, docs/08 §1.1) | ✅ |
+| **PKCE** (RFC 7636), `S256` only | Code interception protection for every Client (a confidential Client may opt out, ADR 0007) | ✅ |
 | **OpenID Connect Core 1.0** | Authentication, ID token, userinfo | ✅ |
 | **OIDC Discovery 1.0** | `/.well-known/openid-configuration` | ✅ |
 | **JWT** (RFC 7519), **JWS** (RFC 7515), **JWK/JWKS** (RFC 7517) | Token format and signing, published keys | ✅ |
 | **JWT access token profile** (RFC 9068) | Access token claims (`typ: at+jwt`) | ✅ |
 | **Token Introspection** (RFC 7662) | Opt-in immediate revocation checks | ✅ |
 | **Token Revocation** (RFC 7009) | Clients revoke refresh and access tokens | ✅ |
-| **Client authentication `private_key_jwt`** (RFC 7523) | Confidential and Service Clients | ✅ (`client_secret_basic` allowed, stored hashed) |
+| **Client authentication `private_key_jwt`** (RFC 7523) | Confidential and Service Clients | ✅ (`client_secret_basic` and `client_secret_post` allowed, stored hashed) |
 | **OIDC RP-Initiated Logout 1.0** | `end_session_endpoint` | ✅ |
 | **OIDC Back-Channel Logout 1.0** | Notify Clients when an IAM Session ends | ✅ |
 | **Authorization Server Metadata** (RFC 8414) | Same metadata at the OAuth well-known path | ✅ |
@@ -64,7 +64,7 @@ One issuer: `https://iam.example.com` (ADR 0003).
 | Type | Secret | Example | Auth method |
 |---|---|---|---|
 | `public` | none | SPA, mobile | PKCE only |
-| `confidential` | yes | Server-rendered web app | `private_key_jwt` (preferred) or `client_secret_basic` |
+| `confidential` | yes | Server-rendered web app | `private_key_jwt` (preferred), `client_secret_basic` or `client_secret_post` |
 | `service` | yes | Tenant backend, cron job | `private_key_jwt` or `client_secret_basic` |
 
 By owner: **Platform Client** (any Tenant that enables it) or **Tenant Client** (one Tenant). By trust: **First-party** (no consent screen) or **Third-party** (Consent required). Only Platform Admins set `first_party`.

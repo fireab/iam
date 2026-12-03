@@ -9,15 +9,6 @@
     "comment": "Deliberate: nonce is required whenever openid is requested (docs/08 \u00a71.3), stricter than OIDC Core for the code flow."
   },
   {
-    "test-name": "oidcc-server-client-secret-post",
-    "variant": "*",
-    "configuration-filename": "*",
-    "current-block": "",
-    "condition": "EnsureServerConfigurationSupportsClientSecretPost",
-    "expected-result": "failure",
-    "comment": "Deliberate: client_secret_post is not supported; confidential Clients use private_key_jwt or client_secret_basic (docs/08 \u00a71.7)."
-  },
-  {
     "test-name": "oidcc-server",
     "variant": "*",
     "configuration-filename": "*",

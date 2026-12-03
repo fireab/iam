@@ -18,6 +18,10 @@ type SessionClaims struct {
 	ACR       string
 }
 
+// ACRPassword is the acr of a password-only login (docs/03 §7: single
+// factor), the only level a login reaches until second factors (M4).
+const ACRPassword = "urn:iam:acr:pwd" // #nosec G101 -- an ACR identifier, not a credential
+
 // TenantClaim is the tenant_id of a Tenant: its ID with the ten_ prefix
 // (docs/05 §1).
 func TenantClaim(id uuid.UUID) string { return "ten_" + id.String() }

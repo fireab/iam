@@ -39,12 +39,20 @@ const (
 // AuthMethod is how a Client authenticates at the token endpoint.
 type AuthMethod string
 
-// The token endpoint authentication methods (docs/08 §1.7).
+// The token endpoint authentication methods (docs/08 §1.7). The two secret
+// methods differ only in where the secret travels (RFC 6749 §2.3.1): the
+// Basic header or the form body. A Client must use the one it registered.
 const (
 	AuthNone              AuthMethod = "none"
 	AuthPrivateKeyJWT     AuthMethod = "private_key_jwt"
 	AuthClientSecretBasic AuthMethod = "client_secret_basic"
+	AuthClientSecretPost  AuthMethod = "client_secret_post"
 )
+
+// UsesSecret reports whether the method authenticates with a shared secret.
+func (m AuthMethod) UsesSecret() bool {
+	return m == AuthClientSecretBasic || m == AuthClientSecretPost
+}
 
 // Errors returned by registration and lookup.
 var (
@@ -64,7 +72,7 @@ type Client struct {
 	Name          string     `json:"name"`
 	FirstParty    bool       `json:"first_party"`
 	Development   bool       `json:"development"`
-	// PKCEOptional lets a confidential Client omit PKCE (docs/08 §1.1).
+	// PKCEOptional lets a confidential Client omit PKCE (ADR 0007).
 	// Absent in older cache entries, which then keep PKCE required.
 	PKCEOptional           bool               `json:"pkce_optional,omitempty"`
 	AuthMethod             AuthMethod         `json:"auth_method"`
@@ -86,7 +94,8 @@ type NewClient struct {
 	FirstParty    bool       // only Platform Admins may set it
 	Development   bool       // allows http loopback redirect URIs
 	// PKCEOptional lets a confidential Client omit PKCE; public Clients
-	// always need it (docs/08 §1.1).
+	// always need it (ADR 0007). Like FirstParty, only Platform Admins may
+	// set it once the Management API exposes it (M5).
 	PKCEOptional bool
 	AuthMethod   AuthMethod
 	RedirectURIs []string
@@ -144,7 +153,7 @@ func Create(ctx context.Context, tx pgx.Tx, in NewClient, by audit.Actor) (Clien
 		}
 	}
 	var secret string
-	if in.AuthMethod == AuthClientSecretBasic {
+	if in.AuthMethod.UsesSecret() {
 		if secret, err = addSecret(ctx, q, row.ID); err != nil {
 			return Client{}, "", err
 		}
@@ -160,12 +169,11 @@ func Create(ctx context.Context, tx pgx.Tx, in NewClient, by audit.Actor) (Clien
 	return c, secret, nil
 }
 
-// ResetSecret replaces every secret of a client_secret_basic Client with a
-// new one, returned once, and writes the client.secret_reset audit event.
+// ResetSecret replaces every secret of a Client that uses one with a new one, returned once, and writes the client.secret_reset audit event.
 // Callers that hold the old secret stop working at once.
 func ResetSecret(ctx context.Context, tx pgx.Tx, c Client, by audit.Actor) (string, error) {
-	if c.AuthMethod != AuthClientSecretBasic {
-		return "", fmt.Errorf("clients: %s does not use client_secret_basic", c.ClientID)
+	if !c.AuthMethod.UsesSecret() {
+		return "", fmt.Errorf("clients: %s does not use a client secret", c.ClientID)
 	}
 	q := dbgen.New(tx)
 	if err := q.DeleteClientSecrets(ctx, c.ID); err != nil {
@@ -300,7 +308,7 @@ func load(ctx context.Context, q *dbgen.Queries, row dbgen.Client) (Client, erro
 // (M5), so none are accepted here yet.
 var authMethods = map[Type][]AuthMethod{
 	TypePublic:       {AuthNone},
-	TypeConfidential: {AuthPrivateKeyJWT, AuthClientSecretBasic},
+	TypeConfidential: {AuthPrivateKeyJWT, AuthClientSecretBasic, AuthClientSecretPost},
 }
 
 // normalizeAndValidate de-duplicates the URI lists, checks the NewClient
@@ -317,7 +325,7 @@ func (in *NewClient) normalizeAndValidate() ([]jose.JSONWebKey, error) {
 		errs = append(errs, fmt.Errorf("type %q cannot use auth method %q (docs/03 §4; service Clients come with the Management API)", in.Type, in.AuthMethod))
 	}
 	if in.PKCEOptional && in.Type != TypeConfidential {
-		errs = append(errs, errors.New("only confidential clients may make PKCE optional"))
+		errs = append(errs, errors.New("only confidential Clients may make PKCE optional (ADR 0007)"))
 	}
 	if len(in.RedirectURIs) == 0 {
 		errs = append(errs, errors.New("at least one redirect URI is required"))

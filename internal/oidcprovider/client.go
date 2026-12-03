@@ -43,6 +43,8 @@ func (c client) AuthMethod() oidc.AuthMethod {
 		return oidc.AuthMethodPrivateKeyJWT
 	case clients.AuthClientSecretBasic:
 		return oidc.AuthMethodBasic
+	case clients.AuthClientSecretPost:
+		return oidc.AuthMethodPost
 	default:
 		return oidc.AuthMethodNone
 	}

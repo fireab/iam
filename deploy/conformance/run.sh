@@ -12,7 +12,7 @@
 set -euo pipefail
 
 # The suite release the scripts and images come from (compose.yml pins the
-# images to the same one).
+# images to the same one; scripts.sha256 pins the scripts' contents).
 SUITE_REF=release-v5.3.4
 dir=$(cd "$(dirname "$0")" && pwd)
 compose=(docker compose -p iam-conformance -f "$dir/compose.yml")
@@ -23,6 +23,12 @@ if [[ ! -f "$scripts/.ref" || $(cat "$scripts/.ref") != "$SUITE_REF" ]]; then
   for f in run-test-plan.py conformance.py test_plan_parser.py requirements.txt; do
     curl -fsSL -o "$scripts/$f" "https://gitlab.com/openid/conformance-suite/-/raw/$SUITE_REF/scripts/$f"
   done
+  # A tag can move: run only the exact scripts reviewed for SUITE_REF.
+  if ! (cd "$scripts" && sha256sum --check --quiet "$dir/scripts.sha256"); then
+    rm -rf "$scripts"
+    echo "conformance scripts for $SUITE_REF do not match scripts.sha256" >&2
+    exit 1
+  fi
   # The runner loads client certificates for the mTLS profiles from here;
   # the Basic OP plan needs none.
   mkdir -p "$scripts/certs-keys"
