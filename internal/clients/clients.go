@@ -56,14 +56,17 @@ var (
 // Client is a registered OAuth Client: its configuration and public keys,
 // never its secrets. Values are cached in Redis; treat them as read-only.
 type Client struct {
-	ID                     uuid.UUID          `json:"id"`
-	ClientID               string             `json:"client_id"`
-	Version                int64              `json:"version"`
-	OwnerTenantID          *uuid.UUID         `json:"owner_tenant_id,omitempty"`
-	Type                   Type               `json:"type"`
-	Name                   string             `json:"name"`
-	FirstParty             bool               `json:"first_party"`
-	Development            bool               `json:"development"`
+	ID            uuid.UUID  `json:"id"`
+	ClientID      string     `json:"client_id"`
+	Version       int64      `json:"version"`
+	OwnerTenantID *uuid.UUID `json:"owner_tenant_id,omitempty"`
+	Type          Type       `json:"type"`
+	Name          string     `json:"name"`
+	FirstParty    bool       `json:"first_party"`
+	Development   bool       `json:"development"`
+	// PKCEOptional lets a confidential Client omit PKCE (docs/08 §1.1).
+	// Absent in older cache entries, which then keep PKCE required.
+	PKCEOptional           bool               `json:"pkce_optional,omitempty"`
 	AuthMethod             AuthMethod         `json:"auth_method"`
 	RedirectURIs           []string           `json:"redirect_uris"`
 	PostLogoutRedirectURIs []string           `json:"post_logout_redirect_uris"`
@@ -82,8 +85,11 @@ type NewClient struct {
 	OwnerTenantID *uuid.UUID // nil = Platform Client
 	FirstParty    bool       // only Platform Admins may set it
 	Development   bool       // allows http loopback redirect URIs
-	AuthMethod    AuthMethod
-	RedirectURIs  []string
+	// PKCEOptional lets a confidential Client omit PKCE; public Clients
+	// always need it (docs/08 §1.1).
+	PKCEOptional bool
+	AuthMethod   AuthMethod
+	RedirectURIs []string
 	// PostLogoutRedirectURIs follow the same rules as RedirectURIs.
 	PostLogoutRedirectURIs []string
 	AllowedScopes          []string
@@ -116,7 +122,7 @@ func Create(ctx context.Context, tx pgx.Tx, in NewClient, by audit.Actor) (Clien
 		ID: newID(), ClientID: in.ClientID, Owner: owner, OwnerTenantID: ownerTenant,
 		Type: in.Type, Name: in.Name, FirstParty: in.FirstParty, Development: in.Development,
 		TokenEndpointAuth: string(in.AuthMethod), PostLogoutRedirectUris: nonNil(in.PostLogoutRedirectURIs),
-		AllowedScopes: nonNil(in.AllowedScopes),
+		AllowedScopes: nonNil(in.AllowedScopes), PkceOptional: in.PKCEOptional,
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "clients_client_id_unique" {
@@ -270,7 +276,7 @@ func load(ctx context.Context, q *dbgen.Queries, row dbgen.Client) (Client, erro
 	}
 	c := Client{
 		ID: row.ID, ClientID: row.ClientID, Version: row.Version, Type: row.Type, Name: row.Name,
-		FirstParty: row.FirstParty, Development: row.Development, AuthMethod: AuthMethod(row.TokenEndpointAuth),
+		FirstParty: row.FirstParty, Development: row.Development, PKCEOptional: row.PkceOptional, AuthMethod: AuthMethod(row.TokenEndpointAuth),
 		RedirectURIs: uris, PostLogoutRedirectURIs: row.PostLogoutRedirectUris, AllowedScopes: row.AllowedScopes,
 		Enabled: row.Enabled,
 	}
@@ -309,6 +315,9 @@ func (in *NewClient) normalizeAndValidate() ([]jose.JSONWebKey, error) {
 	}
 	if !slices.Contains(authMethods[in.Type], in.AuthMethod) {
 		errs = append(errs, fmt.Errorf("type %q cannot use auth method %q (docs/03 §4; service Clients come with the Management API)", in.Type, in.AuthMethod))
+	}
+	if in.PKCEOptional && in.Type != TypeConfidential {
+		errs = append(errs, errors.New("only confidential clients may make PKCE optional"))
 	}
 	if len(in.RedirectURIs) == 0 {
 		errs = append(errs, errors.New("at least one redirect URI is required"))

@@ -242,6 +242,7 @@ CREATE TABLE clients (
   name                 text NOT NULL,
   first_party          boolean NOT NULL DEFAULT false,   -- only Platform Admin may set
   development          boolean NOT NULL DEFAULT false,   -- may register http://localhost / 127.0.0.1 / [::1] redirect URIs
+  pkce_optional        boolean NOT NULL DEFAULT false,   -- confidential only (CHECK): may omit PKCE, docs/08 §1.1
   token_endpoint_auth  text NOT NULL,           -- none | private_key_jwt | client_secret_basic
   backchannel_logout_uri text,
   post_logout_redirect_uris text[] NOT NULL DEFAULT '{}',

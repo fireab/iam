@@ -2,7 +2,7 @@
 
 ## 1. Hard baseline (never configurable)
 
-1. Authorization code flow + PKCE S256 for every user-facing Client. No implicit or password grant.
+1. Authorization code flow + PKCE S256 for every user-facing Client. No implicit or password grant. Exception: a confidential Client registered with `pkce_optional` may omit PKCE and relies on its client authentication and the `nonce` instead (RFC 9700 §2.1.1); if it sends PKCE, it must be S256. Public Clients can never opt out (database constraint). Only the OpenID conformance Clients use it today (the Basic OP plan sends no PKCE).
 2. Exact redirect URI matching. HTTPS required (except `http://localhost` / `127.0.0.1` / `[::1]` for development Clients).
 3. `state` is required, and `nonce` is required with `openid`. Auth codes are single use, live 60 s and are bound to the Client and PKCE challenge.
 4. Asymmetric signing (ES256 default), `kid` in the header, rotated every 90 days, `alg: none` and HS* rejected.

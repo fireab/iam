@@ -7,7 +7,7 @@
 | **OAuth 2.0** (RFC 6749) | Authorization framework | ✅ |
 | **OAuth 2.1** (draft) rules | No implicit or password grant, PKCE everywhere, exact redirect URIs | ✅ |
 | **OAuth 2.0 Security BCP** (RFC 9700) | Hard security baseline | ✅ |
-| **PKCE** (RFC 7636), `S256` only | Code interception protection for every Client | ✅ |
+| **PKCE** (RFC 7636), `S256` only | Code interception protection for every Client (a confidential Client may opt out, docs/08 §1.1) | ✅ |
 | **OpenID Connect Core 1.0** | Authentication, ID token, userinfo | ✅ |
 | **OIDC Discovery 1.0** | `/.well-known/openid-configuration` | ✅ |
 | **JWT** (RFC 7519), **JWS** (RFC 7515), **JWK/JWKS** (RFC 7517) | Token format and signing, published keys | ✅ |
@@ -151,7 +151,7 @@ For `client_credentials`: `sub` = the Service Client ID, `tenant_id` = its Tenan
 
 **`tenant_id` is mandatory in every access token.** Resource servers must verify it (see [10-integration-guide.md](10-integration-guide.md)).
 
-Implementation notes (M1): `aud` is the `client_id` until `resource` arrives; the access token also carries `scope`, `sid`, `auth_time`, `amr` (and `acr` when set). zitadel/oidc signs every JWT with `typ: JWT`, so the token endpoint re-signs the access token's payload with `typ: at+jwt` through the same `Signer`, and then the ID token too, with its `at_hash` recomputed over the returned access token. The ID token carries `sid` (and after a refresh `auth_time`, `amr`, `acr`). Every token response has `Cache-Control: no-store`. Token issuance is audited (`token.issued`).
+Implementation notes (M1): `aud` is the `client_id` until `resource` arrives; the access token also carries `scope`, `tenant_id`, `sid`, `auth_time`, `amr` (and `acr` when set). `tenant_id` is the Grant's Tenant (in M1 the Client's owner Tenant), written `ten_<uuid>`; the ID token carries it too (the `tenant` slug comes with M2). A password login sets `acr` to `urn:iam:acr:pwd`. `prompt=none` is answered from the browser's IAM Session or with `login_required`; with an `id_token_hint`, only a session of that Account may answer. zitadel/oidc signs every JWT with `typ: JWT`, so the token endpoint re-signs the access token's payload with `typ: at+jwt` through the same `Signer`, and then the ID token too, with its `at_hash` recomputed over the returned access token. The ID token carries `sid` (and after a refresh `auth_time`, `amr`, `acr`). Every token response has `Cache-Control: no-store`. Token issuance is audited (`token.issued`).
 
 ### Refresh token
 

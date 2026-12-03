@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -169,6 +171,9 @@ func (p *Provider) discoveryConfig(ctx context.Context) *oidc.DiscoveryConfigura
 	ctx = op.ContextWithIssuer(ctx, p.issuer)
 	d := op.CreateDiscoveryConfig(ctx, p.op, p.storage)
 	d.ClaimsSupported = claimsSupported
+	// Only what a login can achieve today: password (docs/03 §7); mfa and
+	// phr arrive with the second factors (M4).
+	d.ACRValuesSupported = []string{"urn:iam:acr:pwd"}
 	d.ResponseTypesSupported = []string{string(oidc.ResponseTypeCode)}
 	d.ResponseModesSupported = []string{string(oidc.ResponseModeQuery)}
 	d.GrantTypesSupported = []oidc.GrantType{oidc.GrantTypeCode, oidc.GrantTypeRefreshToken}
@@ -208,7 +213,13 @@ type LoginRequest struct {
 	UILocales []string
 	Prompt    []string
 	MaxAge    *uint // seconds; 0 when prompt=login asks for a fresh login
+	// HintSubject is the sub of the request's id_token_hint, if any: only
+	// that Account's session may answer it.
+	HintSubject string
 }
+
+// PromptNone reports whether the request forbids any interaction.
+func (l LoginRequest) PromptNone() bool { return slices.Contains(l.Prompt, oidc.PromptNone) }
 
 // LoginRequest returns a pending AuthRequest for the login UI. A completed
 // one is not offered again.
@@ -221,5 +232,33 @@ func (p *Provider) LoginRequest(ctx context.Context, id string) (LoginRequest, e
 		return LoginRequest{}, err
 	}
 	return LoginRequest{ID: ar.ID, ClientID: ar.ClientID, LoginHint: ar.LoginHint, UILocales: ar.UILocales,
-		Prompt: ar.Prompt, MaxAge: ar.MaxAge}, nil
+		Prompt: ar.Prompt, MaxAge: ar.MaxAge, HintSubject: ar.HintSubject}, nil
+}
+
+// LoginRequired ends a prompt=none request that no IAM Session can answer
+// (OIDC Core §3.1.2.6): the request is discarded and the browser goes back
+// to the Client's (already validated) redirect URI with login_required.
+func (p *Provider) LoginRequired(ctx context.Context, id string) (string, error) {
+	ar, err := p.storage.requests.get(ctx, id)
+	if errors.Is(err, errAuthRequestNotFound) || (err == nil && ar.Done()) {
+		return "", ErrLoginRequestNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := p.storage.requests.delete(ctx, id); err != nil {
+		return "", err
+	}
+	u, err := url.Parse(ar.RedirectURI)
+	if err != nil {
+		return "", fmt.Errorf("oidcprovider: stored redirect URI: %w", err)
+	}
+	q := u.Query()
+	q.Set("error", string(oidc.LoginRequired))
+	q.Set("error_description", "the user must sign in")
+	if ar.State != "" {
+		q.Set("state", ar.State)
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
 }

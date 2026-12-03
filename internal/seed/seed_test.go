@@ -3,6 +3,7 @@ package seed
 import (
 	"bytes"
 	"context"
+	"io"
 	"regexp"
 	"strings"
 	"testing"
@@ -50,5 +51,47 @@ func TestRunIsIdempotent(t *testing.T) {
 	}
 	if _, err := auth.Authenticate(ctx, clients.Credentials{ClientID: "sample-web", Secret: reset[1]}); err != nil {
 		t.Errorf("reset secret: %v", err)
+	}
+}
+
+func TestConformance(t *testing.T) {
+	d := dbtest.New(t)
+	ctx := context.Background()
+	const redirect = "https://localhost.emobix.co.uk:8443/test/a/central-iam/callback"
+	if _, err := Conformance(ctx, d.Pool, redirect); err == nil {
+		t.Fatal("conformance seeded without the dev Tenant")
+	}
+	if err := Run(ctx, d.Pool, io.Discard, false); err != nil {
+		t.Fatal(err)
+	}
+	first, err := Conformance(ctx, d.Pool, redirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ClientSecret == "" || first.Client2Secret == "" || first.PostClientSecret == "" || first.Password == "" {
+		t.Fatalf("missing secrets: %+v", first.ClientID)
+	}
+	// A second run issues new secrets; the old ones stop working.
+	second, err := Conformance(ctx, d.Pool, redirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := clients.NewAuthenticator(clients.NewRegistry(d.Pool, nil), d.Pool, "http://localhost:8080/oauth/token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.Authenticate(ctx, clients.Credentials{ClientID: ConformanceClient, Secret: first.ClientSecret}); err == nil {
+		t.Error("old conformance secret still works")
+	}
+	for id, secret := range map[string]string{
+		ConformanceClient: second.ClientSecret, ConformanceClient2: second.Client2Secret, ConformanceClientPost: second.PostClientSecret,
+	} {
+		if _, err := auth.Authenticate(ctx, clients.Credentials{ClientID: id, Secret: secret}); err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+	// Clients registered for another redirect URI are not silently reused.
+	if _, err := Conformance(ctx, d.Pool, "https://elsewhere.example/callback"); err == nil {
+		t.Error("reused clients registered for another redirect URI")
 	}
 }

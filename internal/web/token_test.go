@@ -166,11 +166,18 @@ func TestCodeExchange(t *testing.T) {
 		id["nonce"] != "n-1" || id["sub"] != sub || id["auth_time"] == nil || !slices.Contains(toStrings(id["amr"]), "pwd") {
 		t.Errorf("id token (typ %q) claims = %v", idTyp, id)
 	}
+	if _, ok := id["client_id"]; ok || id["acr"] != "urn:iam:acr:pwd" || at["acr"] != "urn:iam:acr:pwd" {
+		t.Errorf("id token client_id %v (want none), acr %v / access token acr %v (want urn:iam:acr:pwd)", id["client_id"], id["acr"], at["acr"])
+	}
 	if id["at_hash"] != token.AccessTokenHash(tr.AccessToken) {
 		t.Errorf("id token at_hash %v does not match the returned access token", id["at_hash"])
 	}
 	if id["sid"] == nil || id["sid"] != at["sid"] {
 		t.Errorf("id token sid %v, access token sid %v", id["sid"], at["sid"])
+	}
+	// tenant_id is mandatory in every access token (docs/03 §7, ADR 0003).
+	if want := token.TenantClaim(e.tenantID); at["tenant_id"] != want || id["tenant_id"] != want {
+		t.Errorf("tenant_id: access token %v, id token %v, want %s", at["tenant_id"], id["tenant_id"], want)
 	}
 	if exp, iat := id["exp"].(float64), id["iat"].(float64); exp-iat > 5*60+5 {
 		t.Errorf("id token lifetime %v s, want 5 min", exp-iat)
@@ -239,10 +246,12 @@ func TestRefreshRotationAndReuse(t *testing.T) {
 	if second.status != http.StatusOK || second.RefreshToken == "" || second.RefreshToken == first.RefreshToken {
 		t.Fatalf("refresh = %+v", second)
 	}
-	if typ, at := e.verify(t, second.AccessToken); typ != "at+jwt" || at["sub"] != identity.Subject(e.acct.ID) {
+	if typ, at := e.verify(t, second.AccessToken); typ != "at+jwt" || at["sub"] != identity.Subject(e.acct.ID) ||
+		at["tenant_id"] != token.TenantClaim(e.tenantID) {
 		t.Errorf("refreshed access token typ %q claims %v", typ, at)
 	}
-	if _, id := e.verify(t, second.IDToken); id["sid"] == nil || id["auth_time"] == nil || id["at_hash"] != token.AccessTokenHash(second.AccessToken) {
+	if _, id := e.verify(t, second.IDToken); id["sid"] == nil || id["auth_time"] == nil || id["at_hash"] != token.AccessTokenHash(second.AccessToken) ||
+		id["tenant_id"] != token.TenantClaim(e.tenantID) {
 		t.Errorf("refreshed id token claims %v", id)
 	}
 	third := b.refresh(t, second.RefreshToken)

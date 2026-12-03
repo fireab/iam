@@ -42,11 +42,11 @@ type sessionBound interface {
 }
 
 func (r *refreshRequest) sessionClaims() token.SessionClaims {
-	return token.SessionClaims{SessionID: r.info.SessionID, AuthTime: r.info.AuthTime, AMR: r.info.AMR, ACR: r.info.ACR}
+	return token.SessionClaims{TenantID: r.info.TenantID, SessionID: r.info.SessionID, AuthTime: r.info.AuthTime, AMR: r.info.AMR, ACR: r.info.ACR}
 }
 
 func (a *authRequest) sessionClaims() token.SessionClaims {
-	return token.SessionClaims{SessionID: a.SessionID, AuthTime: a.AuthTime, AMR: a.AMR, ACR: a.ACR}
+	return token.SessionClaims{TenantID: a.TenantID, SessionID: a.SessionID, AuthTime: a.AuthTime, AMR: a.AMR, ACR: a.ACR}
 }
 
 // CreateAccessToken handles a code exchange without offline_access: the
@@ -119,6 +119,8 @@ func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bo
 	if err != nil {
 		return "", serverError(ctx, "authorize grant", err)
 	}
+	// The tokens of this exchange are built from ar next (tenant_id).
+	ar.TenantID = *c.OwnerTenantID
 	return refresh, nil
 }
 

@@ -102,9 +102,31 @@ jobs:
           exit-code: "1"
           ignore-unfixed: true
 
-  image:
+  # OpenID Foundation conformance suite, Basic OP plan, against a throwaway
+  # stack (docs/12-plan.md M1; runbook docs/11-operations.md §8). Any
+  # unexpected failure, warning or skip fails the build.
+  conformance:
     runs-on: ubuntu-latest
     needs: [lint, test]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Basic OP plan
+        run: deploy/conformance/run.sh
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conformance-basic-op
+          path: deploy/conformance/results/
+          if-no-files-found: warn
+          retention-days: 30
+
+  image:
+    runs-on: ubuntu-latest
+    needs: [lint, test, conformance]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

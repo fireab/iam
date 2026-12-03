@@ -132,12 +132,16 @@ func (s *Storage) GetKeyByIDAndClientID(ctx context.Context, keyID, clientID str
 // the Client, the exact redirect URI, response_type against the Client's
 // (code only) and the PKCE method if one was sent. Errors here are sent to
 // the redirect URI with the request's state.
-func (s *Storage) CreateAuthRequest(ctx context.Context, r *oidc.AuthRequest, _ string) (op.AuthRequest, error) {
-	if err := checkBaseline(r); err != nil {
-		return nil, err
-	}
+func (s *Storage) CreateAuthRequest(ctx context.Context, r *oidc.AuthRequest, hintSubject string) (op.AuthRequest, error) {
 	c, err := s.GetClientByClientID(ctx, r.ClientID)
 	if err != nil {
+		return nil, err
+	}
+	cc, ok := c.(client)
+	if !ok {
+		return nil, serverError(ctx, "client type", errors.New("unexpected client implementation"))
+	}
+	if err := checkBaseline(r, cc.c.PKCEOptional); err != nil {
 		return nil, err
 	}
 	// Only scopes the Client is registered for, standard ones included (the
@@ -146,12 +150,9 @@ func (s *Storage) CreateAuthRequest(ctx context.Context, r *oidc.AuthRequest, _ 
 	if !slices.Contains(r.Scopes, oidc.ScopeOpenID) {
 		return nil, oidc.ErrInvalidScope().WithDescription("openid is required and must be allowed for this client")
 	}
-	// No IAM Session exists yet (sessions arrive with the login flow), so a
-	// request that forbids the login page cannot succeed.
-	if slices.Contains(r.Prompt, oidc.PromptNone) {
-		return nil, oidc.ErrLoginRequired()
-	}
-	ar, err := s.requests.create(ctx, r)
+	// prompt=none goes on to the login UI too: it answers with the
+	// browser's IAM Session or sends login_required back (Provider.LoginRequired).
+	ar, err := s.requests.create(ctx, r, hintSubject)
 	if err != nil {
 		return nil, serverError(ctx, "create auth request", err)
 	}
@@ -159,15 +160,16 @@ func (s *Storage) CreateAuthRequest(ctx context.Context, r *oidc.AuthRequest, _ 
 }
 
 // checkBaseline enforces docs/08 §1 items 1 and 3: authorization code with
-// PKCE S256 for every Client, state always, nonce whenever openid is asked.
-func checkBaseline(r *oidc.AuthRequest) error {
+// PKCE S256 (optional only for a confidential Client registered so), state
+// always, nonce whenever openid is asked.
+func checkBaseline(r *oidc.AuthRequest, pkceOptional bool) error {
 	switch {
 	case r.ResponseType != oidc.ResponseTypeCode:
 		// Second guard: the library already refuses response types the
 		// Client lacks (unauthorized_client), and Clients have only code.
 		// RFC 6749 §4.1.2.1; zitadel/oidc has no helper for this code.
 		return &oidc.Error{ErrorType: "unsupported_response_type", Description: "only response_type=code is supported"}
-	case r.CodeChallenge == "" || r.CodeChallengeMethod != oidc.CodeChallengeMethodS256:
+	case r.CodeChallenge == "" && !pkceOptional, r.CodeChallenge != "" && r.CodeChallengeMethod != oidc.CodeChallengeMethodS256:
 		return oidc.ErrInvalidRequest().WithDescription("PKCE with code_challenge_method=S256 is required")
 	case r.State == "":
 		return oidc.ErrInvalidRequest().WithDescription("state is required")

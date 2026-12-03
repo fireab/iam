@@ -31,7 +31,7 @@ func (q *Queries) DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) e
 }
 
 const getClient = `-- name: GetClient :one
-SELECT id, client_id, version, owner, owner_tenant_id, type, name, first_party, development, token_endpoint_auth, backchannel_logout_uri, post_logout_redirect_uris, audience, introspection_enabled, allowed_scopes, enabled, created_at, updated_at FROM clients WHERE client_id = $1
+SELECT id, client_id, version, owner, owner_tenant_id, type, name, first_party, development, token_endpoint_auth, backchannel_logout_uri, post_logout_redirect_uris, audience, introspection_enabled, allowed_scopes, enabled, created_at, updated_at, pkce_optional FROM clients WHERE client_id = $1
 `
 
 func (q *Queries) GetClient(ctx context.Context, clientID string) (Client, error) {
@@ -56,6 +56,7 @@ func (q *Queries) GetClient(ctx context.Context, clientID string) (Client, error
 		&i.Enabled,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PkceOptional,
 	)
 	return i, err
 }
@@ -95,12 +96,12 @@ func (q *Queries) GetTenantBySlug(ctx context.Context, slug string) (Tenant, err
 const insertClient = `-- name: InsertClient :one
 INSERT INTO clients (
   id, client_id, owner, owner_tenant_id, type, name, first_party, development,
-  token_endpoint_auth, post_logout_redirect_uris, allowed_scopes
+  token_endpoint_auth, post_logout_redirect_uris, allowed_scopes, pkce_optional
 ) VALUES (
   $1, $2, $3, $4, $5, $6, $7, $8,
-  $9, $10, $11
+  $9, $10, $11, $12
 )
-RETURNING id, client_id, version, owner, owner_tenant_id, type, name, first_party, development, token_endpoint_auth, backchannel_logout_uri, post_logout_redirect_uris, audience, introspection_enabled, allowed_scopes, enabled, created_at, updated_at
+RETURNING id, client_id, version, owner, owner_tenant_id, type, name, first_party, development, token_endpoint_auth, backchannel_logout_uri, post_logout_redirect_uris, audience, introspection_enabled, allowed_scopes, enabled, created_at, updated_at, pkce_optional
 `
 
 type InsertClientParams struct {
@@ -115,6 +116,7 @@ type InsertClientParams struct {
 	TokenEndpointAuth      string
 	PostLogoutRedirectUris []string
 	AllowedScopes          []string
+	PkceOptional           bool
 }
 
 func (q *Queries) InsertClient(ctx context.Context, arg InsertClientParams) (Client, error) {
@@ -130,6 +132,7 @@ func (q *Queries) InsertClient(ctx context.Context, arg InsertClientParams) (Cli
 		arg.TokenEndpointAuth,
 		arg.PostLogoutRedirectUris,
 		arg.AllowedScopes,
+		arg.PkceOptional,
 	)
 	var i Client
 	err := row.Scan(
@@ -151,6 +154,7 @@ func (q *Queries) InsertClient(ctx context.Context, arg InsertClientParams) (Cli
 		&i.Enabled,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PkceOptional,
 	)
 	return i, err
 }

@@ -48,13 +48,18 @@ type authRequest struct {
 	LoginHint           string                   `json:"login_hint,omitempty"`
 	ACRValues           []string                 `json:"acr_values,omitempty"`
 	UILocales           []string                 `json:"ui_locales,omitempty"`
+	// HintSubject is the sub of a valid id_token_hint (verified by the
+	// library): only a session of that Account may answer the request.
+	HintSubject string `json:"hint_subject,omitempty"`
 
 	// Set when the login finishes (Complete).
 	Subject   string    `json:"subject,omitempty"`
 	SessionID uuid.UUID `json:"session_id,omitzero"`
-	AuthTime  time.Time `json:"auth_time,omitzero"`
-	AMR       []string  `json:"amr,omitempty"`
-	ACR       string    `json:"acr,omitempty"`
+	// TenantID is the Grant's Tenant, set at code exchange (not stored).
+	TenantID uuid.UUID `json:"-"`
+	AuthTime time.Time `json:"auth_time,omitzero"`
+	AMR      []string  `json:"amr,omitempty"`
+	ACR      string    `json:"acr,omitempty"`
 
 	// CodeIssued is set when the callback issues the code: one code per
 	// request, so a replayed callback cannot mint a second one.
@@ -130,8 +135,9 @@ func newAuthRequests(rdb *redis.Client) *authRequests {
 }
 
 // create stores a new authRequest for a validated authorization request.
-func (s *authRequests) create(ctx context.Context, r *oidc.AuthRequest) (*authRequest, error) {
+func (s *authRequests) create(ctx context.Context, r *oidc.AuthRequest, hintSubject string) (*authRequest, error) {
 	ar := fromOIDC(r, s.now())
+	ar.HintSubject = hintSubject
 	b, err := json.Marshal(ar)
 	if err != nil {
 		return nil, fmt.Errorf("oidcprovider: encode auth request: %w", err)

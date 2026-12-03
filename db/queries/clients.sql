@@ -8,10 +8,10 @@ SELECT * FROM tenants WHERE slug = @slug;
 -- name: InsertClient :one
 INSERT INTO clients (
   id, client_id, owner, owner_tenant_id, type, name, first_party, development,
-  token_endpoint_auth, post_logout_redirect_uris, allowed_scopes
+  token_endpoint_auth, post_logout_redirect_uris, allowed_scopes, pkce_optional
 ) VALUES (
   @id, @client_id, @owner, @owner_tenant_id, @type, @name, @first_party, @development,
-  @token_endpoint_auth, @post_logout_redirect_uris, @allowed_scopes
+  @token_endpoint_auth, @post_logout_redirect_uris, @allowed_scopes, @pkce_optional
 )
 RETURNING *;
 

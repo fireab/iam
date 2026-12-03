@@ -41,7 +41,7 @@ func TestAuthRequestLifecycle(t *testing.T) {
 	s := newAuthRequests(rdb)
 	ctx := context.Background()
 
-	ar, err := s.create(ctx, sampleRequest())
+	ar, err := s.create(ctx, sampleRequest(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestCodeNeverExtendsTheRequest(t *testing.T) {
 	rdb := testRedis(t)
 	s := newAuthRequests(rdb)
 	ctx := context.Background()
-	ar, _ := s.create(ctx, sampleRequest())
+	ar, _ := s.create(ctx, sampleRequest(), "")
 	// Ten seconds left of the request's ten minutes.
 	rdb.Expire(ctx, redis.AuthRequestKey(ar.ID), 10*time.Second)
 	if err := s.complete(ctx, ar.ID, Login{SessionID: uuid.New(), Subject: "acc-1"}); err != nil {
@@ -132,7 +132,7 @@ func TestAuthRequestAndCodeExpire(t *testing.T) {
 	s := newAuthRequests(rdb)
 	ctx := context.Background()
 
-	ar, _ := s.create(ctx, sampleRequest())
+	ar, _ := s.create(ctx, sampleRequest(), "")
 	rdb.PExpire(ctx, redis.AuthRequestKey(ar.ID), time.Millisecond)
 	time.Sleep(20 * time.Millisecond)
 	if _, err := s.get(ctx, ar.ID); !errors.Is(err, errAuthRequestNotFound) {
@@ -142,7 +142,7 @@ func TestAuthRequestAndCodeExpire(t *testing.T) {
 		t.Fatalf("complete expired request: %v", err)
 	}
 
-	ar2, _ := s.create(ctx, sampleRequest())
+	ar2, _ := s.create(ctx, sampleRequest(), "")
 	_ = s.complete(ctx, ar2.ID, Login{SessionID: uuid.New(), Subject: "acc-1"})
 	if err := s.saveCode(ctx, ar2.ID, "code-x"); err != nil {
 		t.Fatal(err)

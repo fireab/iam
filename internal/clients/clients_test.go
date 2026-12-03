@@ -101,6 +101,7 @@ func TestCreateValidates(t *testing.T) {
 		"bad client_id":             func(c *NewClient) { c.ClientID = "has space" },
 		"bad scope":                 func(c *NewClient) { c.AllowedScopes = []string{"open id"} },
 		"keys without jwt auth":     func(c *NewClient) { c.Keys = []json.RawMessage{public} },
+		"public PKCE optional":      func(c *NewClient) { c.PKCEOptional = true },
 		"jwt without keys": func(c *NewClient) {
 			c.Type, c.AuthMethod = TypeConfidential, AuthPrivateKeyJWT
 		},
@@ -122,6 +123,19 @@ func TestCreateValidates(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	// A confidential Client may make PKCE optional; it is stored and read back.
+	conf := base
+	conf.ClientID, conf.Type, conf.AuthMethod, conf.PKCEOptional = p+"-nopkce", TypeConfidential, AuthClientSecretBasic, true
+	create(t, d, conf)
+	_ = d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error {
+		if got, err := Lookup(context.Background(), tx, conf.ClientID); err != nil || !got.PKCEOptional {
+			t.Errorf("pkce_optional not stored: %v %v", got.PKCEOptional, err)
+		}
+		if got, err := Lookup(context.Background(), tx, base.ClientID); err == nil && got.PKCEOptional {
+			t.Error("PKCE optional by default")
+		}
+		return nil
+	})
 	// A development Client may use http on loopback.
 	dev := base
 	dev.ClientID, dev.Development, dev.RedirectURIs = p+"-dev", true, []string{"http://localhost:3000/cb"}
@@ -134,6 +148,14 @@ func TestCreateValidates(t *testing.T) {
 	})
 	if !errors.Is(err, ErrClientIDTaken) {
 		t.Errorf("duplicate client_id: %v", err)
+	}
+	// The database refuses pkce_optional on a public Client too (constraint).
+	err = d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `UPDATE clients SET pkce_optional = true WHERE client_id = $1`, base.ClientID)
+		return err
+	})
+	if err == nil {
+		t.Error("database accepted pkce_optional on a public client")
 	}
 }
 
