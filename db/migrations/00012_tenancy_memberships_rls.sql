@@ -3,7 +3,8 @@
 -- ADR 0002, ADR 0006): Memberships link global Accounts to Tenants, each
 -- Tenant gets its Policy row and Client enablements, and row-level security
 -- covers every table that carries a tenant_id, the Tenants themselves and
--- the audit partitions.
+-- the audit partitions. clients (owner_tenant_id) stays without tenant RLS:
+-- the protocol path reads Clients before any Tenant is known (docs/05 §3).
 
 -- The Tenant's own row: a tenant-scoped transaction sees only its Tenant.
 ALTER TABLE tenants ENABLE ROW LEVEL SECURITY;
@@ -43,11 +44,19 @@ CREATE INDEX memberships_account ON memberships (account_id);
 CREATE INDEX memberships_attr_gin ON memberships USING gin (attributes jsonb_path_ops);
 
 -- No data loss for the M1 Tenant: every Account that already holds a Grant
--- in a Tenant becomes an active Member of it.
-INSERT INTO memberships (id, tenant_id, account_id, status, added_via)
-SELECT gen_random_uuid(), g.tenant_id, g.account_id, 'active', 'migration'
-FROM (SELECT DISTINCT tenant_id, account_id FROM grants) g
+-- in a Tenant becomes an active Member of it. IDs are uuid v7 like the
+-- app's (docs/05: time-ordered keys), stamped with the first Grant's time:
+-- the 48-bit millisecond time, then version 7 and the RFC 9562 variant
+-- over random bits.
+INSERT INTO memberships (id, tenant_id, account_id, status, added_via, created_at)
+SELECT encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid())
+         PLACING substring(int8send((extract(epoch FROM g.first_at) * 1000)::bigint) FROM 3) FROM 1 FOR 6),
+         52, 1), 53, 1), 'hex')::uuid,
+       g.tenant_id, g.account_id, 'active', 'migration', g.first_at
+FROM (SELECT tenant_id, account_id, min(created_at) AS first_at FROM grants GROUP BY tenant_id, account_id) g
 ON CONFLICT ON CONSTRAINT memberships_tenant_account DO NOTHING;
+-- Accounts without a Grant (never signed in to a Client) get no
+-- Membership here; `iam seed` adds the dev ones.
 
 -- A Platform Client is usable in a Tenant once enabled there (docs/05 §2.3).
 CREATE TABLE tenant_client_enablements (
@@ -55,8 +64,9 @@ CREATE TABLE tenant_client_enablements (
   client_id  uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
   enabled    boolean NOT NULL DEFAULT true,
   updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (tenant_id, client_id)
+  CONSTRAINT tenant_client_enablements_pkey PRIMARY KEY (tenant_id, client_id)
 );
+CREATE INDEX tenant_client_enablements_client ON tenant_client_enablements (client_id);
 
 ALTER TABLE tenant_policies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tenant_policies FORCE ROW LEVEL SECURITY;

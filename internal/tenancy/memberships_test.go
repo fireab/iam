@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 	"github.com/fireab/iam/internal/platform/db/dbtest"
@@ -75,7 +76,7 @@ func TestTenantSeesOnlyItsMembers(t *testing.T) {
 		var out []tenancy.Member
 		if err := w.d.Pool.InTenantTx(ctx, tenant.ID, func(tx pgx.Tx) error {
 			var err error
-			out, err = tenancy.ListMembers(ctx, tx, uuid.Nil, 50)
+			out, err = tenancy.ListMembers(ctx, tx, tenant.ID, uuid.Nil, 50)
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -88,11 +89,11 @@ func TestTenantSeesOnlyItsMembers(t *testing.T) {
 	}
 	// Keyset pagination.
 	if err := w.d.Pool.InTenantTx(ctx, w.a.ID, func(tx pgx.Tx) error {
-		first, err := tenancy.ListMembers(ctx, tx, uuid.Nil, 1)
+		first, err := tenancy.ListMembers(ctx, tx, w.a.ID, uuid.Nil, 1)
 		if err != nil || len(first) != 1 {
 			t.Fatalf("first page %v %v", first, err)
 		}
-		next, err := tenancy.ListMembers(ctx, tx, first[0].MembershipID, 1)
+		next, err := tenancy.ListMembers(ctx, tx, w.a.ID, first[0].MembershipID, 1)
 		if err != nil || len(next) != 1 || next[0].AccountID == first[0].AccountID {
 			t.Fatalf("second page %v %v", next, err)
 		}
@@ -162,6 +163,38 @@ func TestTenantCannotReachAnotherTenant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Client enablements: A's is invisible to B, and B cannot write one for A.
+	var clientID uuid.UUID
+	if err := w.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		c, _, err := clients.Create(ctx, tx, clients.NewClient{
+			ClientID: "shared-app", Name: "Shared", Type: clients.TypePublic, AuthMethod: clients.AuthNone,
+			RedirectURIs: []string{"https://app.example.com/cb"}, AllowedScopes: []string{"openid"},
+		}, system)
+		clientID = c.ID
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	enable := func(scope, tenant uuid.UUID) error {
+		return w.d.Pool.InTenantTx(ctx, scope, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO tenant_client_enablements (tenant_id, client_id) VALUES ($1, $2)`, tenant, clientID)
+			return err
+		})
+	}
+	if err := enable(w.a.ID, w.a.ID); err != nil {
+		t.Fatalf("A enables the Client for itself: %v", err)
+	}
+	if err := enable(w.b.ID, w.a.ID); err == nil || !strings.Contains(err.Error(), "row-level security") {
+		t.Errorf("B enabling the Client for A: %v, want an RLS violation", err)
+	}
+	_ = w.d.Pool.InTenantTx(ctx, w.b.ID, func(tx pgx.Tx) error {
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM tenant_client_enablements`).Scan(&n); err != nil || n != 0 {
+			t.Errorf("B sees %d of A's Client enablements (%v)", n, err)
+		}
+		return nil
+	})
+
 	// B cannot add a Member to A (WITH CHECK).
 	err = w.d.Pool.InTenantTx(ctx, w.b.ID, func(tx pgx.Tx) error {
 		_, err := tenancy.AddMember(ctx, tx, tenancy.NewMembership{TenantID: w.a.ID, AccountID: w.ana, AddedVia: tenancy.AddedViaAPI}, system)

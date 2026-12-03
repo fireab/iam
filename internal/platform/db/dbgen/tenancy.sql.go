@@ -161,12 +161,13 @@ SELECT m.id AS membership_id, m.status AS membership_status, m.created_at AS mem
 FROM memberships m
 JOIN accounts a ON a.id = m.account_id
 LEFT JOIN account_identifiers e ON e.account_id = a.id AND e.kind = 'email' AND e.is_primary
-WHERE m.id > $1
+WHERE m.tenant_id = $1 AND m.id > $2
 ORDER BY m.id
-LIMIT $2
+LIMIT $3
 `
 
 type ListTenantMembersParams struct {
+	TenantID uuid.UUID
 	After    uuid.UUID
 	PageSize int32
 }
@@ -181,12 +182,12 @@ type ListTenantMembersRow struct {
 	Email            string
 }
 
-// Tenant-scoped user listing: joins through memberships (RLS filters them
-// to the Active Tenant) to the global accounts, so a Tenant never sees
-// Accounts that are not its Members (docs/05 §3). Keyset pagination by
-// membership id (uuid v7: creation order).
+// Tenant-scoped user listing: joins through memberships to the global
+// accounts, so a Tenant never sees Accounts that are not its Members
+// (docs/05 §3). Filtered by tenant_id explicitly, and by RLS in tenant
+// scope. Keyset pagination by membership id (uuid v7: creation order).
 func (q *Queries) ListTenantMembers(ctx context.Context, arg ListTenantMembersParams) ([]ListTenantMembersRow, error) {
-	rows, err := q.db.Query(ctx, listTenantMembers, arg.After, arg.PageSize)
+	rows, err := q.db.Query(ctx, listTenantMembers, arg.TenantID, arg.After, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}

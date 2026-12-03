@@ -33,6 +33,7 @@ const (
 	AddedViaAPI           AddedVia = "api"
 	AddedViaPlatformAdmin AddedVia = "platform_admin"
 	AddedViaSeed          AddedVia = "seed"
+	AddedViaMigration     AddedVia = "migration" // M1 data moved in by migration 00012
 )
 
 // Errors returned for Memberships.
@@ -118,15 +119,15 @@ type Member struct {
 	Email            string // primary email, "" if none
 }
 
-// ListMembers returns a page of the Active Tenant's Members, after the
-// given Membership ID (uuid.Nil for the first page). tx must be scoped to
-// the Tenant (InTenantTx): the listing joins through memberships, which
-// row-level security limits to that Tenant (docs/05 §3).
-func ListMembers(ctx context.Context, tx pgx.Tx, after uuid.UUID, pageSize int32) ([]Member, error) {
+// ListMembers returns a page of the Tenant's Members, after the given
+// Membership ID (uuid.Nil for the first page). The listing joins through
+// memberships (docs/05 §3) and filters by the Tenant itself; in tenant scope
+// (InTenantTx) row-level security also limits it to that Tenant.
+func ListMembers(ctx context.Context, tx pgx.Tx, tenantID, after uuid.UUID, pageSize int32) ([]Member, error) {
 	if pageSize < 1 || pageSize > 200 {
 		return nil, fmt.Errorf("tenancy: page size must be 1–200")
 	}
-	rows, err := dbgen.New(tx).ListTenantMembers(ctx, dbgen.ListTenantMembersParams{After: after, PageSize: pageSize})
+	rows, err := dbgen.New(tx).ListTenantMembers(ctx, dbgen.ListTenantMembersParams{TenantID: tenantID, After: after, PageSize: pageSize})
 	if err != nil {
 		return nil, fmt.Errorf("tenancy: list members: %w", err)
 	}
@@ -149,7 +150,8 @@ type AccountTenant struct {
 }
 
 // AccountMemberships lists the Tenants an Account is a Member of, in any
-// state (the tenant chooser filters, F4). tx is account-scoped.
+// state (the tenant chooser filters, F4). tx is account-scoped, where RLS
+// hides no Membership: the account filter in the query is what limits it.
 func AccountMemberships(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) ([]AccountTenant, error) {
 	rows, err := dbgen.New(tx).ListAccountMemberships(ctx, accountID)
 	if err != nil {

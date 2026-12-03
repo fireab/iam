@@ -74,10 +74,10 @@ type Querier interface {
 	// Keys whose public part belongs in JWKS: announced, signing, or retired
 	// within the window in which tokens they signed can still be valid.
 	ListPublishedSigningKeys(ctx context.Context, retiredWindowSeconds float64) ([]ListPublishedSigningKeysRow, error)
-	// Tenant-scoped user listing: joins through memberships (RLS filters them
-	// to the Active Tenant) to the global accounts, so a Tenant never sees
-	// Accounts that are not its Members (docs/05 §3). Keyset pagination by
-	// membership id (uuid v7: creation order).
+	// Tenant-scoped user listing: joins through memberships to the global
+	// accounts, so a Tenant never sees Accounts that are not its Members
+	// (docs/05 §3). Filtered by tenant_id explicitly, and by RLS in tenant
+	// scope. Keyset pagination by membership id (uuid v7: creation order).
 	ListTenantMembers(ctx context.Context, arg ListTenantMembersParams) ([]ListTenantMembersRow, error)
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.

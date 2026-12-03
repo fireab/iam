@@ -65,6 +65,29 @@ func TestEveryTenantTableHasRowLevelSecurity(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
+	// Tables that point at a Tenant under another column name are either
+	// covered above or exempt on purpose, with the reason.
+	exempt := map[string]string{
+		"clients": "read on the protocol path before any Tenant is known (docs/05 §3); Tenant ownership is enforced in the app (Platform vs Tenant Clients, M2)",
+	}
+	other, err := admin.Query(ctx, `
+		SELECT DISTINCT c.relname FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+		JOIN pg_attribute a ON a.attrelid = c.oid AND NOT a.attisdropped AND a.attname LIKE '%tenant_id' AND a.attname <> 'tenant_id'
+		WHERE c.relkind IN ('r', 'p') AND NOT c.relrowsecurity`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for other.Next() {
+		var name string
+		if err := other.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := exempt[name]; !ok {
+			t.Errorf("%s references a Tenant but has no row-level security and no recorded exemption", name)
+		}
+	}
+	other.Close()
 	// The guard must actually look at the tables it exists for.
 	for _, want := range []string{"tenants", "memberships", "tenant_policies", "tenant_client_enablements",
 		"grants", "refresh_tokens", "outbox_events", "audit_events", "audit_events_default"} {
@@ -122,6 +145,13 @@ func TestTenancyMigrationKeepsM1Data(t *testing.T) {
 	}
 	if err := admin.QueryRow(ctx, `SELECT count(*) FROM tenant_policies`).Scan(&policies); err != nil {
 		t.Fatal(err)
+	}
+	var version int
+	if err := admin.QueryRow(ctx, `SELECT get_byte(uuid_send(id), 6) >> 4 FROM memberships`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 7 {
+		t.Errorf("backfilled membership id is uuid version %d, want 7", version)
 	}
 	if members != 1 || status != "active" || via != "migration" || policies != 2 {
 		t.Errorf("after migration: %d memberships (%s, %s), %d policies; want 1 active migration membership, 2 policies",

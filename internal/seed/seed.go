@@ -95,7 +95,9 @@ func Run(ctx context.Context, pool *db.Pool, out io.Writer, resetSecrets bool) e
 			}
 		}
 
-		// A dev Account that can sign in: active, verified email.
+		// A dev Account that can sign in: active, verified email, Member of
+		// the dev Tenant.
+		var accountID uuid.UUID
 		ident, err := identity.LookupEmail(ctx, tx, DevEmail)
 		switch {
 		case errors.Is(err, identity.ErrNotFound):
@@ -109,17 +111,13 @@ func Run(ctx context.Context, pool *db.Pool, out io.Writer, resetSecrets bool) e
 				return err
 			}
 			_, _ = fmt.Fprintf(out, "created account %s (%s)\n", DevEmail, acc.ID)
-			devAccount = &acc.ID
+			accountID, devAccount = acc.ID, &acc.ID
 		case err != nil:
 			return err
 		case resetSecrets:
-			devAccount = &ident.AccountID
+			accountID, devAccount = ident.AccountID, &ident.AccountID
 		default:
-			existingDev = &ident.AccountID
-		}
-		accountID := ident.AccountID
-		if devAccount != nil {
-			accountID = *devAccount
+			accountID, existingDev = ident.AccountID, &ident.AccountID
 		}
 		return ensureMember(ctx, tx, t.ID, accountID, by)
 	})
@@ -163,6 +161,7 @@ func newDevPassword() string {
 
 // ensureMember makes the Account an active Member of the Tenant, if it is
 // not one yet (ADR 0002: Accounts reach a Tenant only through a Membership).
+// An existing Membership is left as it is, whatever its status.
 func ensureMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID, by audit.Actor) error {
 	_, err := tenancy.AddMember(ctx, tx, tenancy.NewMembership{
 		TenantID: tenantID, AccountID: accountID, Status: tenancy.MembershipActive, AddedVia: tenancy.AddedViaSeed,
