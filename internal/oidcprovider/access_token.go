@@ -18,7 +18,7 @@ import (
 //
 // Re-signing changes the access token, so the ID token's at_hash (computed
 // by the library over its own access token) is recomputed and the ID token
-// signed again too. zitadel/oidc signs every JWT with
+// signed again too (without the library's stray client_id claim). zitadel/oidc signs every JWT with
 // typ: JWT and offers no option; resource servers need the distinct type to
 // refuse an ID token presented as an access token. The wrapper verifies the
 // library's access token with our own key and signs the same payload again
@@ -82,6 +82,10 @@ func (p *Provider) retype(r *http.Request, body []byte) ([]byte, error) {
 			return nil, err
 		}
 		claims["at_hash"] = token.AccessTokenHash(retyped)
+		// zitadel/oidc v3.53.0 puts client_id into ID tokens, where no
+		// specification defines it (azp names the Client); fixed upstream
+		// in later releases (zitadel/oidc#1020).
+		delete(claims, "client_id")
 		idPayload, err = json.Marshal(claims)
 		if err != nil {
 			return nil, err

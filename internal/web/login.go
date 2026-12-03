@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +32,7 @@ import (
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/ratelimit"
 	"github.com/fireab/iam/internal/session"
+	"github.com/fireab/iam/internal/token"
 )
 
 // Paths of the login UI (docs/03 §2: /login/*).
@@ -56,7 +56,8 @@ const (
 	actionLoginFailed    = "login.failed"
 )
 
-// amrPassword is the AMR value of a password login (RFC 8176).
+// amrPassword is the AMR value of a password login (RFC 8176); its acr is
+// token.ACRPassword.
 const amrPassword = "pwd"
 
 //go:embed templates/*.html
@@ -70,6 +71,7 @@ var staticFS embed.FS
 type Requests interface {
 	LoginRequest(ctx context.Context, id string) (oidcprovider.LoginRequest, error)
 	CompleteLogin(ctx context.Context, id string, l oidcprovider.Login) (string, error)
+	LoginRequired(ctx context.Context, id string) (string, error)
 }
 
 // LoginConfig wires the login UI.
@@ -230,6 +232,21 @@ func (l *Login) identifierPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if l.reuseSession(v) {
+		return
+	}
+	if v.ar.PromptNone() {
+		// No usable session and no interaction allowed (OIDC Core §3.1.2.6).
+		redirect, err := l.cfg.Requests.LoginRequired(r.Context(), v.ar.ID)
+		switch {
+		case errors.Is(err, oidcprovider.ErrLoginRequestNotFound):
+			l.fail(w, http.StatusBadRequest, v.lc, "login.error.expired")
+		case err != nil:
+			l.serverError(w, r, v.lc, "end prompt=none request", err)
+		default:
+			// The Client's registered redirect URI, validated by the provider
+			// at authorize; not our origin, so not through l.redirect.
+			http.Redirect(w, r, redirect, http.StatusSeeOther) // #nosec G710 -- exact registered redirect URI from the provider
+		}
 		return
 	}
 	l.identifierForm(v, v.ar.LoginHint, "")
@@ -404,7 +421,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 	now := time.Now()
 	sessionID := uuid.Must(uuid.NewV7())
 	redirect, err := l.cfg.Requests.CompleteLogin(ctx, v.ar.ID, oidcprovider.Login{
-		Subject: identity.Subject(accountID), SessionID: sessionID, AuthTime: now, AMR: []string{amrPassword},
+		Subject: identity.Subject(accountID), SessionID: sessionID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
 	})
 	if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
 		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
@@ -415,11 +432,11 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 		return
 	}
 	var sess session.Session
-	var token string
+	var cookieValue string
 	err = l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		var err error
-		sess, token, err = l.cfg.Sessions.Create(ctx, tx, session.New{
-			ID: sessionID, AccountID: accountID, AuthTime: now, AMR: []string{amrPassword},
+		sess, cookieValue, err = l.cfg.Sessions.Create(ctx, tx, session.New{
+			ID: sessionID, AccountID: accountID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
 			UserAgent: actor.UserAgent, IP: actor.IP,
 		})
 		if err != nil {
@@ -443,8 +460,8 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 		l.serverError(v.w, v.r, v.lc, "create session", err)
 		return
 	}
-	l.cfg.Sessions.Cache(ctx, token, sess)
-	http.SetCookie(v.w, session.Cookie(token, sess.ExpiresAt))
+	l.cfg.Sessions.Cache(ctx, cookieValue, sess)
+	http.SetCookie(v.w, session.Cookie(cookieValue, sess.ExpiresAt))
 	l.redirect(v, redirect)
 }
 
@@ -454,7 +471,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 // it answered.
 func (l *Login) reuseSession(v view) bool {
 	c, err := v.r.Cookie(session.CookieName)
-	if err != nil || slices.Contains(v.ar.Prompt, "login") {
+	if err != nil || v.ar.PromptLogin() {
 		return false
 	}
 	ctx := v.r.Context()
@@ -469,6 +486,10 @@ func (l *Login) reuseSession(v view) bool {
 	// bound also keeps the conversion below in range.
 	if maxAge := v.ar.MaxAge; maxAge != nil && *maxAge < uint(session.AbsoluteLifetime/time.Second) &&
 		time.Since(sess.AuthTime) > time.Duration(*maxAge)*time.Second { // #nosec G115 -- bounded above
+		return false
+	}
+	// An id_token_hint names the Account the Client expects.
+	if v.ar.HintSubject != "" && v.ar.HintSubject != identity.Subject(sess.AccountID) {
 		return false
 	}
 	var acc identity.Account

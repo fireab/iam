@@ -11,7 +11,8 @@ info:
     ADR 0003: one issuer). The Management API is in `api/openapi.yaml`.
 
     Hard baseline (docs/08-security.md §1): authorization code flow with PKCE
-    S256 for every Client, exact redirect URI matching, `state` always,
+    S256 for every Client (a confidential Client registered with
+    `pkce_optional` may omit it), exact redirect URI matching, `state` always,
     `nonce` with `openid`, no implicit or hybrid flows.
 
     `x-status` marks what works today: `implemented`, or `planned` with the
@@ -49,9 +50,11 @@ paths:
         `response_types_supported` is `["code"]`,
         `response_modes_supported` is `["query"]`, `grant_types_supported` is
         `authorization_code` and `refresh_token`, PKCE method `S256` only,
-        no request objects, `claims_supported` listing every claim we issue.
-        Endpoints that are still planned (revocation, end session,
-        introspection) are left out.
+        no request objects, `claims_supported` listing every claim we issue,
+        `acr_values_supported` the levels a login can reach today
+        (`urn:iam:acr:pwd`).
+        Revocation and end session are advertised; introspection (planned,
+        opt-in per Client) is left out.
       x-status: implemented
       security: []
       responses:
@@ -73,12 +76,13 @@ paths:
                 response_modes_supported: [query]
                 grant_types_supported: [authorization_code, refresh_token]
                 code_challenge_methods_supported: [S256]
-                token_endpoint_auth_methods_supported: [none, client_secret_basic, private_key_jwt]
+                token_endpoint_auth_methods_supported: [none, client_secret_basic, client_secret_post, private_key_jwt]
                 id_token_signing_alg_values_supported: [ES256]
                 scopes_supported: [openid, profile, email, offline_access]
                 subject_types_supported: [public]
                 request_parameter_supported: false
                 request_uri_parameter_supported: false
+                acr_values_supported: ["urn:iam:acr:pwd"]
   /.well-known/oauth-authorization-server:
     get:
       tags: [Discovery]
@@ -140,10 +144,13 @@ paths:
         Checks, in order: the Client exists and is enabled; `redirect_uri`
         exactly matches a registered URI (else an error page, no redirect);
         `response_type=code`; `code_challenge` with
-        `code_challenge_method=S256`; `state`; `nonce` when `openid` is
-        requested; `response_mode` empty or `query`. Scopes the Client is
-        not registered for are dropped; `openid` must remain.
-        `prompt=none` answers `login_required` (no IAM Session yet).
+        `code_challenge_method=S256` (optional only for a confidential
+        Client registered with `pkce_optional`; a challenge that is sent must
+        be S256); `state`; `nonce` when `openid` is requested;
+        `response_mode` empty or `query`. Scopes the Client is not
+        registered for are dropped; `openid` must remain. `prompt=none` also
+        goes to the login UI, which answers it from the browser's IAM Session
+        or redirects to the Client with `login_required`.
         `request` and `request_uri` are not supported. Tenant selection
         (`tenant`) arrives in M2.
       x-status: implemented
@@ -165,13 +172,13 @@ paths:
             enum: [query]
         - name: prompt
           in: query
-          description: Space-separated `login`, `consent`, `select_account` or `none` (`none` answers `login_required`).
+          description: Space-separated `login`, `consent`, `select_account` or `none`. `login` always asks for credentials; `none` never shows a sign-in form (the IAM Session answers, or the browser goes back with `login_required`; an expired request still gets the error page).
           schema:
             type: string
           example: login
         - name: max_age
           in: query
-          description: Maximum authentication age in seconds (enforced with IAM Sessions, later M1).
+          description: Maximum authentication age in seconds; an older IAM Session is not reused (`0` forces credential entry).
           schema:
             type: integer
             minimum: 0
@@ -186,9 +193,15 @@ paths:
           example: en am
         - name: acr_values
           in: query
+          description: Requested assurance levels; advisory. M1 logins are `urn:iam:acr:pwd`, returned as `acr`.
           schema:
             type: string
-          example: urn:iam:acr:mfa
+          example: urn:iam:acr:pwd
+        - name: id_token_hint
+          in: query
+          description: An ID token we issued (it may be expired). Only an IAM Session of its subject may answer the request; with `prompt=none`, any other case is `login_required`.
+          schema:
+            type: string
         - name: request_uri
           in: query
           description: Not supported; its presence is answered with 400 `request_uri_not_supported`.
@@ -233,7 +246,7 @@ paths:
           application/x-www-form-urlencoded:
             schema:
               type: object
-              required: [response_type, client_id, redirect_uri, scope, state, code_challenge, code_challenge_method]
+              required: [response_type, client_id, redirect_uri, scope, state]
               properties:
                 response_type:
                   type: string
@@ -320,11 +333,15 @@ paths:
         revokes the whole Grant and its tokens and emits
         `security.refresh_reuse_detected` (docs/04 F5). Access tokens are JWTs
         with `typ: at+jwt` (RFC 9068), 10 minutes, `aud` = client_id, and the
-        claims `scope`, `sid`, `auth_time`, `amr`. ID tokens last 5 minutes.
+        claims `scope`, `tenant_id`, `sid`, `auth_time`, `amr`, `acr`. ID
+        tokens last 5 minutes and carry `tenant_id` too. A Client
+        authenticates with the method it is registered with; a secret in the
+        other place (Basic header vs form body) is `invalid_client`.
         Responses carry `Cache-Control: no-store`.
       x-status: implemented
       security:
         - clientSecretBasic: []
+        - clientSecretPost: []
         - privateKeyJWT: []
         - publicClient: []
       requestBody:
@@ -432,6 +449,7 @@ paths:
       x-status: implemented
       security:
         - clientSecretBasic: []
+        - clientSecretPost: []
         - privateKeyJWT: []
         - publicClient: []
       requestBody:
@@ -449,7 +467,10 @@ paths:
                   enum: [refresh_token, access_token]
                 client_id:
                   type: string
-                  description: For public Clients (no other authentication).
+                  description: For public Clients (no other authentication), or with `client_secret`.
+                client_secret:
+                  type: string
+                  description: Only for a client_secret_post Client.
             example:
               token: rt1.AZoi3...Q.h1V0...
               token_type_hint: refresh_token
@@ -581,6 +602,10 @@ paths:
         Account is still active and the request allows it (no
         `prompt=login`, `max_age` satisfied), credential entry is skipped and
         the browser goes straight to the provider callback (docs/04 F1).
+        An `id_token_hint` limits this to a session of its subject. With
+        `prompt=none` and no such session, the request ends and the browser
+        goes back to the Client with `error=login_required` (OIDC Core
+        §3.1.2.6); no page is shown.
 
         Pages are sent with `Content-Security-Policy: default-src 'self';
         script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none';
@@ -599,13 +624,20 @@ paths:
         "200":
           $ref: "#/components/responses/LoginPage"
         "303":
-          description: Existing IAM Session reused; continue at the provider callback.
+          description: |
+            Existing IAM Session reused: continue at the provider callback.
+            Or, for `prompt=none` without a usable session: back to the
+            Client's redirect URI with `error=login_required` and `state`.
           headers:
             Location:
               schema:
                 type: string
                 format: uri
-              example: https://iam.example.com/oauth/authorize/callback?id=WJb8EfQWlprUH_qo0ADD4w
+              examples:
+                reused:
+                  value: https://iam.example.com/oauth/authorize/callback?id=WJb8EfQWlprUH_qo0ADD4w
+                loginRequired:
+                  value: http://localhost:3000/callback?error=login_required&error_description=the+user+must+sign+in&state=xyz
         "400":
           $ref: "#/components/responses/LoginErrorPage"
   /login/identifier:
@@ -750,6 +782,14 @@ components:
       type: http
       scheme: basic
       description: client_secret_basic (docs/08 §1.7). Client ID and secret form-urlencoded, then Basic.
+    clientSecretPost:
+      type: apiKey
+      in: query
+      name: client_secret
+      description: |
+        client_secret_post (RFC 6749 §2.3.1, docs/08 §1.7): `client_id` and
+        `client_secret` in the form body. Only for Clients registered with
+        this method.
     privateKeyJWT:
       type: apiKey
       in: query
@@ -819,8 +859,7 @@ components:
     CodeChallenge:
       name: code_challenge
       in: query
-      required: true
-      description: BASE64URL(SHA-256(code_verifier)), RFC 7636.
+      description: BASE64URL(SHA-256(code_verifier)), RFC 7636. Required unless the Client is confidential and registered with `pkce_optional` (ADR 0007).
       schema:
         type: string
         minLength: 43
@@ -829,7 +868,7 @@ components:
     CodeChallengeMethod:
       name: code_challenge_method
       in: query
-      required: true
+      description: Only `S256`; required with `code_challenge`.
       schema:
         type: string
         const: S256
@@ -1063,6 +1102,10 @@ components:
           type: boolean
         request_uri_parameter_supported:
           type: boolean
+        acr_values_supported:
+          type: array
+          items:
+            type: string
       additionalProperties: true
     JWKS:
       type: object
@@ -1108,6 +1151,9 @@ components:
           type: string
         client_id:
           type: string
+        client_secret:
+          type: string
+          description: Only for a client_secret_post Client.
         client_assertion:
           type: string
         client_assertion_type:

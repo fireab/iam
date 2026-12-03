@@ -65,7 +65,7 @@ Platform baseline (hard, not configurable: RFC 9700 etc.)
 | `access_token_ttl` | 5 – 15 min |
 | `password.min_length` | ≥ 8 |
 | `password.check_breached` | always true |
-| PKCE | always required, S256 |
+| PKCE | required, S256; a confidential Client registered with `pkce_optional` may omit it (ADR 0007); public Clients never |
 | redirect URI | exact match, HTTPS (except localhost) |
 | auth code TTL | 60 s, single use |
 | refresh rotation | always on, reuse detection always on |

@@ -72,7 +72,7 @@ func Run(ctx context.Context, pool *db.Pool, out io.Writer, resetSecrets bool) e
 			nc.OwnerTenantID = &t.ID
 			existing, err := clients.Lookup(ctx, tx, nc.ClientID)
 			switch {
-			case err == nil && resetSecrets && existing.AuthMethod == clients.AuthClientSecretBasic:
+			case err == nil && resetSecrets && existing.AuthMethod.UsesSecret():
 				secret, err := clients.ResetSecret(ctx, tx, existing, by)
 				if err != nil {
 					return err

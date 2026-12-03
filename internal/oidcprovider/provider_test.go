@@ -194,7 +194,6 @@ func TestAuthorizeRejectsOutsideBaseline(t *testing.T) {
 		"no state":               func(v url.Values) { v.Del("state") },
 		"openid, no nonce":       func(v url.Values) { v.Del("nonce") },
 		"implicit":               func(v url.Values) { v.Set("response_type", "token") },
-		"prompt none":            func(v url.Values) { v.Set("prompt", "none") },
 		"scope not allowed only": func(v url.Values) { v.Set("scope", "profile") },
 	}
 	for name, mutate := range cases {
@@ -289,6 +288,9 @@ func TestDiscoveryAndJWKS(t *testing.T) {
 		}
 		if c, _ := json.Marshal(d["claims_supported"]); !strings.Contains(string(c), `"email_verified"`) || !strings.Contains(string(c), `"sid"`) {
 			t.Errorf("%s claims_supported = %s", p, c)
+		}
+		if a, _ := json.Marshal(d["acr_values_supported"]); string(a) != `["urn:iam:acr:pwd"]` {
+			t.Errorf("%s acr_values_supported = %s", p, a)
 		}
 	}
 	resp, err := http.Get(o.server.URL + JWKSPath)

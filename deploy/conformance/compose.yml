@@ -1,0 +1,152 @@
+# OpenID Foundation conformance suite, Basic OP plan, against a throwaway
+# IAM stack (docs/12-plan.md M1 exit criterion; runbook: docs/11 §8).
+# Run it with deploy/conformance/run.sh (or `make conformance`), not by hand.
+#
+# Everything shares one network, so nothing depends on the host's DNS:
+#   - the IAM is served over TLS by Caddy as https://iam.conformance.test
+#     (self-signed; the suite accepts it), its issuer for this run;
+#   - the suite (server + nginx + mongo) is https://localhost.emobix.co.uk:8443,
+#     which the nginx network alias also resolves inside the network;
+#   - the runner container drives the suite's API (scripts/run-test-plan.py).
+#
+# Its own Compose project and database: the dev stack is untouched.
+
+x-iam-env: &iam-env
+  IAM_ENV: dev
+  IAM_ISSUER: https://iam.conformance.test
+  IAM_LOG_LEVEL: info
+  IAM_LOG_FORMAT: text
+  IAM_DB_URL: postgres://iam_app:iam_app@postgres:5432/iam?sslmode=disable
+  IAM_MIGRATE_DB_URL: postgres://iam:iam@postgres:5432/iam?sslmode=disable
+  IAM_REDIS_URL: redis://redis:6379/0
+  IAM_MASTER_KEY_FILE: /run/secrets/iam_master_key
+  # Every browser request arrives through Caddy, from one address: the
+  # per-IP limits would throttle the suite, not an attacker.
+  IAM_RL_LOGIN_IP: 100000/1m
+  IAM_RL_TOKEN_IP: 100000/1m
+  IAM_RL_AUTHORIZE_IP: 100000/1m
+  IAM_RL_REVOKE_IP: 100000/1m
+
+x-iam-service: &iam-service
+  build:
+    context: ../..
+    dockerfile: Dockerfile
+  image: iam:conformance
+  read_only: true
+  user: "65532:65532"
+  cap_drop: [ALL]
+  environment: *iam-env
+  secrets: [iam_master_key]
+
+services:
+  migrate:
+    <<: *iam-service
+    command: ["migrate", "up"]
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # One-off: `run --rm seed` prints the conformance secrets as JSON.
+  seed:
+    <<: *iam-service
+    profiles: [tools]
+    entrypoint: ["/iam", "seed", "--conformance", "https://localhost.emobix.co.uk:8443/test/a/central-iam/callback"]
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  iam:
+    <<: *iam-service
+    command: ["serve"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+
+  tls:
+    image: caddy:2.10.2-alpine
+    command: ["caddy", "reverse-proxy", "--from", "iam.conformance.test", "--to", "iam:8080", "--internal-certs"]
+    networks:
+      default:
+        aliases: [iam.conformance.test]
+    depends_on:
+      iam: { condition: service_healthy }
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: iam
+      POSTGRES_PASSWORD: iam
+      POSTGRES_DB: iam
+    tmpfs: [/var/lib/postgresql/data]
+    volumes:
+      - ../compose/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iam -d iam"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # The suite: images of a pinned release (docker-compose-prebuilt.yml
+  # upstream). Its UI is published on the host for reading results.
+  mongodb:
+    image: mongo:6.0.13
+    tmpfs: [/data/db]
+
+  # Named "server": the suite's nginx proxies to that host name.
+  server:
+    image: registry.gitlab.com/openid/conformance-suite:release-v5.3.4
+    environment:
+      BASE_URL: https://localhost.emobix.co.uk:8443
+      BASE_MTLS_URL: https://localhost.emobix.co.uk:8444
+      MONGODB_HOST: mongodb
+      SPRING_PROFILES_ACTIVE: dev
+      # The server will not start without these (its own UI login, unused
+      # in dev mode); placeholders as in upstream docker-compose-prebuilt.yml.
+      OIDC_GOOGLE_CLIENTID: google-client
+      OIDC_GOOGLE_SECRET: google-secret
+      OIDC_GITLAB_CLIENTID: gitlab-client
+      OIDC_GITLAB_SECRET: gitlab-secret
+      # JVM options: dev mode (no login, no API token) for a local run.
+      JAVA_EXTRA_ARGS: -Dfintechlabs.devmode=true
+    depends_on: [mongodb]
+
+  nginx:
+    image: registry.gitlab.com/openid/conformance-suite/nginx:release-v5.3.4
+    ports: ["127.0.0.1:8443:8443"]
+    networks:
+      default:
+        aliases: [localhost.emobix.co.uk]
+    depends_on: [server]
+
+  # Runs the plan through the suite's API (see run.sh).
+  runner:
+    image: python:3.12.12-slim
+    profiles: [tools]
+    working_dir: /work
+    volumes:
+      - ./:/conformance:ro
+      - ./.cache/scripts:/scripts:ro
+      - ./results:/results
+    environment:
+      CONFORMANCE_SERVER: https://localhost.emobix.co.uk:8443/
+      CONFORMANCE_DEV_MODE: "1"
+      CONFORMANCE_SECRETS: ${CONFORMANCE_SECRETS:-}
+      HOST_UID: ${HOST_UID:-0}
+      HOST_GID: ${HOST_GID:-0}
+    entrypoint: ["sh", "/conformance/runner.sh"]
+
+secrets:
+  iam_master_key:
+    file: ../compose/dev-master-key

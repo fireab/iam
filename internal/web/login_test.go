@@ -49,6 +49,7 @@ type env struct {
 	d        *dbtest.DB
 	rdb      *redis.Client
 	acct     identity.Account
+	tenantID uuid.UUID // the Client's owner Tenant
 }
 
 // newEnv runs the whole public handler (provider + login UI) over TLS, so
@@ -78,11 +79,13 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 
 	cid := clientID + "-" + uuid.NewString()[:8]
 	var acc identity.Account
+	var tenantID uuid.UUID
 	err = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		ten, err := tenancy.CreateTenant(ctx, tx, "login", "Login", system)
 		if err != nil {
 			return err
 		}
+		tenantID = ten.ID
 		if _, _, err := clients.Create(ctx, tx, clients.NewClient{
 			ClientID: cid, Name: "SPA", Type: clients.TypePublic,
 			AuthMethod: clients.AuthNone, OwnerTenantID: &ten.ID, Development: true,
@@ -171,7 +174,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		Metrics: telemetry.NewMetrics(), Readiness: telemetry.NewReadiness(time.Second),
 		OIDC: provider.Handler(), Login: login.Handler(),
 	})
-	return &env{signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc}
+	return &env{signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID}
 }
 
 // browser is a client with cookies that does not follow redirects.
@@ -558,4 +561,79 @@ func TestMessageFilesMatch(t *testing.T) {
 			t.Errorf("en lacks %q", k)
 		}
 	}
+}
+
+// TestPromptNone covers OIDC Core §3.1.2.6: no interaction, the browser's
+// IAM Session or login_required.
+func TestPromptNone(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	none := url.Values{"prompt": {"none"}}
+	loginPage := func(b *browser, extra url.Values) response {
+		t.Helper()
+		id := b.start(t, extra)
+		return b.do(t, "GET", web.LoginPath+"?authRequest="+id, nil, nil)
+	}
+	isError := func(r response, want string) {
+		t.Helper()
+		loc, _ := url.Parse(r.header.Get("Location"))
+		if r.status != http.StatusSeeOther || loc == nil || !strings.HasPrefix(r.header.Get("Location"), redirectURI) ||
+			loc.Query().Get("error") != want || loc.Query().Get("state") != "st-1" || loc.Query().Get("code") != "" {
+			t.Fatalf("got %d %s, want a redirect with error=%s", r.status, r.header.Get("Location"), want)
+		}
+	}
+
+	// No session: back to the Client with login_required, no form.
+	b := e.browser(t)
+	isError(loginPage(b, none), "login_required")
+
+	// Signed in: a code without any page.
+	tr := b.exchange(t, b.code(t, "openid email"))
+	r := loginPage(b, none)
+	if r.status != http.StatusSeeOther || !strings.Contains(r.header.Get("Location"), oidcprovider.AuthorizePath+"/callback") {
+		t.Fatalf("prompt=none with a session = %d %s", r.status, r.header.Get("Location"))
+	}
+	// The session's own id_token_hint is fine.
+	if r := loginPage(b, url.Values{"prompt": {"none"}, "id_token_hint": {tr.IDToken}}); r.status != http.StatusSeeOther ||
+		!strings.Contains(r.header.Get("Location"), oidcprovider.AuthorizePath+"/callback") {
+		t.Fatalf("prompt=none with a matching hint = %d %s", r.status, r.header.Get("Location"))
+	}
+	// max_age exceeded cannot be satisfied without interaction.
+	isError(loginPage(b, url.Values{"prompt": {"none"}, "max_age": {"0"}}), "login_required")
+
+	// A hint for another Account than the session's: login_required.
+	other := e.browser(t)
+	e.newAccount(t, "other@example.com")
+	id := other.start(t, nil)
+	pw := other.toPassword(t, id, "other@example.com")
+	if ok := other.submitPassword(t, id, pw, "other@example.com", userPassword); ok.status != http.StatusSeeOther {
+		t.Fatalf("other login = %d", ok.status)
+	}
+	isError(loginPage(other, url.Values{"prompt": {"none"}, "id_token_hint": {tr.IDToken}}), "login_required")
+}
+
+// newAccount adds an active Account with a verified email and the test
+// password.
+func (e *env) newAccount(t *testing.T, email string) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	system := audit.Actor{Type: audit.ActorSystem}
+	var acc identity.Account
+	err := e.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		var ident identity.Identifier
+		var err error
+		acc, ident, err = identity.CreateAccount(ctx, tx, identity.NewAccount{Email: email, Status: identity.StatusActive}, system)
+		if err != nil {
+			return err
+		}
+		_, err = identity.MarkVerified(ctx, tx, ident.ID, system)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasher, _ := identity.NewHasher(fastArgon2, identity.DefaultPool)
+	if err := identity.NewPasswords(e.d.Pool, hasher, identity.NewBreachCheck(nil)).Set(ctx, acc.ID, userPassword, 8, system); err != nil {
+		t.Fatal(err)
+	}
+	return acc.ID
 }

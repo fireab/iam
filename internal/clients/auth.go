@@ -33,11 +33,24 @@ const (
 // the Basic password (both already form-decoded), Assertion and
 // AssertionType from client_assertion(_type).
 type Credentials struct {
-	ClientID      string
-	Secret        string
+	ClientID string
+	Secret   string
+	// SecretVia is where the secret travelled; it must match the Client's
+	// method (client_secret_basic or client_secret_post).
+	SecretVia     SecretTransport
 	Assertion     string
 	AssertionType string
 }
+
+// SecretTransport is where a client secret was presented (RFC 6749 §2.3.1).
+type SecretTransport string
+
+// Where a secret can travel: the Basic header (client_secret_basic) or the
+// form body (client_secret_post).
+const (
+	SecretInBasicHeader SecretTransport = "basic"
+	SecretInFormBody    SecretTransport = "post"
+)
 
 // AuthError is an authentication failure. Reason is for logs and audit;
 // the client is only told invalid_client. It matches ErrInvalidClient.
@@ -71,9 +84,10 @@ func NewAuthenticator(registry *Registry, pool *db.Pool, audiences ...string) (*
 
 // Authenticate returns the Client the credentials prove, using exactly the
 // method the Client is registered with: a public Client presents nothing,
-// a client_secret_basic Client its secret, a private_key_jwt Client a
-// signed assertion. Every failure returns an *AuthError (ErrInvalidClient);
-// database failures are returned as they are.
+// a secret Client its secret in the place its method names (Basic header or
+// form body), a private_key_jwt Client a signed assertion. Every failure
+// returns an *AuthError (ErrInvalidClient); database failures are returned
+// as they are.
 func (a *Authenticator) Authenticate(ctx context.Context, cr Credentials) (Client, error) {
 	var assertion *jwt.JSONWebToken
 	var claims jwt.Claims
@@ -117,9 +131,16 @@ func (a *Authenticator) Authenticate(ctx context.Context, cr Credentials) (Clien
 			return Client{}, fail("public client presented credentials")
 		}
 		return c, nil
-	case AuthClientSecretBasic:
+	case AuthClientSecretBasic, AuthClientSecretPost:
+		want := SecretInBasicHeader
+		if c.AuthMethod == AuthClientSecretPost {
+			want = SecretInFormBody
+		}
 		if assertion != nil || cr.Secret == "" {
-			return Client{}, fail("client_secret_basic client did not present its secret")
+			return Client{}, fail("%s client did not present its secret", c.AuthMethod)
+		}
+		if cr.SecretVia != want {
+			return Client{}, fail("%s client presented its secret in the wrong place", c.AuthMethod)
 		}
 		if err := a.checkSecret(ctx, c, cr.Secret); err != nil {
 			return Client{}, err

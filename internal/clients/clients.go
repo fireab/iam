@@ -39,12 +39,20 @@ const (
 // AuthMethod is how a Client authenticates at the token endpoint.
 type AuthMethod string
 
-// The token endpoint authentication methods (docs/08 §1.7).
+// The token endpoint authentication methods (docs/08 §1.7). The two secret
+// methods differ only in where the secret travels (RFC 6749 §2.3.1): the
+// Basic header or the form body. A Client must use the one it registered.
 const (
 	AuthNone              AuthMethod = "none"
 	AuthPrivateKeyJWT     AuthMethod = "private_key_jwt"
 	AuthClientSecretBasic AuthMethod = "client_secret_basic"
+	AuthClientSecretPost  AuthMethod = "client_secret_post"
 )
+
+// UsesSecret reports whether the method authenticates with a shared secret.
+func (m AuthMethod) UsesSecret() bool {
+	return m == AuthClientSecretBasic || m == AuthClientSecretPost
+}
 
 // Errors returned by registration and lookup.
 var (
@@ -56,14 +64,17 @@ var (
 // Client is a registered OAuth Client: its configuration and public keys,
 // never its secrets. Values are cached in Redis; treat them as read-only.
 type Client struct {
-	ID                     uuid.UUID          `json:"id"`
-	ClientID               string             `json:"client_id"`
-	Version                int64              `json:"version"`
-	OwnerTenantID          *uuid.UUID         `json:"owner_tenant_id,omitempty"`
-	Type                   Type               `json:"type"`
-	Name                   string             `json:"name"`
-	FirstParty             bool               `json:"first_party"`
-	Development            bool               `json:"development"`
+	ID            uuid.UUID  `json:"id"`
+	ClientID      string     `json:"client_id"`
+	Version       int64      `json:"version"`
+	OwnerTenantID *uuid.UUID `json:"owner_tenant_id,omitempty"`
+	Type          Type       `json:"type"`
+	Name          string     `json:"name"`
+	FirstParty    bool       `json:"first_party"`
+	Development   bool       `json:"development"`
+	// PKCEOptional lets a confidential Client omit PKCE (ADR 0007).
+	// Absent in older cache entries, which then keep PKCE required.
+	PKCEOptional           bool               `json:"pkce_optional,omitempty"`
 	AuthMethod             AuthMethod         `json:"auth_method"`
 	RedirectURIs           []string           `json:"redirect_uris"`
 	PostLogoutRedirectURIs []string           `json:"post_logout_redirect_uris"`
@@ -82,8 +93,12 @@ type NewClient struct {
 	OwnerTenantID *uuid.UUID // nil = Platform Client
 	FirstParty    bool       // only Platform Admins may set it
 	Development   bool       // allows http loopback redirect URIs
-	AuthMethod    AuthMethod
-	RedirectURIs  []string
+	// PKCEOptional lets a confidential Client omit PKCE; public Clients
+	// always need it (ADR 0007). Like FirstParty, only Platform Admins may
+	// set it once the Management API exposes it (M5).
+	PKCEOptional bool
+	AuthMethod   AuthMethod
+	RedirectURIs []string
 	// PostLogoutRedirectURIs follow the same rules as RedirectURIs.
 	PostLogoutRedirectURIs []string
 	AllowedScopes          []string
@@ -116,7 +131,7 @@ func Create(ctx context.Context, tx pgx.Tx, in NewClient, by audit.Actor) (Clien
 		ID: newID(), ClientID: in.ClientID, Owner: owner, OwnerTenantID: ownerTenant,
 		Type: in.Type, Name: in.Name, FirstParty: in.FirstParty, Development: in.Development,
 		TokenEndpointAuth: string(in.AuthMethod), PostLogoutRedirectUris: nonNil(in.PostLogoutRedirectURIs),
-		AllowedScopes: nonNil(in.AllowedScopes),
+		AllowedScopes: nonNil(in.AllowedScopes), PkceOptional: in.PKCEOptional,
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "clients_client_id_unique" {
@@ -138,7 +153,7 @@ func Create(ctx context.Context, tx pgx.Tx, in NewClient, by audit.Actor) (Clien
 		}
 	}
 	var secret string
-	if in.AuthMethod == AuthClientSecretBasic {
+	if in.AuthMethod.UsesSecret() {
 		if secret, err = addSecret(ctx, q, row.ID); err != nil {
 			return Client{}, "", err
 		}
@@ -154,12 +169,11 @@ func Create(ctx context.Context, tx pgx.Tx, in NewClient, by audit.Actor) (Clien
 	return c, secret, nil
 }
 
-// ResetSecret replaces every secret of a client_secret_basic Client with a
-// new one, returned once, and writes the client.secret_reset audit event.
+// ResetSecret replaces every secret of a Client that uses one with a new one, returned once, and writes the client.secret_reset audit event.
 // Callers that hold the old secret stop working at once.
 func ResetSecret(ctx context.Context, tx pgx.Tx, c Client, by audit.Actor) (string, error) {
-	if c.AuthMethod != AuthClientSecretBasic {
-		return "", fmt.Errorf("clients: %s does not use client_secret_basic", c.ClientID)
+	if !c.AuthMethod.UsesSecret() {
+		return "", fmt.Errorf("clients: %s does not use a client secret", c.ClientID)
 	}
 	q := dbgen.New(tx)
 	if err := q.DeleteClientSecrets(ctx, c.ID); err != nil {
@@ -270,7 +284,7 @@ func load(ctx context.Context, q *dbgen.Queries, row dbgen.Client) (Client, erro
 	}
 	c := Client{
 		ID: row.ID, ClientID: row.ClientID, Version: row.Version, Type: row.Type, Name: row.Name,
-		FirstParty: row.FirstParty, Development: row.Development, AuthMethod: AuthMethod(row.TokenEndpointAuth),
+		FirstParty: row.FirstParty, Development: row.Development, PKCEOptional: row.PkceOptional, AuthMethod: AuthMethod(row.TokenEndpointAuth),
 		RedirectURIs: uris, PostLogoutRedirectURIs: row.PostLogoutRedirectUris, AllowedScopes: row.AllowedScopes,
 		Enabled: row.Enabled,
 	}
@@ -294,7 +308,7 @@ func load(ctx context.Context, q *dbgen.Queries, row dbgen.Client) (Client, erro
 // (M5), so none are accepted here yet.
 var authMethods = map[Type][]AuthMethod{
 	TypePublic:       {AuthNone},
-	TypeConfidential: {AuthPrivateKeyJWT, AuthClientSecretBasic},
+	TypeConfidential: {AuthPrivateKeyJWT, AuthClientSecretBasic, AuthClientSecretPost},
 }
 
 // normalizeAndValidate de-duplicates the URI lists, checks the NewClient
@@ -309,6 +323,9 @@ func (in *NewClient) normalizeAndValidate() ([]jose.JSONWebKey, error) {
 	}
 	if !slices.Contains(authMethods[in.Type], in.AuthMethod) {
 		errs = append(errs, fmt.Errorf("type %q cannot use auth method %q (docs/03 §4; service Clients come with the Management API)", in.Type, in.AuthMethod))
+	}
+	if in.PKCEOptional && in.Type != TypeConfidential {
+		errs = append(errs, errors.New("only confidential Clients may make PKCE optional (ADR 0007)"))
 	}
 	if len(in.RedirectURIs) == 0 {
 		errs = append(errs, errors.New("at least one redirect URI is required"))

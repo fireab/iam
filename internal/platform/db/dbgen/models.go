@@ -401,6 +401,7 @@ type Client struct {
 	Enabled                bool
 	CreatedAt              pgtype.Timestamptz
 	UpdatedAt              pgtype.Timestamptz
+	PkceOptional           bool
 }
 
 type ClientJwk struct {

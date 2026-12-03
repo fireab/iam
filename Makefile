@@ -18,7 +18,7 @@ DEV_REDIS_URL    ?= redis://localhost:6379/0
 DEV_SMTP_URL     ?= smtp://localhost:1025
 DEV_MAILPIT_URL  ?= http://localhost:8025
 
-.PHONY: build test race test-integration perf vet lint fmt tidy generate migrate seed run image up down logs clean
+.PHONY: build test race test-integration perf vet lint fmt tidy generate migrate seed run sample-rp conformance image up down logs clean
 
 build: ## Build bin/iam
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/iam ./cmd/iam
@@ -64,6 +64,12 @@ image: ## Build the iam container image (iam:dev)
 
 seed: build ## Create the dev Tenant and sample Clients (prints the sample-web secret once)
 	IAM_ENV=dev IAM_LOG_FORMAT=text IAM_DB_URL="$(DEV_DB_URL)" ./bin/iam seed
+
+sample-rp: ## Run the sample relying party on http://localhost:4000 (SAMPLE_RP_CLIENT_SECRET = sample-web's secret)
+	go run ./examples/samplerp/cmd/sample-rp
+
+conformance: ## Run the OpenID conformance suite (Basic OP plan) against a throwaway stack (KEEP=1 leaves it up)
+	deploy/conformance/run.sh
 
 up: ## Start the local stack (iam, worker, Postgres, Redis, Mailpit)
 	docker compose -f deploy/compose/dev.yml up --build -d

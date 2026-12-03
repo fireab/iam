@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -286,14 +287,17 @@ func newProvider(cfg config.Config, in infra, signer token.Signer, sessions *ses
 	}))
 }
 
-// seedDev implements `iam seed [--reset-secret]`: the development Tenant
-// and sample Clients.
+// seedDev implements `iam seed [--reset-secret] [--conformance REDIRECT_URI]`:
+// the development Tenant and sample Clients and, with --conformance, the
+// OpenID conformance suite's Clients and Account, whose secrets are then the
+// only output on stdout, as one JSON document (the rest goes to stderr).
 func seedDev(ctx context.Context, stdout, logOut io.Writer, args []string) error {
 	fs := flag.NewFlagSet("seed", flag.ContinueOnError)
 	fs.SetOutput(logOut)
-	reset := fs.Bool("reset-secret", false, "give existing seeded client_secret_basic Clients a new secret")
+	reset := fs.Bool("reset-secret", false, "give existing seeded secret Clients a new secret")
+	conformance := fs.String("conformance", "", "also create the conformance suite's Clients for this redirect URI and print their secrets as JSON")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		return fmt.Errorf("%w: seed takes only --reset-secret", errUsage)
+		return fmt.Errorf("%w: seed takes only --reset-secret and --conformance REDIRECT_URI", errUsage)
 	}
 	cfg, err := setup(logOut)
 	if err != nil {
@@ -307,7 +311,18 @@ func seedDev(ctx context.Context, stdout, logOut io.Writer, args []string) error
 		return err
 	}
 	defer pool.Close()
-	return seed.Run(ctx, pool, stdout, *reset)
+	if *conformance == "" {
+		return seed.Run(ctx, pool, stdout, *reset)
+	}
+	// The dev Clients' secrets are not needed here: keep them out of logs.
+	if err := seed.Run(ctx, pool, io.Discard, false); err != nil {
+		return err
+	}
+	secrets, err := seed.Conformance(ctx, pool, *conformance)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(stdout).Encode(secrets) // #nosec G117 -- printing these throwaway secrets is the point of --conformance
 }
 
 // setup loads the configuration and installs the process logger as the slog
