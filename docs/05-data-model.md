@@ -171,10 +171,13 @@ CREATE TABLE tenants (
   updated_at    timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE tenant_policies (
+-- RLS on tenants keys on id: a tenant-scoped transaction sees only its Tenant.
+
+CREATE TABLE tenant_policies (            -- one row per Tenant, written with it
   tenant_id   uuid PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
   version     int   NOT NULL DEFAULT 1,
-  policy      jsonb NOT NULL,             -- schema in 06-policy.md; validated in app
+  policy      jsonb NOT NULL DEFAULT '{}' -- schema in 06-policy.md (M3); validated in app
+              CHECK (jsonb_typeof(policy) = 'object'),
   updated_by  uuid,
   updated_at  timestamptz NOT NULL DEFAULT now()
 );
@@ -188,12 +191,13 @@ CREATE TABLE memberships (
   status      membership_status NOT NULL DEFAULT 'pending',
   attributes  jsonb NOT NULL DEFAULT '{}',   -- Tenant Attribute values, validated against defs
   added_by    uuid,                          -- account or client id
-  added_via   text NOT NULL,                 -- 'invitation' | 'api' | 'platform_admin'
+  added_via   text NOT NULL                  -- 'invitation' | 'api' | 'platform_admin' | 'seed' | 'migration'
+              CHECK (added_via IN ('invitation','api','platform_admin','seed','migration')),
   created_at  timestamptz NOT NULL DEFAULT now(),
   updated_at  timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (tenant_id, account_id)
+  CONSTRAINT memberships_tenant_account UNIQUE (tenant_id, account_id)
 );
-CREATE INDEX ON memberships (account_id);
+CREATE INDEX memberships_account ON memberships (account_id);
 CREATE INDEX memberships_attr_gin ON memberships USING gin (attributes jsonb_path_ops);
 
 CREATE TYPE attr_type AS ENUM ('string','number','bool','enum','date');
@@ -589,7 +593,13 @@ CREATE POLICY tenant_isolation ON memberships
 ```
 
 An unset scope or tenant matches nothing, and `WITH CHECK` stops a Tenant
-from writing another Tenant's rows. The application sets both with
+from writing another Tenant's rows. The `tenants` table carries the same policy
+on `id`. RLS applies per table, so every `audit_events` partition gets the
+policy too (`audit_restrict_grants()`, run whenever the worker creates one).
+A guard test (`internal/platform/db/rls_guard_test.go`) fails if any table or
+partition with a `tenant_id` column lacks RLS enabled, forced and the
+`tenant_isolation` policy. Migration 00012 made every Account that held a Grant
+an active Member (`added_via = 'migration'`) of that Grant's Tenant. The application sets both with
 `set_config(..., true)` (parameterised `SET LOCAL`) through
 `db.Pool.InTenantTx`, `InAccountTx` and `InPlatformTx`.
 

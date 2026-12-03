@@ -37,6 +37,7 @@ type Querier interface {
 	GetClientVersion(ctx context.Context, clientID string) (int64, error)
 	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
+	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
 	GetPasswordCredential(ctx context.Context, accountID uuid.UUID) (PasswordCredential, error)
 	// The token with its Grant, Client and IAM Session, read only (lookup
 	// before the Client is bound).
@@ -44,6 +45,7 @@ type Querier interface {
 	// The same, locked for rotation.
 	GetRefreshTokenForUpdate(ctx context.Context, tokenHash []byte) (GetRefreshTokenForUpdateRow, error)
 	GetSessionStatus(ctx context.Context, id uuid.UUID) (SessionStatus, error)
+	GetTenant(ctx context.Context, id uuid.UUID) (Tenant, error)
 	GetTenantBySlug(ctx context.Context, slug string) (Tenant, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
@@ -52,13 +54,18 @@ type Querier interface {
 	InsertClientRedirectURI(ctx context.Context, arg InsertClientRedirectURIParams) error
 	InsertClientSecret(ctx context.Context, arg InsertClientSecretParams) error
 	InsertIdentifier(ctx context.Context, arg InsertIdentifierParams) (AccountIdentifier, error)
+	// No row when the Account is already a Member (the transaction stays usable).
+	InsertMembership(ctx context.Context, arg InsertMembershipParams) (Membership, error)
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) error
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) error
 	InsertSession(ctx context.Context, arg InsertSessionParams) (IamSession, error)
 	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) error
 	InsertTenant(ctx context.Context, arg InsertTenantParams) (Tenant, error)
+	InsertTenantPolicy(ctx context.Context, tenantID uuid.UUID) error
 	JobLastRun(ctx context.Context, name string) (pgtype.Timestamptz, error)
 	ListAccountIdentifiers(ctx context.Context, accountID uuid.UUID) ([]AccountIdentifier, error)
+	// An Account's Tenants (account scope; for the tenant chooser in F4).
+	ListAccountMemberships(ctx context.Context, accountID uuid.UUID) ([]ListAccountMembershipsRow, error)
 	ListActiveClientSecretHashes(ctx context.Context, clientID uuid.UUID) ([][]byte, error)
 	// One page of a chain in sequence order, for verification.
 	ListAuditChain(ctx context.Context, arg ListAuditChainParams) ([]AuditEvent, error)
@@ -67,6 +74,11 @@ type Querier interface {
 	// Keys whose public part belongs in JWKS: announced, signing, or retired
 	// within the window in which tokens they signed can still be valid.
 	ListPublishedSigningKeys(ctx context.Context, retiredWindowSeconds float64) ([]ListPublishedSigningKeysRow, error)
+	// Tenant-scoped user listing: joins through memberships (RLS filters them
+	// to the Active Tenant) to the global accounts, so a Tenant never sees
+	// Accounts that are not its Members (docs/05 §3). Keyset pagination by
+	// membership id (uuid v7: creation order).
+	ListTenantMembers(ctx context.Context, arg ListTenantMembersParams) ([]ListTenantMembersRow, error)
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error

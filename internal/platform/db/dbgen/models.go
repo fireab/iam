@@ -229,6 +229,49 @@ func (ns NullKeyStatus) Value() (driver.Value, error) {
 	return string(ns.KeyStatus), nil
 }
 
+type MembershipStatus string
+
+const (
+	MembershipStatusPending   MembershipStatus = "pending"
+	MembershipStatusActive    MembershipStatus = "active"
+	MembershipStatusSuspended MembershipStatus = "suspended"
+)
+
+func (e *MembershipStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = MembershipStatus(s)
+	case string:
+		*e = MembershipStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for MembershipStatus: %T", src)
+	}
+	return nil
+}
+
+type NullMembershipStatus struct {
+	MembershipStatus MembershipStatus
+	Valid            bool // Valid is true if MembershipStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullMembershipStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.MembershipStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.MembershipStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullMembershipStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.MembershipStatus), nil
+}
+
 type SessionStatus string
 
 const (
@@ -459,6 +502,18 @@ type IamSession struct {
 	CreatedAt           pgtype.Timestamptz
 }
 
+type Membership struct {
+	ID         uuid.UUID
+	TenantID   uuid.UUID
+	AccountID  uuid.UUID
+	Status     MembershipStatus
+	Attributes []byte
+	AddedBy    uuid.NullUUID
+	AddedVia   string
+	CreatedAt  pgtype.Timestamptz
+	UpdatedAt  pgtype.Timestamptz
+}
+
 type OutboxEvent struct {
 	ID            uuid.UUID
 	TenantID      uuid.NullUUID
@@ -515,6 +570,21 @@ type Tenant struct {
 	PurgeAfter  pgtype.Timestamptz
 	CreatedAt   pgtype.Timestamptz
 	UpdatedAt   pgtype.Timestamptz
+}
+
+type TenantClientEnablement struct {
+	TenantID  uuid.UUID
+	ClientID  uuid.UUID
+	Enabled   bool
+	UpdatedAt pgtype.Timestamptz
+}
+
+type TenantPolicy struct {
+	TenantID  uuid.UUID
+	Version   int32
+	Policy    []byte
+	UpdatedBy uuid.NullUUID
+	UpdatedAt pgtype.Timestamptz
 }
 
 type UsedClientAssertion struct {

@@ -75,7 +75,7 @@ func Conformance(ctx context.Context, pool *db.Pool, redirectURI string) (Confor
 		switch {
 		case err == nil:
 			account = ident.AccountID
-			return nil
+			return ensureMember(ctx, tx, t.ID, account, by)
 		case !errors.Is(err, identity.ErrNotFound):
 			return err
 		}
@@ -89,7 +89,7 @@ func Conformance(ctx context.Context, pool *db.Pool, redirectURI string) (Confor
 			return err
 		}
 		account = acc.ID
-		return nil
+		return ensureMember(ctx, tx, t.ID, account, by)
 	})
 	if err != nil {
 		return ConformanceSecrets{}, err

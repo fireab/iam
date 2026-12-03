@@ -66,7 +66,7 @@ func newDispatcher(pool *db.Pool) *events.Dispatcher {
 // webhook fan-out (M5) replaces acknowledge for them.
 var unconsumedEventTypes = []string{
 	"account.created",
-	"tenant.created",
+	"tenant.created", "membership.created",
 	"client.created", "client.updated", "client.secret_reset",
 	"credential.changed",
 	"login.succeeded", "login.failed",

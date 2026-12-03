@@ -117,7 +117,11 @@ func Run(ctx context.Context, pool *db.Pool, out io.Writer, resetSecrets bool) e
 		default:
 			existingDev = &ident.AccountID
 		}
-		return nil
+		accountID := ident.AccountID
+		if devAccount != nil {
+			accountID = *devAccount
+		}
+		return ensureMember(ctx, tx, t.ID, accountID, by)
 	})
 	if err != nil {
 		return err
@@ -155,4 +159,16 @@ func newDevPassword() string {
 	b := make([]byte, 15)
 	_, _ = rand.Read(b) // crypto/rand.Read never fails (Go 1.24+)
 	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// ensureMember makes the Account an active Member of the Tenant, if it is
+// not one yet (ADR 0002: Accounts reach a Tenant only through a Membership).
+func ensureMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID, by audit.Actor) error {
+	_, err := tenancy.AddMember(ctx, tx, tenancy.NewMembership{
+		TenantID: tenantID, AccountID: accountID, Status: tenancy.MembershipActive, AddedVia: tenancy.AddedViaSeed,
+	}, by)
+	if errors.Is(err, tenancy.ErrAlreadyMember) {
+		return nil
+	}
+	return err
 }
