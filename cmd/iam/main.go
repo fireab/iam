@@ -294,7 +294,7 @@ func newProvider(cfg config.Config, in infra, signer token.Signer, sessions *ses
 func seedDev(ctx context.Context, stdout, logOut io.Writer, args []string) error {
 	fs := flag.NewFlagSet("seed", flag.ContinueOnError)
 	fs.SetOutput(logOut)
-	reset := fs.Bool("reset-secret", false, "give existing seeded client_secret_basic Clients a new secret")
+	reset := fs.Bool("reset-secret", false, "give existing seeded secret Clients a new secret")
 	conformance := fs.String("conformance", "", "also create the conformance suite's Clients for this redirect URI and print their secrets as JSON")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return fmt.Errorf("%w: seed takes only --reset-secret and --conformance REDIRECT_URI", errUsage)

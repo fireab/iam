@@ -1,8 +1,11 @@
 package web_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -411,4 +414,69 @@ func (e *env) newClient(t *testing.T, typ clients.Type, method clients.AuthMetho
 		t.Fatal(err)
 	}
 	return id, secret
+}
+
+// TestClientSecretTransport holds each secret Client to its registered
+// method (docs/08 §1.7): client_secret_post in the urlencoded form body,
+// client_secret_basic in the Basic header, nothing else.
+func TestClientSecretTransport(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	b := e.browser(t)
+	postID, postSecret := e.newClient(t, clients.TypeConfidential, clients.AuthClientSecretPost)
+	basicID, basicSecret := e.newClient(t, clients.TypeConfidential, clients.AuthClientSecretBasic)
+	send := func(body io.Reader, contentType string, basic *[2]string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", e.srv.URL+oidcprovider.TokenPath, body)
+		req.Header.Set("Content-Type", contentType)
+		if basic != nil {
+			req.SetBasicAuth(url.QueryEscape(basic[0]), url.QueryEscape(basic[1]))
+		}
+		resp, err := b.c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var e struct{ Error string }
+		_ = json.NewDecoder(resp.Body).Decode(&e)
+		return resp.StatusCode, e.Error
+	}
+	form := func(extra url.Values) io.Reader {
+		v := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"rt1.nope"}}
+		for k, x := range extra {
+			v[k] = x
+		}
+		return strings.NewReader(v.Encode())
+	}
+	const urlencoded = "application/x-www-form-urlencoded"
+	// Authenticated: the refresh token is then what fails (invalid_grant).
+	authenticated := func(name string, status int, code string) {
+		t.Helper()
+		if status != http.StatusBadRequest || code != "invalid_grant" {
+			t.Errorf("%s = %d %s, want 400 invalid_grant (client authenticated)", name, status, code)
+		}
+	}
+	refused := func(name string, status int, code string) {
+		t.Helper()
+		if code == "invalid_grant" || status < 400 {
+			t.Errorf("%s = %d %s, want the client refused", name, status, code)
+		}
+	}
+	s1, c1 := send(form(url.Values{"client_id": {postID}, "client_secret": {postSecret}}), urlencoded, nil)
+	authenticated("post client, secret in the form", s1, c1)
+	s2, c2 := send(form(nil), urlencoded, &[2]string{basicID, basicSecret})
+	authenticated("basic client, Basic header", s2, c2)
+	// The wrong place is refused.
+	s3, c3 := send(form(nil), urlencoded, &[2]string{postID, postSecret})
+	refused("post client, Basic header", s3, c3)
+	s4, c4 := send(form(url.Values{"client_id": {basicID}, "client_secret": {basicSecret}}), urlencoded, nil)
+	refused("basic client, secret in the form", s4, c4)
+	// A multipart body is not a token request form.
+	var mp bytes.Buffer
+	w := multipart.NewWriter(&mp)
+	for k, v := range map[string]string{"grant_type": "refresh_token", "refresh_token": "rt1.nope", "client_id": postID, "client_secret": postSecret} {
+		_ = w.WriteField(k, v)
+	}
+	_ = w.Close()
+	s5, c5 := send(&mp, w.FormDataContentType(), nil)
+	refused("multipart body", s5, c5)
 }

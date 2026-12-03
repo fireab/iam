@@ -84,9 +84,10 @@ func NewAuthenticator(registry *Registry, pool *db.Pool, audiences ...string) (*
 
 // Authenticate returns the Client the credentials prove, using exactly the
 // method the Client is registered with: a public Client presents nothing,
-// a client_secret_basic Client its secret, a private_key_jwt Client a
-// signed assertion, a secret Client its secret where its method says. Every failure returns an *AuthError (ErrInvalidClient);
-// database failures are returned as they are.
+// a secret Client its secret in the place its method names (Basic header or
+// form body), a private_key_jwt Client a signed assertion. Every failure
+// returns an *AuthError (ErrInvalidClient); database failures are returned
+// as they are.
 func (a *Authenticator) Authenticate(ctx context.Context, cr Credentials) (Client, error) {
 	var assertion *jwt.JSONWebToken
 	var claims jwt.Claims

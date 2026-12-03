@@ -15,6 +15,9 @@ type (
 	secretTransportKey struct{}
 )
 
+// maxFormBytes bounds the form body of the back-channel endpoints.
+const maxFormBytes = 64 << 10
+
 // withRequestActor puts the request's IP and user agent in the context,
 // so storage methods (which zitadel/oidc calls with the context only) can
 // audit them.
@@ -32,8 +35,13 @@ func withRequestActor(r *http.Request) *http.Request {
 	ctx := context.WithValue(r.Context(), actorKey{}, a)
 	if _, _, ok := r.BasicAuth(); ok {
 		ctx = context.WithValue(ctx, secretTransportKey{}, clients.SecretInBasicHeader)
-	} else if r.PostFormValue("client_secret") != "" { // parses the form; the copy below keeps it
-		ctx = context.WithValue(ctx, secretTransportKey{}, clients.SecretInFormBody)
+	} else if r.Method == http.MethodPost {
+		// Only an urlencoded body, as the library parses it (ParseForm, not
+		// multipart), and only a small one: these are back-channel forms.
+		r.Body = http.MaxBytesReader(nil, r.Body, maxFormBytes)
+		if r.ParseForm() == nil && r.PostForm.Get("client_secret") != "" { // the copy below keeps the parsed form
+			ctx = context.WithValue(ctx, secretTransportKey{}, clients.SecretInFormBody)
+		}
 	}
 	return r.WithContext(ctx)
 }
