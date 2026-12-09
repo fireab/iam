@@ -23,6 +23,10 @@ const (
 	actionTenantDenied   = "login.tenant_denied"
 )
 
+// accessDeniedText describes every Tenant refusal alike: it must not tell
+// which Tenants exist.
+const accessDeniedText = "the user cannot use this client in the requested tenant"
+
 // tenantParam is the authorization request's tenant parameter (docs/03 §5).
 // zitadel/oidc does not parse it, so the authorize handler passes it on in
 // the context.
@@ -96,7 +100,7 @@ func (p *Provider) CompleteLogin(ctx context.Context, authRequestID string, l Lo
 	default:
 		// The same answer whether the Tenant is unknown, foreign or
 		// suspended: it must not tell which Tenants exist.
-		return p.endRequest(ctx, ar.ID, string(oidc.AccessDenied), "the user cannot use this client in the requested tenant")
+		return p.endRequest(ctx, ar.ID, string(oidc.AccessDenied), accessDeniedText)
 	}
 }
 

@@ -167,6 +167,18 @@ func TestTenantChooserAndSwitch(t *testing.T) {
 	if got := ce.tenantOf(t, b, sw.header.Get("Location")); got != token.TenantClaim(ce.login.ID) {
 		t.Fatalf("switched tenant_id = %s, want Login", got)
 	}
+	// One IAM Session, one active Grant per Tenant: the switch added a
+	// Grant for Login and left Beta's in place.
+	var sessions, tenants int
+	if err := ce.d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(), `SELECT count(DISTINCT session_id), count(DISTINCT tenant_id) FROM grants
+			WHERE account_id = $1 AND status = 'active' AND tenant_id IN ($2, $3)`, ce.acct.ID, ce.login.ID, ce.beta.ID).Scan(&sessions, &tenants)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if sessions != 1 || tenants != 2 {
+		t.Fatalf("grants after switch: %d sessions, %d tenants; want 1 session with Grants in both Tenants", sessions, tenants)
+	}
 
 	// prompt=select_account without a tenant: the chooser, still without
 	// credentials.
@@ -211,5 +223,42 @@ func TestOneEligibleTenantNoChooser(t *testing.T) {
 	}
 	if got := ce.tenantOf(t, b, done.header.Get("Location")); got != token.TenantClaim(ce.login.ID) {
 		t.Fatalf("tenant_id = %s, want Login", got)
+	}
+}
+
+// TestChooserNoTenantLeft: suspended everywhere while the chooser is open,
+// the page ends the request with access_denied and audits the refusal.
+func TestChooserNoTenantLeft(t *testing.T) {
+	ce := newChooserEnv(t)
+	ctx := context.Background()
+	b := ce.browser(t)
+	id, done := b.passwordLogin(t, nil)
+	if !strings.Contains(done.header.Get("Location"), "/login/tenant") {
+		t.Fatalf("after password = %s, want the chooser", done.header.Get("Location"))
+	}
+	if err := ce.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE memberships SET status = 'suspended' WHERE account_id = $1`, ce.acct.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := b.do(t, "GET", "/login/tenant?authRequest="+url.QueryEscape(id), nil, nil)
+	loc, _ := url.Parse(r.header.Get("Location"))
+	if r.status != http.StatusSeeOther || loc == nil || loc.Query().Get("error") != "access_denied" || loc.Query().Get("state") != "st-1" {
+		t.Fatalf("chooser with nothing left = %d %s", r.status, r.header.Get("Location"))
+	}
+	var n int
+	if err := ce.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action = 'login.tenant_denied' AND subject_account_id = $1
+			AND details->>'via' = 'chooser'`, ce.acct.ID).Scan(&n)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("tenant_denied audit records = %d, want 1", n)
+	}
+	// The request is gone.
+	if again := b.do(t, "GET", "/login/tenant?authRequest="+url.QueryEscape(id), nil, nil); again.status != http.StatusBadRequest {
+		t.Fatalf("chooser after the refusal = %d", again.status)
 	}
 }

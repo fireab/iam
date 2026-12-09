@@ -772,10 +772,12 @@ paths:
         parameter, no still-eligible last-used Tenant, or
         `prompt=select_account`. Lists only eligible Tenants (active
         Membership, active Tenant, Client owned or enabled), computed when
-        the page is shown, by name. Only the browser whose IAM Session
-        recorded the login can open it; anything else gets the "expired"
-        page. If no Tenant is eligible any more, the request ends and the
-        browser goes back to the Client with `access_denied`.
+        the page is shown, in slug order, showing each Tenant's name. Only
+        the browser whose IAM Session recorded the login can open it; anything else gets the "expired"
+        page. If no Tenant is eligible any more, the refusal is audited
+        (`login.tenant_denied`), the request ends and the browser goes back
+        to the Client with `access_denied`; this GET changes state, but only
+        for the browser's own IAM Session.
       x-status: implemented
       security: []
       parameters:
@@ -837,13 +839,20 @@ paths:
               tenant: 01937c4e-8b1a-7d2e-9f30-5a6b7c8d9e0f
       responses:
         "303":
-          description: Tenant chosen; continue at the provider callback.
+          description: |
+            Tenant chosen; continue at the provider callback. Or, when the
+            pick was refused and no Tenant is eligible any more: back to the
+            Client with `error=access_denied` and `state` (audited).
           headers:
             Location:
               schema:
                 type: string
                 format: uri
-              example: https://iam.example.com/oauth/authorize/callback?id=WJb8EfQWlprUH_qo0ADD4w
+              examples:
+                chosen:
+                  value: https://iam.example.com/oauth/authorize/callback?id=WJb8EfQWlprUH_qo0ADD4w
+                accessDenied:
+                  value: http://localhost:3000/callback?error=access_denied&error_description=the+user+cannot+use+this+client+in+the+requested+tenant&state=xyz
         "400":
           $ref: "#/components/responses/LoginErrorPage"
         "403":

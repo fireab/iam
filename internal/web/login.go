@@ -73,7 +73,7 @@ type Requests interface {
 	LoginRequest(ctx context.Context, id string) (oidcprovider.LoginRequest, error)
 	CompleteLogin(ctx context.Context, id string, l oidcprovider.Login) (oidcprovider.Next, error)
 	LoginRequired(ctx context.Context, id string) (string, error)
-	TenantChoices(ctx context.Context, id string, sessionID uuid.UUID) (oidcprovider.TenantChoice, error)
+	TenantChoices(ctx context.Context, id string, sessionID uuid.UUID, actor audit.Actor) (oidcprovider.TenantChoice, error)
 	ChooseTenant(ctx context.Context, id string, sessionID, tenantID uuid.UUID, actor audit.Actor) (oidcprovider.Next, error)
 }
 
@@ -301,22 +301,34 @@ func (l *Login) passwordForm(v view, email, errID string) {
 // posted checks the size, CSRF token and origin of a form post and loads
 // its sign-in request.
 func (l *Login) posted(w http.ResponseWriter, r *http.Request) (view, bool) {
+	id, ok := l.checkedPost(w, r)
+	if !ok {
+		return view{}, false
+	}
+	return l.load(w, r, id)
+}
+
+// checkedPost applies the checks every sign-in form post gets: a bounded
+// urlencoded body, the CSRF token and same-origin check, and the per-IP
+// limit. It returns the form's sign-in request ID, or answers and reports
+// false.
+func (l *Login) checkedPost(w http.ResponseWriter, r *http.Request) (string, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := r.ParseForm(); err != nil {
 		l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "login.error.forbidden")
-		return view{}, false
+		return "", false
 	}
 	id := r.PostFormValue("authRequest")
 	if !l.checkCSRF(r, id) {
 		l.fail(w, http.StatusForbidden, l.localizer(r, nil), "login.error.forbidden")
-		return view{}, false
+		return "", false
 	}
 	lim := l.cfg.Limits
 	if d := lim.Limiter.Allow(r.Context(), redis.RateLimitIP, "login", ratelimit.PeerIP(r), lim.PerIP); !d.Allowed {
 		l.tooMany(w, l.localizer(r, nil), d.RetryAfter)
-		return view{}, false
+		return "", false
 	}
-	return l.load(w, r, id)
+	return id, true
 }
 
 // tooMany renders the generic "too many attempts" page (429, Retry-After).
