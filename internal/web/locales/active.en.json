@@ -10,7 +10,6 @@
   "login.error.credentials": "The email or password is incorrect.",
   "login.error.email_invalid": "Enter a valid email address.",
   "login.error.expired": "This sign-in request has expired. Go back to the application and start again.",
-  "login.error.tenant_choice": "You belong to more than one organization. Choosing one here is not available yet: open the application from the organization you want to use.",
   "login.error.busy": "Too many people are signing in right now. Wait a moment and try again.",
   "login.error.forbidden": "This request could not be verified. Reload the page and try again.",
   "login.error.server": "Something went wrong on our side. Try again in a moment.",
@@ -18,5 +17,8 @@
   "login.error.title": "Sign-in problem",
   "logout.title": "You are signed out",
   "logout.body": "You have signed out of your account. You can close this window.",
-  "logout.error": "This sign-out request could not be completed. Sign out again from the application."
+  "logout.error": "This sign-out request could not be completed. Sign out again from the application.",
+  "login.tenant.title": "Choose an organization",
+  "login.tenant.intro": "You belong to more than one organization. Choose the one to use with this application.",
+  "login.error.tenant_unavailable": "That organization is not available. Choose one from the list."
 }

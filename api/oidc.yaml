@@ -645,7 +645,8 @@ paths:
         "303":
           description: |
             Existing IAM Session reused: continue at the provider callback
-            once the Active Tenant is resolved. Or back to the Client's
+            once the Active Tenant is resolved, or at the tenant chooser
+            (`/login/tenant`) when the user must pick one. Or back to the Client's
             redirect URI with `error` and `state`: `login_required` for
             `prompt=none` without a usable session, `access_denied` when the
             Account has no eligible Tenant for the Client (or not the
@@ -664,9 +665,6 @@ paths:
                 accessDenied:
                   value: http://localhost:3000/callback?error=access_denied&error_description=the+user+cannot+use+this+client+in+the+requested+tenant&state=xyz
         "400":
-          $ref: "#/components/responses/LoginErrorPage"
-        "501":
-          description: The Account has several eligible Tenants and nothing picks one; the tenant chooser (F4) is not built yet, so a localized error page is shown.
           $ref: "#/components/responses/LoginErrorPage"
   /login/identifier:
     post:
@@ -716,9 +714,9 @@ paths:
         to the provider callback, which redirects to the Client with a code.
         The Active Tenant is resolved first (see `/oauth/authorize`): with
         no eligible Tenant the browser goes back to the Client with
-        `access_denied` and no IAM Session is created; when the tenant
-        chooser would be needed, the session is created and a 501 page is
-        shown until the chooser exists.
+        `access_denied` and no IAM Session is created; when the user must
+        pick the Tenant, the session is created and the browser goes to the
+        tenant chooser (`/login/tenant`).
         Every attempt that fails is audited and published as `login.failed`
         (without the address). The sign-in request is claimed before the
         session is created, so a second tab finishing the same request gets
@@ -742,7 +740,7 @@ paths:
         "200":
           $ref: "#/components/responses/LoginPage"
         "303":
-          description: Signed in; continue at the provider callback, or back to the Client with `error=access_denied` and `state` when the Account has no eligible Tenant for it.
+          description: Signed in; continue at the provider callback, at the tenant chooser (`/login/tenant?authRequest=...`) when the user must pick a Tenant, or back to the Client with `error=access_denied` and `state` when the Account has no eligible Tenant for it.
           headers:
             Location:
               schema:
@@ -761,10 +759,100 @@ paths:
           $ref: "#/components/responses/LoginTooManyRequests"
         "500":
           $ref: "#/components/responses/LoginErrorPage"
-        "501":
-          description: Signed in, but the tenant chooser (F4) is needed and not built yet.
-          $ref: "#/components/responses/LoginErrorPage"
         "503":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/tenant:
+    get:
+      tags: [Login UI]
+      operationId: loginTenantChooser
+      summary: Tenant chooser (F4)
+      description: |
+        Shown after the login when the Account has several eligible Tenants
+        for the Client and nothing picks one (docs/03 §5): no `tenant`
+        parameter, no still-eligible last-used Tenant, or
+        `prompt=select_account`. Lists only eligible Tenants (active
+        Membership, active Tenant, Client owned or enabled), computed when
+        the page is shown, by name. Only the browser whose IAM Session
+        recorded the login can open it; anything else gets the "expired"
+        page. If no Tenant is eligible any more, the request ends and the
+        browser goes back to the Client with `access_denied`.
+      x-status: implemented
+      security: []
+      parameters:
+        - name: authRequest
+          in: query
+          required: true
+          schema:
+            type: string
+          example: WJb8EfQWlprUH_qo0ADD4w
+      responses:
+        "200":
+          $ref: "#/components/responses/LoginPage"
+        "303":
+          description: No eligible Tenant left; back to the Client with `error=access_denied` and `state`.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+              example: http://localhost:3000/callback?error=access_denied&error_description=the+user+cannot+use+this+client+in+the+requested+tenant&state=xyz
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+    post:
+      tags: [Login UI]
+      operationId: loginTenantChoose
+      summary: Tenant chooser submit
+      description: |
+        Records the picked Tenant as the Active Tenant and as the
+        last-used Tenant for the Account and Client, audits
+        `login.tenant_resolved` (`via: chooser`) and continues at the
+        provider callback. The Tenant is checked again: one that is not
+        eligible (a tampered form, or suspended meanwhile) is audited as
+        `login.tenant_denied` and the chooser is shown again with a generic
+        error (422). Requires the CSRF token, a same-origin request and the
+        IAM Session that recorded the login.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [authRequest, csrf, tenant]
+              properties:
+                authRequest:
+                  type: string
+                csrf:
+                  type: string
+                tenant:
+                  type: string
+                  format: uuid
+                  description: The ID of a Tenant the page listed.
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              tenant: 01937c4e-8b1a-7d2e-9f30-5a6b7c8d9e0f
+      responses:
+        "303":
+          description: Tenant chosen; continue at the provider callback.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+              example: https://iam.example.com/oauth/authorize/callback?id=WJb8EfQWlprUH_qo0ADD4w
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
           $ref: "#/components/responses/LoginErrorPage"
   /login/logged-out:
     get:

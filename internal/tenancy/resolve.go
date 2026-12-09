@@ -37,6 +37,7 @@ const (
 	ViaTenantParam  Via = "tenant_param"  // 2. the tenant parameter
 	ViaLastUsed     Via = "last_used"     // 3. the last-used Tenant
 	ViaOnlyEligible Via = "only_eligible" // 4. the one eligible Tenant (no chooser)
+	ViaChooser      Via = "chooser"       // 4. picked by the user in the tenant chooser (F4)
 )
 
 // Choice is what Active Tenant resolution decides from.

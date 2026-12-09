@@ -1,0 +1,11 @@
+{{define "content"}}
+<h1>{{.T.tenant_title}}</h1>
+<p class="who">{{.T.tenant_intro}}</p>
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+<form method="post" action="/login/tenant" class="tenants">
+  <input type="hidden" name="authRequest" value="{{.AuthRequest}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  {{range .Tenants}}<button type="submit" name="tenant" value="{{.ID}}">{{.Name}}</button>
+  {{end}}
+</form>
+{{end}}
