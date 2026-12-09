@@ -94,24 +94,29 @@ func (s *Storage) TokenRequestByRefreshToken(ctx context.Context, rt string) (op
 	return &refreshRequest{info: info, scopes: info.Scopes}, nil
 }
 
-// authorize records the Grant of a code exchange in the Client's Tenant and
-// returns the first refresh token when withRefresh is set.
+// authorize records the Grant of a code exchange in the request's Active
+// Tenant and returns the first refresh token when withRefresh is set.
 func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bool) (string, error) {
 	c, err := s.registry.Get(ctx, ar.ClientID)
 	if err != nil {
 		return "", serverError(ctx, "get client", err)
 	}
-	if c.OwnerTenantID == nil {
-		// Platform Clients need Active Tenant resolution (M2).
-		return "", oidc.ErrUnauthorizedClient().WithDescription("platform clients are not supported yet")
-	}
 	accountID, err := identity.ParseSubject(ar.Subject)
-	if err != nil || ar.SessionID == uuid.Nil {
-		return "", serverError(ctx, "auth request subject", errors.New("auth request has no account or session"))
+	if err != nil || ar.SessionID == uuid.Nil || ar.TenantID == uuid.Nil {
+		return "", serverError(ctx, "auth request subject", errors.New("auth request has no account, session or tenant"))
+	}
+	// Resolved at the login, up to ten minutes ago: a Membership suspended
+	// or the Client disabled for the Tenant since then ends here.
+	ok, err := s.stillEligible(ctx, accountID, c.ID, ar.TenantID, c.OwnerTenantID)
+	if err != nil {
+		return "", serverError(ctx, "check tenant", err)
+	}
+	if !ok {
+		return "", oidc.ErrInvalidGrant().WithDescription("the account can no longer use this client in the tenant")
 	}
 	refresh, err := s.sessions.Authorize(ctx, session.GrantInput{
 		SessionID: ar.SessionID, AccountID: accountID, ClientID: c.ID, ClientRef: c.ClientID,
-		TenantID: *c.OwnerTenantID, Scopes: ar.Scopes, Actor: requestActor(ctx),
+		TenantID: ar.TenantID, Scopes: ar.Scopes, Actor: requestActor(ctx),
 	}, withRefresh)
 	if errors.Is(err, session.ErrGrantRevoked) {
 		return "", oidc.ErrInvalidGrant().WithDescription("the session was revoked; sign in again")
@@ -119,10 +124,6 @@ func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bo
 	if err != nil {
 		return "", serverError(ctx, "authorize grant", err)
 	}
-	// The tokens of this exchange are built from ar next: tenant_id comes
-	// from here (not stored with the request; GetPrivateClaimsFromRequest
-	// refuses a token without it).
-	ar.TenantID = *c.OwnerTenantID
 	return refresh, nil
 }
 

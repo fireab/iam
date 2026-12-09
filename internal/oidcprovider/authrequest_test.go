@@ -41,18 +41,18 @@ func TestAuthRequestLifecycle(t *testing.T) {
 	s := newAuthRequests(rdb)
 	ctx := context.Background()
 
-	ar, err := s.create(ctx, sampleRequest(), "")
+	ar, err := s.create(ctx, sampleRequest(), "", "acme")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ar.ID) < 22 || ar.Done() {
+	if len(ar.ID) < 22 || ar.Done() || ar.authenticated() {
 		t.Fatalf("new request %+v", ar)
 	}
 	if ttl := rdb.TTL(ctx, redis.AuthRequestKey(ar.ID)).Val(); ttl <= 0 || ttl > redis.AuthRequestTTL {
 		t.Fatalf("auth request ttl = %v, want at most %v", ttl, redis.AuthRequestTTL)
 	}
 	got, err := s.get(ctx, ar.ID)
-	if err != nil || got.GetCodeChallenge().Method != oidc.CodeChallengeMethodS256 || got.State != "st" {
+	if err != nil || got.GetCodeChallenge().Method != oidc.CodeChallengeMethodS256 || got.State != "st" || got.TenantHint != "acme" {
 		t.Fatalf("get = %+v, %v", got, err)
 	}
 
@@ -61,11 +61,26 @@ func TestAuthRequestLifecycle(t *testing.T) {
 		t.Fatalf("code before login: %v", err)
 	}
 	login := Login{SessionID: uuid.New(), Subject: "acc-1", AuthTime: time.Now(), AMR: []string{"pwd"}}
-	if err := s.complete(ctx, ar.ID, login); err != nil {
+	done, err := s.complete(ctx, ar.ID, login)
+	if err != nil || done.Subject != "acc-1" || done.TenantHint != "acme" {
+		t.Fatalf("complete = %+v, %v", done, err)
+	}
+	if _, err := s.complete(ctx, ar.ID, Login{SessionID: uuid.New(), Subject: "acc-2"}); err == nil {
+		t.Fatal("request completed twice")
+	}
+	// Authenticated, but no code until the Active Tenant is resolved.
+	if err := s.saveCode(ctx, ar.ID, "code-0"); !errors.Is(err, errNotDone) {
+		t.Fatalf("code before tenant: %v", err)
+	}
+	tenantID := uuid.New()
+	if err := s.setTenant(ctx, ar.ID, tenantID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.complete(ctx, ar.ID, Login{SessionID: uuid.New(), Subject: "acc-2"}); err == nil {
-		t.Fatal("request completed twice")
+	if err := s.setTenant(ctx, ar.ID, uuid.New()); !errors.Is(err, errAlreadyCompleted) {
+		t.Fatalf("tenant set twice: %v", err)
+	}
+	if _, err := s.abandon(ctx, ar.ID, (*authRequest).Done); !errors.Is(err, errAlreadyCompleted) {
+		t.Fatalf("abandon a request with its tenant: %v", err)
 	}
 	// Completing keeps the original 10-minute deadline.
 	if ttl := rdb.TTL(ctx, redis.AuthRequestKey(ar.ID)).Val(); ttl <= time.Minute {
@@ -91,7 +106,7 @@ func TestAuthRequestLifecycle(t *testing.T) {
 
 	// The code works once.
 	byCode, err := s.byCode(ctx, "code-1")
-	if err != nil || byCode.Subject != "acc-1" || byCode.ClientID != "sample-spa" {
+	if err != nil || byCode.Subject != "acc-1" || byCode.ClientID != "sample-spa" || byCode.TenantID != tenantID {
 		t.Fatalf("by code = %+v, %v", byCode, err)
 	}
 	if _, err := s.byCode(ctx, "code-1"); !errors.Is(err, errCodeNotFound) {
@@ -113,10 +128,13 @@ func TestCodeNeverExtendsTheRequest(t *testing.T) {
 	rdb := testRedis(t)
 	s := newAuthRequests(rdb)
 	ctx := context.Background()
-	ar, _ := s.create(ctx, sampleRequest(), "")
+	ar, _ := s.create(ctx, sampleRequest(), "", "")
 	// Ten seconds left of the request's ten minutes.
 	rdb.Expire(ctx, redis.AuthRequestKey(ar.ID), 10*time.Second)
-	if err := s.complete(ctx, ar.ID, Login{SessionID: uuid.New(), Subject: "acc-1"}); err != nil {
+	if _, err := s.complete(ctx, ar.ID, Login{SessionID: uuid.New(), Subject: "acc-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.setTenant(ctx, ar.ID, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.saveCode(ctx, ar.ID, "late-code"); err != nil {
@@ -132,18 +150,19 @@ func TestAuthRequestAndCodeExpire(t *testing.T) {
 	s := newAuthRequests(rdb)
 	ctx := context.Background()
 
-	ar, _ := s.create(ctx, sampleRequest(), "")
+	ar, _ := s.create(ctx, sampleRequest(), "", "")
 	rdb.PExpire(ctx, redis.AuthRequestKey(ar.ID), time.Millisecond)
 	time.Sleep(20 * time.Millisecond)
 	if _, err := s.get(ctx, ar.ID); !errors.Is(err, errAuthRequestNotFound) {
 		t.Fatalf("expired request: %v", err)
 	}
-	if err := s.complete(ctx, ar.ID, Login{SessionID: uuid.New(), Subject: "acc-1"}); !errors.Is(err, errAuthRequestNotFound) {
+	if _, err := s.complete(ctx, ar.ID, Login{SessionID: uuid.New(), Subject: "acc-1"}); !errors.Is(err, errAuthRequestNotFound) {
 		t.Fatalf("complete expired request: %v", err)
 	}
 
-	ar2, _ := s.create(ctx, sampleRequest(), "")
-	_ = s.complete(ctx, ar2.ID, Login{SessionID: uuid.New(), Subject: "acc-1"})
+	ar2, _ := s.create(ctx, sampleRequest(), "", "")
+	_, _ = s.complete(ctx, ar2.ID, Login{SessionID: uuid.New(), Subject: "acc-1"})
+	_ = s.setTenant(ctx, ar2.ID, uuid.New())
 	if err := s.saveCode(ctx, ar2.ID, "code-x"); err != nil {
 		t.Fatal(err)
 	}
@@ -151,5 +170,27 @@ func TestAuthRequestAndCodeExpire(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if _, err := s.byCode(ctx, "code-x"); !errors.Is(err, errCodeNotFound) {
 		t.Fatalf("expired code: %v", err)
+	}
+}
+
+func TestAbandonPendingRequest(t *testing.T) {
+	rdb := testRedis(t)
+	s := newAuthRequests(rdb)
+	ctx := context.Background()
+	ar, _ := s.create(ctx, sampleRequest(), "", "")
+	if _, err := s.complete(ctx, ar.ID, Login{SessionID: uuid.New(), Subject: "acc-1"}); err != nil {
+		t.Fatal(err)
+	}
+	// LoginRequired keeps an authenticated request (its Tenant is being
+	// resolved); ending a login after it was resolved to no Tenant does not.
+	if _, err := s.abandon(ctx, ar.ID, (*authRequest).authenticated); !errors.Is(err, errAlreadyCompleted) {
+		t.Fatalf("abandon an authenticated request for login_required: %v", err)
+	}
+	got, err := s.abandon(ctx, ar.ID, (*authRequest).Done)
+	if err != nil || got.State != "st" {
+		t.Fatalf("abandon = %+v, %v", got, err)
+	}
+	if _, err := s.get(ctx, ar.ID); !errors.Is(err, errAuthRequestNotFound) {
+		t.Fatalf("abandoned request still there: %v", err)
 	}
 }

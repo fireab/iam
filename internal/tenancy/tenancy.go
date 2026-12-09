@@ -32,8 +32,10 @@ var slugPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 // must be platform-scoped, and writes the tenant.created audit event on the
 // new Tenant's chain.
 func CreateTenant(ctx context.Context, tx pgx.Tx, slug, name string, by audit.Actor) (Tenant, error) {
-	if !slugPattern.MatchString(slug) || name == "" {
-		return Tenant{}, fmt.Errorf("tenancy: slug must be lowercase letters, digits and inner hyphens (1–63), name is required")
+	// A slug shaped like a UUID would be read as a Tenant ID by the tenant
+	// parameter (ParseTenantHint).
+	if !slugPattern.MatchString(slug) || uuidPattern.MatchString(slug) || name == "" {
+		return Tenant{}, fmt.Errorf("tenancy: slug must be lowercase letters, digits and inner hyphens (1–63), not a UUID; name is required")
 	}
 	row, err := dbgen.New(tx).InsertTenant(ctx, dbgen.InsertTenantParams{ID: uuid.Must(uuid.NewV7()), Slug: slug, Name: name})
 	if err != nil {

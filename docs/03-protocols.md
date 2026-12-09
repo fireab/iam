@@ -93,6 +93,15 @@ GET /oauth/authorize?
 3. The last-used Tenant for this Account and Client, if still valid
 4. Otherwise the **tenant chooser** page (skipped if the Account has exactly one eligible Membership)
 
+Details (decided in 123ru7v3k75):
+- **Eligible** Tenant: active Membership, active Tenant, and the Client is the Tenant's own (Tenant Client) or enabled there (`tenant_client_enablements`, Platform Client).
+- `tenant` accepts the slug, the Tenant ID or the `tenant_id` claim value (`ten_<uuid>`); slugs can never look like a UUID. At `/oauth/authorize` only its shape is checked (`invalid_request`). Whether it names an eligible Tenant is decided after the login, so a foreign, unknown or suspended Tenant all get the same `access_denied`. A Tenant Client with a `tenant` naming another Tenant is refused the same way; the parameter never falls through to later steps.
+- The last-used Tenant is stored per (Account, Client) in `last_used_tenants` whenever a login resolves its Tenant. Refreshes never write it, so background token activity cannot outvote the user's last choice. `prompt=select_account` skips it.
+- `prompt=none` with no eligible Tenant at all is `access_denied` (the Account cannot get in, interaction would not help); `interaction_required` is only for the case that needs the chooser.
+- A failure while resolving (database or Redis) ends the request with `server_error` at the Client, rather than leaving it to expire.
+- No eligible Tenant: `access_denied` to the redirect URI; with `prompt=none`, a case that needs the chooser: `interaction_required`. Resolution needs no UI whenever the result is unambiguous, so silent SSO (F3) keeps working.
+- Audit: `login.tenant_resolved` on the Tenant's chain (with the step that decided, `via`), or `login.tenant_denied` on the platform chain. The code exchange checks eligibility again before it creates the Grant.
+
 ## 6. Scopes
 
 | Scope | Grants |

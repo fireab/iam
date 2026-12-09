@@ -15,6 +15,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
+	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/platform/redis"
 )
 
@@ -51,15 +52,20 @@ type authRequest struct {
 	// HintSubject is the sub of a valid id_token_hint (verified by the
 	// library): only a session of that Account may answer the request.
 	HintSubject string `json:"hint_subject,omitempty"`
+	// TenantHint is the tenant parameter (canonical slug or ID), if any:
+	// step 2 of Active Tenant resolution (docs/03 §5).
+	TenantHint string `json:"tenant_hint,omitempty"`
 
 	// Set when the login finishes (Complete).
 	Subject   string    `json:"subject,omitempty"`
 	SessionID uuid.UUID `json:"session_id,omitzero"`
-	// TenantID is the Grant's Tenant, set at code exchange (not stored).
-	TenantID uuid.UUID `json:"-"`
-	AuthTime time.Time `json:"auth_time,omitzero"`
-	AMR      []string  `json:"amr,omitempty"`
-	ACR      string    `json:"acr,omitempty"`
+	AuthTime  time.Time `json:"auth_time,omitzero"`
+	AMR       []string  `json:"amr,omitempty"`
+	ACR       string    `json:"acr,omitempty"`
+
+	// TenantID is the Active Tenant, set once resolved after the login
+	// (docs/03 §5); the Grant and the tokens belong to it.
+	TenantID uuid.UUID `json:"tenant_id,omitzero"`
 
 	// CodeIssued is set when the callback issues the code: one code per
 	// request, so a replayed callback cannot mint a second one.
@@ -79,9 +85,18 @@ func (a *authRequest) GetRedirectURI() string             { return a.RedirectURI
 func (a *authRequest) GetScopes() []string                { return a.Scopes }
 func (a *authRequest) GetState() string                   { return a.State }
 func (a *authRequest) GetSubject() string                 { return a.Subject }
-func (a *authRequest) Done() bool                         { return a.Subject != "" }
 func (a *authRequest) GetResponseType() oidc.ResponseType { return a.ResponseType }
 func (a *authRequest) GetResponseMode() oidc.ResponseMode { return a.ResponseMode }
+
+// Done reports whether the callback may issue a code: the login finished
+// and the Active Tenant is resolved. Until then the library's callback
+// answers interaction_required.
+func (a *authRequest) Done() bool { return a.authenticated() && a.TenantID != uuid.Nil }
+
+// authenticated reports whether a login was recorded (Complete). The
+// sign-in pages never offer such a request again, even while its Tenant is
+// still being chosen.
+func (a *authRequest) authenticated() bool { return a.Subject != "" }
 
 // GetCodeChallenge returns the PKCE challenge the code is bound to.
 func (a *authRequest) GetCodeChallenge() *oidc.CodeChallenge {
@@ -118,6 +133,8 @@ type Login struct {
 	AuthTime  time.Time
 	AMR       []string // e.g. ["pwd"]
 	ACR       string
+	// Actor is who signed in (IP, user agent) for the audit records.
+	Actor audit.Actor
 }
 
 // authRequests stores AuthRequests and authorization codes in Redis.
@@ -135,9 +152,9 @@ func newAuthRequests(rdb *redis.Client) *authRequests {
 }
 
 // create stores a new authRequest for a validated authorization request.
-func (s *authRequests) create(ctx context.Context, r *oidc.AuthRequest, hintSubject string) (*authRequest, error) {
+func (s *authRequests) create(ctx context.Context, r *oidc.AuthRequest, hintSubject, tenantHint string) (*authRequest, error) {
 	ar := fromOIDC(r, s.now())
-	ar.HintSubject = hintSubject
+	ar.HintSubject, ar.TenantHint = hintSubject, tenantHint
 	b, err := json.Marshal(ar)
 	if err != nil {
 		return nil, fmt.Errorf("oidcprovider: encode auth request: %w", err)
@@ -168,19 +185,63 @@ func (s *authRequests) get(ctx context.Context, id string) (*authRequest, error)
 	return &ar, nil
 }
 
-// complete records the finished login. A request is completed once; a
-// second login for the same request (another tab, a replay) is refused.
-func (s *authRequests) complete(ctx context.Context, id string, l Login) error {
+// complete records the finished login and returns the updated request. A
+// request is completed once; a second login for the same request (another
+// tab, a replay) is refused.
+func (s *authRequests) complete(ctx context.Context, id string, l Login) (*authRequest, error) {
 	if l.Subject == "" || l.SessionID == uuid.Nil {
-		return errors.New("oidcprovider: login without subject or session")
+		return nil, errors.New("oidcprovider: login without subject or session")
 	}
-	return s.update(ctx, id, func(ar *authRequest, remaining time.Duration) (time.Duration, error) {
-		if ar.Done() {
+	var out authRequest
+	err := s.update(ctx, id, func(ar *authRequest, remaining time.Duration) (time.Duration, error) {
+		if ar.authenticated() {
 			return 0, errAlreadyCompleted
 		}
 		ar.Subject, ar.SessionID, ar.AuthTime, ar.AMR, ar.ACR = l.Subject, l.SessionID, l.AuthTime, l.AMR, l.ACR
+		out = *ar
 		return remaining, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// setTenant records the resolved Active Tenant of an authenticated request,
+// once.
+func (s *authRequests) setTenant(ctx context.Context, id string, tenantID uuid.UUID) error {
+	if tenantID == uuid.Nil {
+		return errors.New("oidcprovider: no tenant to set")
+	}
+	return s.update(ctx, id, func(ar *authRequest, remaining time.Duration) (time.Duration, error) {
+		switch {
+		case !ar.authenticated():
+			return 0, errNotDone
+		case ar.TenantID != uuid.Nil:
+			return 0, errAlreadyCompleted
+		}
+		ar.TenantID = tenantID
+		return remaining, nil
+	})
+}
+
+// abandon deletes a request that gets no code, and returns it so the
+// caller can send an error to its redirect URI. keep refuses (with
+// errAlreadyCompleted) a request that must stay, checked in the same
+// transaction as the delete.
+func (s *authRequests) abandon(ctx context.Context, id string, keep func(*authRequest) bool) (*authRequest, error) {
+	var out authRequest
+	err := s.update(ctx, id, func(cur *authRequest, remaining time.Duration) (time.Duration, error) {
+		if keep(cur) {
+			return 0, errAlreadyCompleted
+		}
+		out = *cur
+		return remaining, nil
+	}, func(p goredis.Pipeliner) { p.Del(ctx, redis.AuthRequestKey(id)) })
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // saveCode binds a new authorization code to an authenticated request. The

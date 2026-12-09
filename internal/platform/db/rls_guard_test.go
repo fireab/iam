@@ -107,15 +107,28 @@ func TestTenancyMigrationKeepsM1Data(t *testing.T) {
 	if err := Migrate(ctx, url, "up", &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	// Back to the M1 schema (before 00012), with M1 data in it.
-	if err := Migrate(ctx, url, "down", &bytes.Buffer{}); err != nil {
-		t.Fatal(err)
-	}
 	admin, err := pgx.Connect(ctx, env.adminURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = admin.Close(ctx) }()
+	// Back to the M1 schema (before 00012), with M1 data in it: down until
+	// the memberships table is gone, however many migrations came after.
+	for steps := 0; ; steps++ {
+		var gone bool
+		if err := admin.QueryRow(ctx, `SELECT to_regclass('memberships') IS NULL`).Scan(&gone); err != nil {
+			t.Fatal(err)
+		}
+		if gone {
+			break
+		}
+		if steps == 50 {
+			t.Fatal("memberships still exists after 50 down migrations")
+		}
+		if err := Migrate(ctx, url, "down", &bytes.Buffer{}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, q := range []string{
 		`INSERT INTO tenants (id, slug, name) VALUES ('01900000-0000-7000-8000-000000000001', 'dev', 'Dev'),
 		                                           ('01900000-0000-7000-8000-000000000002', 'other', 'Other')`,

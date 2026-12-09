@@ -37,3 +37,27 @@ FROM memberships m
 JOIN tenants t ON t.id = m.tenant_id
 WHERE m.account_id = @account_id
 ORDER BY t.slug;
+
+-- name: ListEligibleTenants :many
+-- The Tenants an Account may sign in to with a Client (Active Tenant
+-- resolution, docs/03 §5): active Membership in an active Tenant, and the
+-- Client is the Tenant's own (Tenant Client) or enabled there (Platform
+-- Client). Account scope.
+SELECT t.id, t.slug, t.name
+FROM memberships m
+JOIN tenants t ON t.id = m.tenant_id
+WHERE m.account_id = @account_id AND m.status = 'active' AND t.status = 'active'
+  AND CASE
+        WHEN sqlc.narg(owner_tenant_id)::uuid IS NOT NULL THEN t.id = sqlc.narg(owner_tenant_id)::uuid
+        ELSE EXISTS (SELECT 1 FROM tenant_client_enablements e
+                     WHERE e.tenant_id = t.id AND e.client_id = @client_id AND e.enabled)
+      END
+ORDER BY t.slug;
+
+-- name: LastUsedTenant :one
+-- The Tenant the Account last signed in to with the Client (account scope).
+SELECT tenant_id FROM last_used_tenants WHERE account_id = @account_id AND client_id = @client_id;
+
+-- name: SetLastUsedTenant :exec
+INSERT INTO last_used_tenants (account_id, client_id, tenant_id) VALUES (@account_id, @client_id, @tenant_id)
+ON CONFLICT ON CONSTRAINT last_used_tenants_pkey DO UPDATE SET tenant_id = EXCLUDED.tenant_id, updated_at = now();

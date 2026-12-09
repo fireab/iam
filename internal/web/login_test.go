@@ -99,8 +99,10 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		if err != nil {
 			return err
 		}
-		_, err = identity.MarkVerified(ctx, tx, ident.ID, system)
-		return err
+		if _, err = identity.MarkVerified(ctx, tx, ident.ID, system); err != nil {
+			return err
+		}
+		return addMember(ctx, tx, ten.ID, acc.ID)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -611,8 +613,17 @@ func TestPromptNone(t *testing.T) {
 	isError(loginPage(other, url.Values{"prompt": {"none"}, "id_token_hint": {tr.IDToken}}), "login_required")
 }
 
+// addMember makes the Account an active Member of the Tenant (Active
+// Tenant resolution requires one).
+func addMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID) error {
+	_, err := tenancy.AddMember(ctx, tx, tenancy.NewMembership{
+		TenantID: tenantID, AccountID: accountID, Status: tenancy.MembershipActive, AddedVia: tenancy.AddedViaSeed,
+	}, audit.Actor{Type: audit.ActorSystem})
+	return err
+}
+
 // newAccount adds an active Account with a verified email and the test
-// password.
+// password, an active Member of the login Tenant.
 func (e *env) newAccount(t *testing.T, email string) uuid.UUID {
 	t.Helper()
 	ctx := context.Background()
@@ -625,8 +636,10 @@ func (e *env) newAccount(t *testing.T, email string) uuid.UUID {
 		if err != nil {
 			return err
 		}
-		_, err = identity.MarkVerified(ctx, tx, ident.ID, system)
-		return err
+		if _, err = identity.MarkVerified(ctx, tx, ident.ID, system); err != nil {
+			return err
+		}
+		return addMember(ctx, tx, e.tenantID, acc.ID)
 	})
 	if err != nil {
 		t.Fatal(err)

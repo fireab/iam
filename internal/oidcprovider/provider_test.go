@@ -16,7 +16,9 @@ import (
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
+	"github.com/fireab/iam/internal/identity"
 	iamcrypto "github.com/fireab/iam/internal/platform/crypto"
+	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbtest"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/platform/telemetry"
@@ -33,10 +35,14 @@ type testOP struct {
 	rdb      *redis.Client
 	clientID string
 	signer   token.Signer
+	pool     *db.Pool
+	tenant   tenancy.Tenant // owns the Client
+	account  uuid.UUID      // an active Member of tenant
 }
 
 // newTestOP runs the provider on real PostgreSQL and Redis with one public
-// development Client.
+// development Client of a Tenant, and one Account that is an active Member
+// of it.
 func newTestOP(t *testing.T) *testOP {
 	t.Helper()
 	rdb := testRedis(t)
@@ -44,9 +50,14 @@ func newTestOP(t *testing.T) *testOP {
 	ctx := context.Background()
 	system := audit.Actor{Type: audit.ActorSystem}
 	clientID := "e2e-" + uuid.NewString()[:8]
+	var ten tenancy.Tenant
+	var accountID uuid.UUID
 	err := d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
-		ten, err := tenancy.CreateTenant(ctx, tx, "e2e", "E2E", system)
-		if err != nil {
+		var err error
+		if ten, err = tenancy.CreateTenant(ctx, tx, "e2e", "E2E", system); err != nil {
+			return err
+		}
+		if accountID, err = newMember(ctx, tx, "member@example.com", ten.ID); err != nil {
 			return err
 		}
 		_, _, err = clients.Create(ctx, tx, clients.NewClient{
@@ -95,7 +106,26 @@ func newTestOP(t *testing.T) *testOP {
 		// for routing here, and web's own tests drive the real pages.
 		Login: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }),
 	})
-	return &testOP{server: srv, provider: provider, storage: storage, rdb: rdb, clientID: clientID, signer: signer}
+	return &testOP{server: srv, provider: provider, storage: storage, rdb: rdb, clientID: clientID, signer: signer,
+		pool: d.Pool, tenant: ten, account: accountID}
+}
+
+// newMember creates an active Account and, for each Tenant given, an
+// active Membership.
+func newMember(ctx context.Context, tx pgx.Tx, email string, tenants ...uuid.UUID) (uuid.UUID, error) {
+	system := audit.Actor{Type: audit.ActorSystem}
+	acc, _, err := identity.CreateAccount(ctx, tx, identity.NewAccount{Email: email, Status: identity.StatusActive}, system)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	for _, t := range tenants {
+		if _, err := tenancy.AddMember(ctx, tx, tenancy.NewMembership{
+			TenantID: t, AccountID: acc.ID, Status: tenancy.MembershipActive, AddedVia: tenancy.AddedViaSeed,
+		}, system); err != nil {
+			return uuid.Nil, err
+		}
+	}
+	return acc.ID, nil
 }
 
 // get fetches a URL without following redirects and returns the Location.
@@ -145,13 +175,14 @@ func TestAuthorizeLoginCallbackCode(t *testing.T) {
 	}
 
 	// 2. The login UI completes the request and redirects to the callback.
-	accountID := uuid.NewString()
-	callback, err := o.provider.CompleteLogin(ctx, id, Login{Subject: accountID, SessionID: uuid.New(), AuthTime: time.Now(), AMR: []string{"pwd"}})
+	accountID := identity.Subject(o.account)
+	next, err := o.provider.CompleteLogin(ctx, id, Login{Subject: accountID, SessionID: uuid.New(), AuthTime: time.Now(), AMR: []string{"pwd"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(callback, o.server.URL+AuthorizePath+"/callback") {
-		t.Fatalf("callback url %q", callback)
+	callback := next.URL
+	if next.Step != NextCallback || !strings.HasPrefix(callback, o.server.URL+AuthorizePath+"/callback") {
+		t.Fatalf("next = %+v", next)
 	}
 
 	// 3. The callback redirects to the Client with a code and the state.

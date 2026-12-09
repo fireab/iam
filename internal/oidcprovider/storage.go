@@ -15,6 +15,7 @@ import (
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/session"
+	"github.com/fireab/iam/internal/tenancy"
 	"github.com/fireab/iam/internal/token"
 )
 
@@ -152,9 +153,17 @@ func (s *Storage) CreateAuthRequest(ctx context.Context, r *oidc.AuthRequest, hi
 	if !slices.Contains(r.Scopes, oidc.ScopeOpenID) {
 		return nil, oidc.ErrInvalidScope().WithDescription("openid is required and must be allowed for this client")
 	}
+	// The tenant parameter is kept for Active Tenant resolution after the
+	// login (docs/03 §5). Only its shape is checked here: whether it names
+	// a Tenant the Account may enter is decided, and refused alike for
+	// every reason, once the Account is known.
+	hint, err := tenancy.ParseTenantHint(tenantHint(ctx))
+	if err != nil {
+		return nil, oidc.ErrInvalidRequest().WithDescription("tenant must be a tenant slug or ID")
+	}
 	// prompt=none goes on to the login UI too: it answers with the
 	// browser's IAM Session or sends login_required back (Provider.LoginRequired).
-	ar, err := s.requests.create(ctx, r, hintSubject)
+	ar, err := s.requests.create(ctx, r, hintSubject, hint.String())
 	if err != nil {
 		return nil, serverError(ctx, "create auth request", err)
 	}
@@ -215,12 +224,6 @@ func (s *Storage) DeleteAuthRequest(ctx context.Context, id string) error {
 		return serverError(ctx, "delete auth request", err)
 	}
 	return nil
-}
-
-// CompleteAuthRequest records a finished login on the authRequest; the
-// login UI calls it before redirecting to the provider's callback.
-func (s *Storage) CompleteAuthRequest(ctx context.Context, id string, l Login) error {
-	return s.requests.complete(ctx, id, l)
 }
 
 // --- Keys ---
