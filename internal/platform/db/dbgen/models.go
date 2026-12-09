@@ -502,6 +502,13 @@ type IamSession struct {
 	CreatedAt           pgtype.Timestamptz
 }
 
+type LastUsedTenant struct {
+	AccountID uuid.UUID
+	ClientID  uuid.UUID
+	TenantID  uuid.UUID
+	UpdatedAt pgtype.Timestamptz
+}
+
 type Membership struct {
 	ID         uuid.UUID
 	TenantID   uuid.UUID

@@ -225,13 +225,14 @@ func (s *authRequests) setTenant(ctx context.Context, id string, tenantID uuid.U
 	})
 }
 
-// abandon deletes a request that was not answered with a code, and returns
-// it so the caller can send an error to its redirect URI. A request that
-// already has its Tenant (its code may be on the way) is left alone.
-func (s *authRequests) abandon(ctx context.Context, id string) (*authRequest, error) {
+// abandon deletes a request that gets no code, and returns it so the
+// caller can send an error to its redirect URI. keep refuses (with
+// errAlreadyCompleted) a request that must stay, checked in the same
+// transaction as the delete.
+func (s *authRequests) abandon(ctx context.Context, id string, keep func(*authRequest) bool) (*authRequest, error) {
 	var out authRequest
 	err := s.update(ctx, id, func(cur *authRequest, remaining time.Duration) (time.Duration, error) {
-		if cur.Done() {
+		if keep(cur) {
 			return 0, errAlreadyCompleted
 		}
 		out = *cur

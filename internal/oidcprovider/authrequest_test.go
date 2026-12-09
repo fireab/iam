@@ -79,7 +79,7 @@ func TestAuthRequestLifecycle(t *testing.T) {
 	if err := s.setTenant(ctx, ar.ID, uuid.New()); !errors.Is(err, errAlreadyCompleted) {
 		t.Fatalf("tenant set twice: %v", err)
 	}
-	if _, err := s.abandon(ctx, ar.ID); !errors.Is(err, errAlreadyCompleted) {
+	if _, err := s.abandon(ctx, ar.ID, (*authRequest).Done); !errors.Is(err, errAlreadyCompleted) {
 		t.Fatalf("abandon a request with its tenant: %v", err)
 	}
 	// Completing keeps the original 10-minute deadline.
@@ -181,7 +181,12 @@ func TestAbandonPendingRequest(t *testing.T) {
 	if _, err := s.complete(ctx, ar.ID, Login{SessionID: uuid.New(), Subject: "acc-1"}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.abandon(ctx, ar.ID)
+	// LoginRequired keeps an authenticated request (its Tenant is being
+	// resolved); ending a login after it was resolved to no Tenant does not.
+	if _, err := s.abandon(ctx, ar.ID, (*authRequest).authenticated); !errors.Is(err, errAlreadyCompleted) {
+		t.Fatalf("abandon an authenticated request for login_required: %v", err)
+	}
+	got, err := s.abandon(ctx, ar.ID, (*authRequest).Done)
 	if err != nil || got.State != "st" {
 		t.Fatalf("abandon = %+v, %v", got, err)
 	}

@@ -298,6 +298,16 @@ CREATE TABLE tenant_client_enablements (
 );
 CREATE INDEX tenant_client_enablements_client ON tenant_client_enablements (client_id);
 
+-- The Tenant an Account last signed in to with a Client (Active Tenant
+-- resolution step 3, docs/03 §5). Written by logins only, never refreshes.
+CREATE TABLE last_used_tenants (
+  account_id uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  client_id  uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  tenant_id  uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (account_id, client_id)
+);
+
 -- Service Client allowed Management API scopes & onboarding subset
 CREATE TABLE service_client_settings (
   client_id          uuid PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE,

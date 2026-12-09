@@ -33,10 +33,10 @@ type Via string
 
 // The resolution steps (docs/03 §5).
 const (
-	ViaClientOwner    Via = "client_owner"    // 1. the Tenant Client's owner
-	ViaTenantParam    Via = "tenant_param"    // 2. the tenant parameter
-	ViaLastUsed       Via = "last_used"       // 3. the last-used Tenant
-	ViaOnlyMembership Via = "only_membership" // 4. the one eligible Tenant (no chooser)
+	ViaClientOwner  Via = "client_owner"  // 1. the Tenant Client's owner
+	ViaTenantParam  Via = "tenant_param"  // 2. the tenant parameter
+	ViaLastUsed     Via = "last_used"     // 3. the last-used Tenant
+	ViaOnlyEligible Via = "only_eligible" // 4. the one eligible Tenant (no chooser)
 )
 
 // Choice is what Active Tenant resolution decides from.
@@ -46,8 +46,8 @@ type Choice struct {
 	OwnerTenantID *uuid.UUID
 	// Hint is the authorization request's tenant parameter, if any.
 	Hint TenantHint
-	// LastUsed is the Tenant of the Account's last Grant with this Client
-	// (uuid.Nil if none).
+	// LastUsed is the Tenant the Account last signed in to with this
+	// Client (LastUsedTenant; uuid.Nil if none).
 	LastUsed uuid.UUID
 	// SelectAccount (prompt=select_account) asks to choose again, so the
 	// last-used Tenant is not taken.
@@ -103,7 +103,7 @@ func Resolve(c Choice) Resolution {
 	case 0:
 		return Resolution{Outcome: Denied}
 	case 1:
-		return Resolution{Outcome: Resolved, Tenant: c.Eligible[0], Via: ViaOnlyMembership}
+		return Resolution{Outcome: Resolved, Tenant: c.Eligible[0], Via: ViaOnlyEligible}
 	}
 	return Resolution{Outcome: ChooserNeeded}
 }
@@ -178,9 +178,19 @@ func EligibleTenants(ctx context.Context, tx pgx.Tx, accountID, clientID uuid.UU
 	return out, nil
 }
 
-// LastUsedTenant returns the Tenant of the Account's most recently used
-// Grant for the Client, or uuid.Nil. Whether it is still eligible is
-// Resolve's business. tx is account-scoped.
+// SetLastUsedTenant remembers the Tenant a login with the Client resolved
+// to. Only logins write it, never refreshes, so background token activity
+// cannot outvote the user's last choice. tx is account-scoped.
+func SetLastUsedTenant(ctx context.Context, tx pgx.Tx, accountID, clientID, tenantID uuid.UUID) error {
+	if err := dbgen.New(tx).SetLastUsedTenant(ctx, dbgen.SetLastUsedTenantParams{AccountID: accountID, ClientID: clientID, TenantID: tenantID}); err != nil {
+		return fmt.Errorf("tenancy: set last used tenant: %w", err)
+	}
+	return nil
+}
+
+// LastUsedTenant returns the Tenant the Account last signed in to with the
+// Client, or uuid.Nil. Whether it is still eligible is Resolve's business.
+// tx is account-scoped.
 func LastUsedTenant(ctx context.Context, tx pgx.Tx, accountID, clientID uuid.UUID) (uuid.UUID, error) {
 	id, err := dbgen.New(tx).LastUsedTenant(ctx, dbgen.LastUsedTenantParams{AccountID: accountID, ClientID: clientID})
 	if errors.Is(err, pgx.ErrNoRows) {

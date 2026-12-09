@@ -413,18 +413,18 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 }
 
 // signIn claims the sign-in request first (a second tab finishing the same
-// request is refused before anything is written), then creates the IAM
+// request is refused before anything is written) and lets the provider
+// resolve the Active Tenant. Refused there, the browser goes back to the
+// Client and no IAM Session is created. Otherwise it creates the IAM
 // Session with its audit and outbox records in one transaction, sets the
-// cookie and sends the browser to the provider callback.
+// cookie and continues: to the provider callback, or the tenant chooser.
 func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 	ctx := v.r.Context()
 	now := time.Now()
 	sessionID := uuid.Must(uuid.NewV7())
-	signedIn := actor
-	signedIn.ID = &accountID
 	next, err := l.cfg.Requests.CompleteLogin(ctx, v.ar.ID, oidcprovider.Login{
 		Subject: identity.Subject(accountID), SessionID: sessionID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
-		Actor: signedIn,
+		Actor: actor,
 	})
 	if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
 		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")

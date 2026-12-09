@@ -114,13 +114,16 @@ func TestTenancyMigrationKeepsM1Data(t *testing.T) {
 	defer func() { _ = admin.Close(ctx) }()
 	// Back to the M1 schema (before 00012), with M1 data in it: down until
 	// the memberships table is gone, however many migrations came after.
-	for range 20 {
+	for steps := 0; ; steps++ {
 		var gone bool
 		if err := admin.QueryRow(ctx, `SELECT to_regclass('memberships') IS NULL`).Scan(&gone); err != nil {
 			t.Fatal(err)
 		}
 		if gone {
 			break
+		}
+		if steps == 50 {
+			t.Fatal("memberships still exists after 50 down migrations")
 		}
 		if err := Migrate(ctx, url, "down", &bytes.Buffer{}); err != nil {
 			t.Fatal(err)

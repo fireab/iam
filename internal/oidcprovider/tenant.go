@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
+	"log/slog"
 	"slices"
 
 	"github.com/google/uuid"
@@ -37,25 +37,6 @@ func tenantHint(ctx context.Context) string {
 	return h
 }
 
-// authorizeParams handles what zitadel/oidc leaves out of the authorization
-// request: it answers request_uri_not_supported (OIDC Core §6.2; the library
-// would otherwise go on with the plain parameters as if it had not been
-// sent), and passes the tenant parameter on to CreateAuthRequest.
-func authorizeParams(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err == nil {
-			if r.Form.Has("request_uri") {
-				http.Error(w, "request_uri_not_supported", http.StatusBadRequest)
-				return
-			}
-			if h := r.Form.Get(tenantParam); h != "" {
-				r = r.WithContext(context.WithValue(r.Context(), tenantHintKey{}, h))
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 // NextStep is where the browser goes once a login is recorded.
 type NextStep int
 
@@ -84,24 +65,26 @@ type Next struct {
 // The login UI calls it.
 func (p *Provider) CompleteLogin(ctx context.Context, authRequestID string, l Login) (Next, error) {
 	ar, err := p.storage.requests.complete(ctx, authRequestID, l)
-	if errors.Is(err, errAuthRequestNotFound) || errors.Is(err, errAlreadyCompleted) {
-		return Next{}, ErrLoginRequestNotFound
-	}
 	if err != nil {
-		return Next{}, err
+		return Next{}, loginGone(err)
 	}
 	res, err := p.storage.resolveTenant(ctx, ar, l.Actor)
+	if err == nil && res.Outcome == tenancy.Resolved {
+		if err = p.storage.requests.setTenant(ctx, ar.ID, res.Tenant.ID); errors.Is(err, errAuthRequestNotFound) || errors.Is(err, errAlreadyCompleted) {
+			return Next{}, ErrLoginRequestNotFound
+		}
+	}
 	if err != nil {
+		// The request is authenticated but has no Tenant: end it, so the
+		// Client hears of the failure instead of waiting for it to expire.
+		slog.ErrorContext(ctx, "active tenant resolution failed", "err", err)
+		if next, endErr := p.endRequest(ctx, ar.ID, string(oidc.ServerError), "the sign-in could not be completed"); endErr == nil {
+			return next, nil
+		}
 		return Next{}, err
 	}
 	switch res.Outcome {
 	case tenancy.Resolved:
-		if err := p.storage.requests.setTenant(ctx, ar.ID, res.Tenant.ID); err != nil {
-			if errors.Is(err, errAuthRequestNotFound) || errors.Is(err, errAlreadyCompleted) {
-				return Next{}, ErrLoginRequestNotFound
-			}
-			return Next{}, err
-		}
 		return Next{Step: NextCallback, URL: op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), ar.ID)}, nil
 	case tenancy.ChooserNeeded:
 		if !slices.Contains(ar.Prompt, oidc.PromptNone) {
@@ -119,12 +102,10 @@ func (p *Provider) CompleteLogin(ctx context.Context, authRequestID string, l Lo
 // endRequest discards an authenticated request that gets no code and sends
 // the error to the Client.
 func (p *Provider) endRequest(ctx context.Context, id, errType, description string) (Next, error) {
-	ar, err := p.storage.requests.abandon(ctx, id)
-	if errors.Is(err, errAuthRequestNotFound) || errors.Is(err, errAlreadyCompleted) {
-		return Next{}, ErrLoginRequestNotFound
-	}
+	// Kept only once its Tenant is set: its code may be on the way.
+	ar, err := p.storage.requests.abandon(ctx, id, (*authRequest).Done)
 	if err != nil {
-		return Next{}, err
+		return Next{}, loginGone(err)
 	}
 	u, err := errorRedirect(ar, errType, description)
 	if err != nil {
@@ -133,7 +114,17 @@ func (p *Provider) endRequest(ctx context.Context, id, errType, description stri
 	return Next{Step: NextClient, URL: u}, nil
 }
 
-// resolveTenant decides the Active Tenant of an authenticated request and
+// loginGone maps the request store's "no such pending request" refusals
+// to ErrLoginRequestNotFound.
+func loginGone(err error) error {
+	if errors.Is(err, errAuthRequestNotFound) || errors.Is(err, errAlreadyCompleted) {
+		return ErrLoginRequestNotFound
+	}
+	return err
+}
+
+// resolveTenant decides the Active Tenant of an authenticated request,
+// remembers a resolved one as the Account's last used with the Client, and
 // audits the decision; a ChooserNeeded outcome is audited once the user has
 // chosen.
 func (s *Storage) resolveTenant(ctx context.Context, ar *authRequest, actor audit.Actor) (tenancy.Resolution, error) {
@@ -145,9 +136,10 @@ func (s *Storage) resolveTenant(ctx context.Context, ar *authRequest, actor audi
 	if err != nil {
 		return tenancy.Resolution{}, fmt.Errorf("oidcprovider: get client: %w", err)
 	}
-	// Stored canonical at authorize; a value that no longer parses names
-	// no Tenant.
-	hint, hintErr := tenancy.ParseTenantHint(ar.TenantHint)
+	hint, err := tenancy.ParseTenantHint(ar.TenantHint) // stored canonical at authorize
+	if err != nil {
+		return tenancy.Resolution{}, fmt.Errorf("oidcprovider: stored tenant hint: %w", err)
+	}
 	choice := tenancy.Choice{
 		OwnerTenantID: c.OwnerTenantID, Hint: hint,
 		SelectAccount: slices.Contains(ar.Prompt, oidc.PromptSelectAccount),
@@ -166,12 +158,12 @@ func (s *Storage) resolveTenant(ctx context.Context, ar *authRequest, actor audi
 			return err
 		}
 		res = tenancy.Resolve(choice)
-		if hintErr != nil {
-			res = tenancy.Resolution{Outcome: tenancy.Denied}
-		}
 		details := map[string]any{"client_id": c.ClientID, "tenant_param": ar.TenantHint != ""}
 		switch res.Outcome {
 		case tenancy.Resolved:
+			if err := tenancy.SetLastUsedTenant(ctx, tx, accountID, c.ID, res.Tenant.ID); err != nil {
+				return err
+			}
 			details["via"] = string(res.Via)
 			_, err = audit.AppendBy(ctx, tx, actor, audit.Event{
 				TenantID: &res.Tenant.ID, Action: actionTenantResolved, TargetType: "tenant", TargetID: &res.Tenant.ID,

@@ -175,7 +175,8 @@ func TestActiveTenantPlatformClient(t *testing.T) {
 	if ar := w.redeem(t, next); ar.TenantID != w.b.ID {
 		t.Fatalf("tenant=ten_<B> resolved %v", ar.TenantID)
 	}
-	// The code exchange records the Grant in B: B becomes the last used.
+	// The code exchange; refreshes of this Grant never change the
+	// last-used Tenant, only logins do. B is the last one chosen.
 	if _, err := w.storage.authorize(ctx, ar, false); err != nil {
 		t.Fatal(err)
 	}
@@ -197,8 +198,8 @@ func TestActiveTenantPlatformClient(t *testing.T) {
 	if ar := w.redeem(t, next); ar.TenantID != w.tenant.ID {
 		t.Fatalf("after suspension resolved %v, want A", ar.TenantID)
 	}
-	if _, d := w.lastAudit(t, actionTenantResolved); d["via"] != "only_membership" {
-		t.Fatalf("audit via = %v, want only_membership", d["via"])
+	if _, d := w.lastAudit(t, actionTenantResolved); d["via"] != "only_eligible" {
+		t.Fatalf("audit via = %v, want only_eligible", d["via"])
 	}
 
 	// Suspended Membership, Client not enabled (C), unknown Tenant: the

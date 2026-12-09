@@ -139,6 +139,25 @@ func cacheFor(d time.Duration, next http.Handler) http.Handler {
 	})
 }
 
+// authorizeParams handles what zitadel/oidc leaves out of the authorization
+// request: it answers request_uri_not_supported (OIDC Core §6.2; the library
+// would otherwise go on with the plain parameters as if it had not been
+// sent), and passes the tenant parameter on to CreateAuthRequest.
+func authorizeParams(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err == nil {
+			if r.Form.Has("request_uri") {
+				http.Error(w, "request_uri_not_supported", http.StatusBadRequest)
+				return
+			}
+			if h := r.Form.Get(tenantParam); h != "" {
+				r = r.WithContext(context.WithValue(r.Context(), tenantHintKey{}, h))
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // discovery serves zitadel/oidc's metadata corrected to what this provider
 // accepts: the library hard-codes implicit and hybrid response types and
 // the implicit and jwt-bearer grants, all of which we refuse (docs/03 §3,
@@ -231,8 +250,8 @@ func (p *Provider) LoginRequest(ctx context.Context, id string) (LoginRequest, e
 // to the Client's (already validated) redirect URI with login_required.
 func (p *Provider) LoginRequired(ctx context.Context, id string) (string, error) {
 	// Read and delete in one transaction, so a login completing at the same
-	// moment cannot lose its request after issuing a code.
-	ar, err := p.storage.requests.abandon(ctx, id)
+	// moment (authenticated, its Tenant being resolved) keeps its request.
+	ar, err := p.storage.requests.abandon(ctx, id, (*authRequest).authenticated)
 	if errors.Is(err, errAlreadyCompleted) {
 		err = ErrLoginRequestNotFound
 	}

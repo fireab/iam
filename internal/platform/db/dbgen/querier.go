@@ -63,7 +63,7 @@ type Querier interface {
 	InsertTenant(ctx context.Context, arg InsertTenantParams) (Tenant, error)
 	InsertTenantPolicy(ctx context.Context, tenantID uuid.UUID) error
 	JobLastRun(ctx context.Context, name string) (pgtype.Timestamptz, error)
-	// The Tenant of the Account's most recently used Grant for the Client.
+	// The Tenant the Account last signed in to with the Client (account scope).
 	LastUsedTenant(ctx context.Context, arg LastUsedTenantParams) (uuid.UUID, error)
 	ListAccountIdentifiers(ctx context.Context, accountID uuid.UUID) ([]AccountIdentifier, error)
 	// An Account's Tenants (account scope; for the tenant chooser in F4).
@@ -120,6 +120,7 @@ type Querier interface {
 	RevokeSessionRefreshTokens(ctx context.Context, arg RevokeSessionRefreshTokensParams) (int64, error)
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
+	SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantParams) error
 	// Only a verified Identifier can become primary.
 	SetPrimaryIdentifier(ctx context.Context, arg SetPrimaryIdentifierParams) (int64, error)
 	TouchGrant(ctx context.Context, id uuid.UUID) error

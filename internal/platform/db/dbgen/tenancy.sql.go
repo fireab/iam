@@ -109,10 +109,7 @@ func (q *Queries) InsertTenantPolicy(ctx context.Context, tenantID uuid.UUID) er
 }
 
 const lastUsedTenant = `-- name: LastUsedTenant :one
-SELECT tenant_id FROM grants
-WHERE account_id = $1 AND client_id = $2
-ORDER BY last_used_at DESC
-LIMIT 1
+SELECT tenant_id FROM last_used_tenants WHERE account_id = $1 AND client_id = $2
 `
 
 type LastUsedTenantParams struct {
@@ -120,7 +117,7 @@ type LastUsedTenantParams struct {
 	ClientID  uuid.UUID
 }
 
-// The Tenant of the Account's most recently used Grant for the Client.
+// The Tenant the Account last signed in to with the Client (account scope).
 func (q *Queries) LastUsedTenant(ctx context.Context, arg LastUsedTenantParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, lastUsedTenant, arg.AccountID, arg.ClientID)
 	var tenant_id uuid.UUID
@@ -281,4 +278,20 @@ func (q *Queries) ListTenantMembers(ctx context.Context, arg ListTenantMembersPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const setLastUsedTenant = `-- name: SetLastUsedTenant :exec
+INSERT INTO last_used_tenants (account_id, client_id, tenant_id) VALUES ($1, $2, $3)
+ON CONFLICT ON CONSTRAINT last_used_tenants_pkey DO UPDATE SET tenant_id = EXCLUDED.tenant_id, updated_at = now()
+`
+
+type SetLastUsedTenantParams struct {
+	AccountID uuid.UUID
+	ClientID  uuid.UUID
+	TenantID  uuid.UUID
+}
+
+func (q *Queries) SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantParams) error {
+	_, err := q.db.Exec(ctx, setLastUsedTenant, arg.AccountID, arg.ClientID, arg.TenantID)
+	return err
 }

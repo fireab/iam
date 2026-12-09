@@ -55,8 +55,9 @@ WHERE m.account_id = @account_id AND m.status = 'active' AND t.status = 'active'
 ORDER BY t.slug;
 
 -- name: LastUsedTenant :one
--- The Tenant of the Account's most recently used Grant for the Client.
-SELECT tenant_id FROM grants
-WHERE account_id = @account_id AND client_id = @client_id
-ORDER BY last_used_at DESC
-LIMIT 1;
+-- The Tenant the Account last signed in to with the Client (account scope).
+SELECT tenant_id FROM last_used_tenants WHERE account_id = @account_id AND client_id = @client_id;
+
+-- name: SetLastUsedTenant :exec
+INSERT INTO last_used_tenants (account_id, client_id, tenant_id) VALUES (@account_id, @client_id, @tenant_id)
+ON CONFLICT ON CONSTRAINT last_used_tenants_pkey DO UPDATE SET tenant_id = EXCLUDED.tenant_id, updated_at = now();

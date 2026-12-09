@@ -157,8 +157,8 @@ paths:
         here (a malformed value is `invalid_request`). After the login the
         Active Tenant is resolved, in order: a Tenant Client's own Tenant
         (a `tenant` naming another one is refused); the `tenant` parameter;
-        the Tenant of the Account's most recently used Grant with this
-        Client (skipped with `prompt=select_account`); the one eligible
+        the Tenant the Account last signed in to with this Client (skipped
+        with `prompt=select_account`); the one eligible
         Tenant; otherwise the tenant chooser. Eligible means an active
         Membership in an active Tenant that owns the Client or has it
         enabled. No eligible Tenant, or a `tenant` that is not eligible,
