@@ -50,6 +50,8 @@ var texts = map[string]string{
 	"submit":            "login.submit",
 	"change_identifier": "login.change_identifier",
 	"error_title":       "login.error.title",
+	"tenant_title":      "login.tenant.title",
+	"tenant_intro":      "login.tenant.intro",
 	"logged_out_title":  "logout.title",
 	"logged_out_body":   "logout.body",
 }

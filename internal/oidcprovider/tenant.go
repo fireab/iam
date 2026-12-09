@@ -23,6 +23,10 @@ const (
 	actionTenantDenied   = "login.tenant_denied"
 )
 
+// accessDeniedText describes every Tenant refusal alike: it must not tell
+// which Tenants exist.
+const accessDeniedText = "the user cannot use this client in the requested tenant"
+
 // tenantParam is the authorization request's tenant parameter (docs/03 §5).
 // zitadel/oidc does not parse it, so the authorize handler passes it on in
 // the context.
@@ -69,9 +73,10 @@ func (p *Provider) CompleteLogin(ctx context.Context, authRequestID string, l Lo
 		return Next{}, loginGone(err)
 	}
 	res, err := p.storage.resolveTenant(ctx, ar, l.Actor)
+	var next Next
 	if err == nil && res.Outcome == tenancy.Resolved {
-		if err = p.storage.requests.setTenant(ctx, ar.ID, res.Tenant.ID); errors.Is(err, errAuthRequestNotFound) || errors.Is(err, errAlreadyCompleted) {
-			return Next{}, ErrLoginRequestNotFound
+		if next, err = p.tenantSet(ctx, ar.ID, res.Tenant.ID); errors.Is(err, ErrLoginRequestNotFound) {
+			return Next{}, err
 		}
 	}
 	if err != nil {
@@ -85,7 +90,7 @@ func (p *Provider) CompleteLogin(ctx context.Context, authRequestID string, l Lo
 	}
 	switch res.Outcome {
 	case tenancy.Resolved:
-		return Next{Step: NextCallback, URL: op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), ar.ID)}, nil
+		return next, nil
 	case tenancy.ChooserNeeded:
 		if !slices.Contains(ar.Prompt, oidc.PromptNone) {
 			return Next{Step: NextChooseTenant}, nil
@@ -95,8 +100,19 @@ func (p *Provider) CompleteLogin(ctx context.Context, authRequestID string, l Lo
 	default:
 		// The same answer whether the Tenant is unknown, foreign or
 		// suspended: it must not tell which Tenants exist.
-		return p.endRequest(ctx, ar.ID, string(oidc.AccessDenied), "the user cannot use this client in the requested tenant")
+		return p.endRequest(ctx, ar.ID, string(oidc.AccessDenied), accessDeniedText)
 	}
+}
+
+// tenantSet records the Active Tenant on the request and returns the
+// callback. Every way of resolving the Tenant (CompleteLogin, ChooseTenant)
+// ends here: F2 Step-up for the Tenant's Policy (M3) hooks in at this point,
+// before a code can be issued.
+func (p *Provider) tenantSet(ctx context.Context, id string, tenantID uuid.UUID) (Next, error) {
+	if err := p.storage.requests.setTenant(ctx, id, tenantID); err != nil {
+		return Next{}, loginGone(err)
+	}
+	return Next{Step: NextCallback, URL: op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), id)}, nil
 }
 
 // endRequest discards an authenticated request that gets no code and sends
@@ -161,27 +177,40 @@ func (s *Storage) resolveTenant(ctx context.Context, ar *authRequest, actor audi
 		details := map[string]any{"client_id": c.ClientID, "tenant_param": ar.TenantHint != ""}
 		switch res.Outcome {
 		case tenancy.Resolved:
-			if err := tenancy.SetLastUsedTenant(ctx, tx, accountID, c.ID, res.Tenant.ID); err != nil {
-				return err
-			}
 			details["via"] = string(res.Via)
-			_, err = audit.AppendBy(ctx, tx, actor, audit.Event{
-				TenantID: &res.Tenant.ID, Action: actionTenantResolved, TargetType: "tenant", TargetID: &res.Tenant.ID,
-				SubjectAccountID: &accountID, Result: audit.Success, Details: details,
-			})
+			return recordResolved(ctx, tx, actor, accountID, c.ID, res.Tenant.ID, details)
 		case tenancy.Denied:
-			// On the platform chain: the requested Tenant may not exist.
-			_, err = audit.AppendBy(ctx, tx, actor, audit.Event{
-				Action: actionTenantDenied, TargetType: "client", TargetID: &c.ID,
-				SubjectAccountID: &accountID, Result: audit.Failure, Details: details,
-			})
+			return recordDenied(ctx, tx, actor, accountID, c.ID, details)
 		}
-		return err
+		return nil
 	})
 	if err != nil {
 		return tenancy.Resolution{}, fmt.Errorf("oidcprovider: resolve tenant: %w", err)
 	}
 	return res, nil
+}
+
+// recordResolved remembers the Tenant as the Account's last used with the
+// Client and audits the resolution on the Tenant's chain.
+func recordResolved(ctx context.Context, tx pgx.Tx, actor audit.Actor, accountID, clientID, tenantID uuid.UUID, details map[string]any) error {
+	if err := tenancy.SetLastUsedTenant(ctx, tx, accountID, clientID, tenantID); err != nil {
+		return err
+	}
+	_, err := audit.AppendBy(ctx, tx, actor, audit.Event{
+		TenantID: &tenantID, Action: actionTenantResolved, TargetType: "tenant", TargetID: &tenantID,
+		SubjectAccountID: &accountID, Result: audit.Success, Details: details,
+	})
+	return err
+}
+
+// recordDenied audits a refusal on the platform chain: the requested
+// Tenant may not exist.
+func recordDenied(ctx context.Context, tx pgx.Tx, actor audit.Actor, accountID, clientID uuid.UUID, details map[string]any) error {
+	_, err := audit.AppendBy(ctx, tx, actor, audit.Event{
+		Action: actionTenantDenied, TargetType: "client", TargetID: &clientID,
+		SubjectAccountID: &accountID, Result: audit.Failure, Details: details,
+	})
+	return err
 }
 
 // stillEligible checks, at the code exchange, that the Account may still

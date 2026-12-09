@@ -40,6 +40,7 @@ const (
 	LoginPath          = oidcprovider.LoginPath // GET: identifier page
 	identifierPostPath = "/login/identifier"
 	passwordPostPath   = "/login/password"
+	tenantPath         = "/login/tenant" // GET: tenant chooser; POST: the pick (F4)
 	staticPrefix       = "/login/static/"
 )
 
@@ -72,6 +73,8 @@ type Requests interface {
 	LoginRequest(ctx context.Context, id string) (oidcprovider.LoginRequest, error)
 	CompleteLogin(ctx context.Context, id string, l oidcprovider.Login) (oidcprovider.Next, error)
 	LoginRequired(ctx context.Context, id string) (string, error)
+	TenantChoices(ctx context.Context, id string, sessionID uuid.UUID, actor audit.Actor) (oidcprovider.TenantChoice, error)
+	ChooseTenant(ctx context.Context, id string, sessionID, tenantID uuid.UUID, actor audit.Actor) (oidcprovider.Next, error)
 }
 
 // LoginConfig wires the login UI.
@@ -123,7 +126,7 @@ func NewLogin(cfg LoginConfig) (*Login, error) {
 		return nil, err
 	}
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"identifier", "password", "error", "logged_out"} {
+	for _, name := range []string{"identifier", "password", "tenant", "error", "logged_out"} {
 		t, err := template.ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
@@ -146,6 +149,8 @@ func (l *Login) Handler() http.Handler {
 	mux.HandleFunc("GET "+LoginPath, l.identifierPage)
 	mux.HandleFunc("POST "+identifierPostPath, l.identifierSubmit)
 	mux.HandleFunc("POST "+passwordPostPath, l.passwordSubmit)
+	mux.HandleFunc("GET "+tenantPath, l.tenantPage)
+	mux.HandleFunc("POST "+tenantPath, l.tenantSubmit)
 	mux.HandleFunc("GET "+oidcprovider.LoggedOutPath, l.loggedOut)
 	mux.Handle("GET "+staticPrefix, l.static)
 	return mux
@@ -160,6 +165,7 @@ type page struct {
 	Email       string
 	SigningInAs string
 	Error       string
+	Tenants     []tenantOption // tenant chooser
 }
 
 // view is one sign-in request being shown to one browser.
@@ -295,22 +301,34 @@ func (l *Login) passwordForm(v view, email, errID string) {
 // posted checks the size, CSRF token and origin of a form post and loads
 // its sign-in request.
 func (l *Login) posted(w http.ResponseWriter, r *http.Request) (view, bool) {
+	id, ok := l.checkedPost(w, r)
+	if !ok {
+		return view{}, false
+	}
+	return l.load(w, r, id)
+}
+
+// checkedPost applies the checks every sign-in form post gets: a bounded
+// urlencoded body, the CSRF token and same-origin check, and the per-IP
+// limit. It returns the form's sign-in request ID, or answers and reports
+// false.
+func (l *Login) checkedPost(w http.ResponseWriter, r *http.Request) (string, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := r.ParseForm(); err != nil {
 		l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "login.error.forbidden")
-		return view{}, false
+		return "", false
 	}
 	id := r.PostFormValue("authRequest")
 	if !l.checkCSRF(r, id) {
 		l.fail(w, http.StatusForbidden, l.localizer(r, nil), "login.error.forbidden")
-		return view{}, false
+		return "", false
 	}
 	lim := l.cfg.Limits
 	if d := lim.Limiter.Allow(r.Context(), redis.RateLimitIP, "login", ratelimit.PeerIP(r), lim.PerIP); !d.Allowed {
 		l.tooMany(w, l.localizer(r, nil), d.RetryAfter)
-		return view{}, false
+		return "", false
 	}
-	return l.load(w, r, id)
+	return id, true
 }
 
 // tooMany renders the generic "too many attempts" page (429, Retry-After).
@@ -542,9 +560,7 @@ func (l *Login) reuseSession(v view) bool {
 // IAM Session exists: to the provider callback, or to the tenant chooser.
 func (l *Login) continueLogin(v view, next oidcprovider.Next) {
 	if next.Step == oidcprovider.NextChooseTenant {
-		// The tenant chooser (F4) is the next ticket (123ru7v3k76); until
-		// then a login that needs it stops here.
-		l.fail(v.w, http.StatusNotImplemented, v.lc, "login.error.tenant_choice")
+		l.redirect(v, l.origin+tenantPath+"?authRequest="+url.QueryEscape(v.ar.ID))
 		return
 	}
 	l.redirect(v, next.URL)

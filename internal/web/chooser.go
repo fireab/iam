@@ -1,0 +1,118 @@
+package web
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/google/uuid"
+
+	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/oidcprovider"
+	"github.com/fireab/iam/internal/session"
+)
+
+// tenantOption is one Tenant on the chooser page.
+type tenantOption struct {
+	ID   string
+	Name string
+}
+
+// browserSession returns the ID of the browser's valid IAM Session, or
+// uuid.Nil without one. The chooser only answers the session the login was
+// recorded with, so a leaked request ID is useless to another browser.
+func (l *Login) browserSession(r *http.Request) (uuid.UUID, error) {
+	c, err := r.Cookie(session.CookieName)
+	if err != nil {
+		return uuid.Nil, nil
+	}
+	sess, err := l.cfg.Sessions.Lookup(r.Context(), c.Value)
+	if errors.Is(err, session.ErrNotFound) {
+		return uuid.Nil, nil
+	}
+	return sess.ID, err
+}
+
+func requestActor(r *http.Request) audit.Actor {
+	return audit.Actor{Type: audit.ActorAccount, IP: clientIP(r), UserAgent: r.UserAgent()}
+}
+
+// tenantPage is the tenant chooser (docs/04 F1, F4): the Tenants the
+// Account may enter with the Client, computed now. The login already
+// created the IAM Session; the Active Tenant decides the Grant.
+func (l *Login) tenantPage(w http.ResponseWriter, r *http.Request) {
+	l.showChooser(w, r, r.URL.Query().Get("authRequest"), http.StatusOK, "")
+}
+
+// showChooser renders the chooser for a request, or, when no Tenant is
+// eligible any more (audited by the provider), sends the browser back to
+// the Client with access_denied.
+func (l *Login) showChooser(w http.ResponseWriter, r *http.Request, id string, status int, errID string) {
+	sessionID, err := l.browserSession(r)
+	if err == nil {
+		var choice oidcprovider.TenantChoice
+		if choice, err = l.cfg.Requests.TenantChoices(r.Context(), id, sessionID, requestActor(r)); err == nil {
+			l.renderChooser(w, r, choice, status, errID)
+			return
+		}
+	}
+	l.chooserError(w, r, err)
+}
+
+func (l *Login) renderChooser(w http.ResponseWriter, r *http.Request, choice oidcprovider.TenantChoice, status int, errID string) {
+	v := view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: choice.ID, UILocales: choice.UILocales}, lc: l.localizer(r, choice.UILocales)}
+	if choice.Denied != nil {
+		l.toClient(v, choice.Denied.URL)
+		return
+	}
+	t := translate(v.lc)
+	p := page{Title: t["tenant_title"], T: t, AuthRequest: choice.ID,
+		CSRF: l.csrfToken(l.csrfCookieValue(w, r), choice.ID)}
+	for _, ten := range choice.Tenants {
+		p.Tenants = append(p.Tenants, tenantOption{ID: ten.ID.String(), Name: ten.Name})
+	}
+	if errID != "" {
+		p.Error = msg(v.lc, errID, nil)
+	}
+	l.render(w, status, "tenant", p)
+}
+
+// chooserError answers a failure to load or record a chooser request: an
+// unknown, expired, finished or other browser's request is the "expired"
+// page, anything else a server error.
+func (l *Login) chooserError(w http.ResponseWriter, r *http.Request, err error) {
+	lc := l.localizer(r, nil)
+	if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
+		l.fail(w, http.StatusBadRequest, lc, "login.error.expired")
+		return
+	}
+	l.serverError(w, r, lc, "tenant chooser", err)
+}
+
+// tenantSubmit records the pick. The provider checks the Tenant again: a
+// tampered value that is not eligible shows the chooser again with an
+// error, and is audited.
+func (l *Login) tenantSubmit(w http.ResponseWriter, r *http.Request) {
+	id, ok := l.checkedPost(w, r)
+	if !ok {
+		return
+	}
+	tenantID, err := uuid.Parse(r.PostFormValue("tenant"))
+	if err != nil {
+		l.showChooser(w, r, id, http.StatusUnprocessableEntity, "login.error.tenant_unavailable")
+		return
+	}
+	sessionID, err := l.browserSession(r)
+	if err != nil {
+		l.chooserError(w, r, err)
+		return
+	}
+	next, err := l.cfg.Requests.ChooseTenant(r.Context(), id, sessionID, tenantID, requestActor(r))
+	switch {
+	case errors.Is(err, oidcprovider.ErrTenantNotEligible):
+		l.showChooser(w, r, id, http.StatusUnprocessableEntity, "login.error.tenant_unavailable")
+	case err != nil:
+		l.chooserError(w, r, err)
+	default:
+		l.redirect(view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: id}, lc: l.localizer(r, nil)}, next.URL)
+	}
+}

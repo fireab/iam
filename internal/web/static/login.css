@@ -18,3 +18,4 @@ button { width: 100%; margin-top: 18px; padding: 10px 12px; font: inherit; font-
 .error { color: var(--err); margin: 8px 0; }
 .alt { margin: 16px 0 0; text-align: center; }
 a { color: var(--accent); }
+.tenants button { margin-top: 10px; }
