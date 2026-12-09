@@ -37,3 +37,26 @@ FROM memberships m
 JOIN tenants t ON t.id = m.tenant_id
 WHERE m.account_id = @account_id
 ORDER BY t.slug;
+
+-- name: ListEligibleTenants :many
+-- The Tenants an Account may sign in to with a Client (Active Tenant
+-- resolution, docs/03 §5): active Membership in an active Tenant, and the
+-- Client is the Tenant's own (Tenant Client) or enabled there (Platform
+-- Client). Account scope.
+SELECT t.id, t.slug, t.name
+FROM memberships m
+JOIN tenants t ON t.id = m.tenant_id
+WHERE m.account_id = @account_id AND m.status = 'active' AND t.status = 'active'
+  AND CASE
+        WHEN sqlc.narg(owner_tenant_id)::uuid IS NOT NULL THEN t.id = sqlc.narg(owner_tenant_id)::uuid
+        ELSE EXISTS (SELECT 1 FROM tenant_client_enablements e
+                     WHERE e.tenant_id = t.id AND e.client_id = @client_id AND e.enabled)
+      END
+ORDER BY t.slug;
+
+-- name: LastUsedTenant :one
+-- The Tenant of the Account's most recently used Grant for the Client.
+SELECT tenant_id FROM grants
+WHERE account_id = @account_id AND client_id = @client_id
+ORDER BY last_used_at DESC
+LIMIT 1;

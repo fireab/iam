@@ -63,6 +63,8 @@ type Querier interface {
 	InsertTenant(ctx context.Context, arg InsertTenantParams) (Tenant, error)
 	InsertTenantPolicy(ctx context.Context, tenantID uuid.UUID) error
 	JobLastRun(ctx context.Context, name string) (pgtype.Timestamptz, error)
+	// The Tenant of the Account's most recently used Grant for the Client.
+	LastUsedTenant(ctx context.Context, arg LastUsedTenantParams) (uuid.UUID, error)
 	ListAccountIdentifiers(ctx context.Context, accountID uuid.UUID) ([]AccountIdentifier, error)
 	// An Account's Tenants (account scope; for the tenant chooser in F4).
 	ListAccountMemberships(ctx context.Context, accountID uuid.UUID) ([]ListAccountMembershipsRow, error)
@@ -71,6 +73,11 @@ type Querier interface {
 	ListAuditChain(ctx context.Context, arg ListAuditChainParams) ([]AuditEvent, error)
 	ListClientJWKs(ctx context.Context, clientID uuid.UUID) ([]ListClientJWKsRow, error)
 	ListClientRedirectURIs(ctx context.Context, clientID uuid.UUID) ([]string, error)
+	// The Tenants an Account may sign in to with a Client (Active Tenant
+	// resolution, docs/03 §5): active Membership in an active Tenant, and the
+	// Client is the Tenant's own (Tenant Client) or enabled there (Platform
+	// Client). Account scope.
+	ListEligibleTenants(ctx context.Context, arg ListEligibleTenantsParams) ([]ListEligibleTenantsRow, error)
 	// Keys whose public part belongs in JWKS: announced, signing, or retired
 	// within the window in which tokens they signed can still be valid.
 	ListPublishedSigningKeys(ctx context.Context, retiredWindowSeconds float64) ([]ListPublishedSigningKeysRow, error)

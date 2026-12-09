@@ -11,11 +11,9 @@ import (
 	"strings"
 	"time"
 
-	goredis "github.com/redis/go-redis/v9"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
-	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/token"
 )
 
@@ -113,7 +111,7 @@ func (p *Provider) Handler() http.Handler {
 	mux.Handle("GET "+DiscoveryPath, discovery)
 	mux.Handle("GET "+ASMetadataPath, discovery)
 	rl := p.limits
-	mux.Handle(AuthorizePath, p.perIP("authorize", rl.AuthorizeIP, tooManyText, refuseRequestURI(p.op)))
+	mux.Handle(AuthorizePath, p.perIP("authorize", rl.AuthorizeIP, tooManyText, authorizeParams(p.op)))
 	mux.Handle(TokenPath, p.perIP("token", rl.TokenIP, tooManyJSON,
 		p.perClient("token", rl.TokenClient, tooManyJSON, p.accessTokenType(p.op))))
 	mux.Handle(UserinfoPath, p.userinfoAuth(p.op))
@@ -137,19 +135,6 @@ func cacheFor(d time.Duration, next http.Handler) http.Handler {
 	value := fmt.Sprintf("public, max-age=%d", int(d.Seconds()))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", value)
-		next.ServeHTTP(w, r)
-	})
-}
-
-// refuseRequestURI answers request_uri_not_supported (OIDC Core §6.2):
-// zitadel/oidc does not parse request_uri and would otherwise go on with the
-// plain parameters as if it had not been sent.
-func refuseRequestURI(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err == nil && r.Form.Has("request_uri") {
-			http.Error(w, "request_uri_not_supported", http.StatusBadRequest)
-			return
-		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -192,19 +177,6 @@ func (p *Provider) discoveryConfig(ctx context.Context) *oidc.DiscoveryConfigura
 	return d
 }
 
-// CompleteLogin records a finished login on the AuthRequest and returns the
-// URL to send the browser to: the provider's callback, which issues the
-// code and redirects to the Client. The login UI calls it.
-func (p *Provider) CompleteLogin(ctx context.Context, authRequestID string, l Login) (string, error) {
-	if err := p.storage.CompleteAuthRequest(ctx, authRequestID, l); err != nil {
-		if errors.Is(err, errAuthRequestNotFound) || errors.Is(err, errAlreadyCompleted) {
-			return "", ErrLoginRequestNotFound
-		}
-		return "", err
-	}
-	return op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), authRequestID), nil
-}
-
 // pendingOnly maps a lookup of an AuthRequest for the login UI: unknown,
 // expired and completed ones are all ErrLoginRequestNotFound.
 func pendingOnly(ar *authRequest, err error) error {
@@ -213,7 +185,7 @@ func pendingOnly(ar *authRequest, err error) error {
 		return ErrLoginRequestNotFound
 	case err != nil:
 		return err
-	case ar.Done():
+	case ar.authenticated():
 		return ErrLoginRequestNotFound
 	}
 	return nil
@@ -260,27 +232,26 @@ func (p *Provider) LoginRequest(ctx context.Context, id string) (LoginRequest, e
 func (p *Provider) LoginRequired(ctx context.Context, id string) (string, error) {
 	// Read and delete in one transaction, so a login completing at the same
 	// moment cannot lose its request after issuing a code.
-	var ar authRequest
-	err := p.storage.requests.update(ctx, id, func(cur *authRequest, remaining time.Duration) (time.Duration, error) {
-		if cur.Done() {
-			return 0, errAlreadyCompleted
-		}
-		ar = *cur
-		return remaining, nil
-	}, func(pipe goredis.Pipeliner) { pipe.Del(ctx, redis.AuthRequestKey(id)) })
+	ar, err := p.storage.requests.abandon(ctx, id)
 	if errors.Is(err, errAlreadyCompleted) {
 		err = ErrLoginRequestNotFound
 	}
-	if err = pendingOnly(&ar, err); err != nil {
+	if err = pendingOnly(ar, err); err != nil {
 		return "", err
 	}
+	return errorRedirect(ar, string(oidc.LoginRequired), "the user must sign in")
+}
+
+// errorRedirect is the Client's redirect URI (validated at authorize)
+// carrying an OAuth error and the request's state (RFC 6749 §4.1.2.1).
+func errorRedirect(ar *authRequest, errType, description string) (string, error) {
 	u, err := url.Parse(ar.RedirectURI)
 	if err != nil {
 		return "", fmt.Errorf("oidcprovider: stored redirect URI: %w", err)
 	}
 	q := u.Query()
-	q.Set("error", string(oidc.LoginRequired))
-	q.Set("error_description", "the user must sign in")
+	q.Set("error", errType)
+	q.Set("error_description", description)
 	if ar.State != "" {
 		q.Set("state", ar.State)
 	}

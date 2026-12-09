@@ -108,6 +108,26 @@ func (q *Queries) InsertTenantPolicy(ctx context.Context, tenantID uuid.UUID) er
 	return err
 }
 
+const lastUsedTenant = `-- name: LastUsedTenant :one
+SELECT tenant_id FROM grants
+WHERE account_id = $1 AND client_id = $2
+ORDER BY last_used_at DESC
+LIMIT 1
+`
+
+type LastUsedTenantParams struct {
+	AccountID uuid.UUID
+	ClientID  uuid.UUID
+}
+
+// The Tenant of the Account's most recently used Grant for the Client.
+func (q *Queries) LastUsedTenant(ctx context.Context, arg LastUsedTenantParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lastUsedTenant, arg.AccountID, arg.ClientID)
+	var tenant_id uuid.UUID
+	err := row.Scan(&tenant_id)
+	return tenant_id, err
+}
+
 const listAccountMemberships = `-- name: ListAccountMemberships :many
 SELECT m.id AS membership_id, m.status AS membership_status,
        t.id AS tenant_id, t.slug, t.name, t.status AS tenant_status
@@ -144,6 +164,55 @@ func (q *Queries) ListAccountMemberships(ctx context.Context, accountID uuid.UUI
 			&i.Name,
 			&i.TenantStatus,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEligibleTenants = `-- name: ListEligibleTenants :many
+SELECT t.id, t.slug, t.name
+FROM memberships m
+JOIN tenants t ON t.id = m.tenant_id
+WHERE m.account_id = $1 AND m.status = 'active' AND t.status = 'active'
+  AND CASE
+        WHEN $2::uuid IS NOT NULL THEN t.id = $2::uuid
+        ELSE EXISTS (SELECT 1 FROM tenant_client_enablements e
+                     WHERE e.tenant_id = t.id AND e.client_id = $3 AND e.enabled)
+      END
+ORDER BY t.slug
+`
+
+type ListEligibleTenantsParams struct {
+	AccountID     uuid.UUID
+	OwnerTenantID uuid.NullUUID
+	ClientID      uuid.UUID
+}
+
+type ListEligibleTenantsRow struct {
+	ID   uuid.UUID
+	Slug string
+	Name string
+}
+
+// The Tenants an Account may sign in to with a Client (Active Tenant
+// resolution, docs/03 §5): active Membership in an active Tenant, and the
+// Client is the Tenant's own (Tenant Client) or enabled there (Platform
+// Client). Account scope.
+func (q *Queries) ListEligibleTenants(ctx context.Context, arg ListEligibleTenantsParams) ([]ListEligibleTenantsRow, error) {
+	rows, err := q.db.Query(ctx, listEligibleTenants, arg.AccountID, arg.OwnerTenantID, arg.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListEligibleTenantsRow{}
+	for rows.Next() {
+		var i ListEligibleTenantsRow
+		if err := rows.Scan(&i.ID, &i.Slug, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

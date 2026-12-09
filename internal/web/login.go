@@ -70,7 +70,7 @@ var staticFS embed.FS
 // completion.
 type Requests interface {
 	LoginRequest(ctx context.Context, id string) (oidcprovider.LoginRequest, error)
-	CompleteLogin(ctx context.Context, id string, l oidcprovider.Login) (string, error)
+	CompleteLogin(ctx context.Context, id string, l oidcprovider.Login) (oidcprovider.Next, error)
 	LoginRequired(ctx context.Context, id string) (string, error)
 }
 
@@ -420,8 +420,11 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 	ctx := v.r.Context()
 	now := time.Now()
 	sessionID := uuid.Must(uuid.NewV7())
-	redirect, err := l.cfg.Requests.CompleteLogin(ctx, v.ar.ID, oidcprovider.Login{
+	signedIn := actor
+	signedIn.ID = &accountID
+	next, err := l.cfg.Requests.CompleteLogin(ctx, v.ar.ID, oidcprovider.Login{
 		Subject: identity.Subject(accountID), SessionID: sessionID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
+		Actor: signedIn,
 	})
 	if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
 		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
@@ -429,6 +432,12 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 	}
 	if err != nil {
 		l.serverError(v.w, v.r, v.lc, "complete sign-in request", err)
+		return
+	}
+	if next.Step == oidcprovider.NextClient {
+		// No Tenant this Account may enter with the Client (audited by the
+		// provider): the login ends without an IAM Session.
+		l.toClient(v, next.URL)
 		return
 	}
 	var sess session.Session
@@ -462,7 +471,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 	}
 	l.cfg.Sessions.Cache(ctx, cookieValue, sess)
 	http.SetCookie(v.w, session.Cookie(cookieValue, sess.ExpiresAt))
-	l.redirect(v, redirect)
+	l.continueLogin(v, next)
 }
 
 // reuseSession completes the sign-in request with the browser's IAM
@@ -499,8 +508,10 @@ func (l *Login) reuseSession(v view) bool {
 	}); err != nil || acc.Status != identity.StatusActive {
 		return false
 	}
-	redirect, err := l.cfg.Requests.CompleteLogin(ctx, v.ar.ID, oidcprovider.Login{
+	actor := audit.Actor{Type: audit.ActorAccount, ID: &sess.AccountID, IP: clientIP(v.r), UserAgent: v.r.UserAgent()}
+	next, err := l.cfg.Requests.CompleteLogin(ctx, v.ar.ID, oidcprovider.Login{
 		Subject: identity.Subject(sess.AccountID), SessionID: sess.ID, AuthTime: sess.AuthTime, AMR: sess.AMR, ACR: sess.ACR,
+		Actor: actor,
 	})
 	switch {
 	case errors.Is(err, oidcprovider.ErrLoginRequestNotFound):
@@ -509,8 +520,11 @@ func (l *Login) reuseSession(v view) bool {
 	case err != nil:
 		l.serverError(v.w, v.r, v.lc, "complete sign-in request", err)
 		return true
+	case next.Step == oidcprovider.NextClient:
+		// access_denied or interaction_required, audited by the provider.
+		l.toClient(v, next.URL)
+		return true
 	}
-	actor := audit.Actor{Type: audit.ActorAccount, ID: &sess.AccountID, IP: clientIP(v.r), UserAgent: v.r.UserAgent()}
 	if err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		_, err := audit.AppendBy(ctx, tx, actor, audit.Event{
 			Action: actionLoginSucceeded, TargetType: "session", TargetID: &sess.ID, SubjectAccountID: &sess.AccountID,
@@ -520,8 +534,27 @@ func (l *Login) reuseSession(v view) bool {
 	}); err != nil {
 		slog.ErrorContext(ctx, "audit session reuse", "err", err)
 	}
-	l.redirect(v, redirect)
+	l.continueLogin(v, next)
 	return true
+}
+
+// continueLogin sends the browser on once the login is recorded and the
+// IAM Session exists: to the provider callback, or to the tenant chooser.
+func (l *Login) continueLogin(v view, next oidcprovider.Next) {
+	if next.Step == oidcprovider.NextChooseTenant {
+		// The tenant chooser (F4) is the next ticket (123ru7v3k76); until
+		// then a login that needs it stops here.
+		l.fail(v.w, http.StatusNotImplemented, v.lc, "login.error.tenant_choice")
+		return
+	}
+	l.redirect(v, next.URL)
+}
+
+// toClient sends the browser back to the Client with an OAuth error. The
+// URL is the Client's registered redirect URI, validated by the provider at
+// authorize; not our origin, so not through l.redirect.
+func (l *Login) toClient(v view, target string) {
+	http.Redirect(v.w, v.r, target, http.StatusSeeOther) // #nosec G710 -- exact registered redirect URI from the provider
 }
 
 // redirect sends the browser to the provider callback. The provider builds
