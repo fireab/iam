@@ -213,15 +213,19 @@ func recordDenied(ctx context.Context, tx pgx.Tx, actor audit.Actor, accountID, 
 	return err
 }
 
-// stillEligible checks, at the code exchange, that the Account may still
-// enter the request's Tenant with the Client: a Membership suspended or a
-// Client disabled for the Tenant since the login stops the exchange.
-func (s *Storage) stillEligible(ctx context.Context, accountID, clientID, tenantID uuid.UUID, ownerTenantID *uuid.UUID) (bool, error) {
-	var ok bool
+// stillEligible checks, at the code exchange and at every refresh, that the
+// Account may still enter the Tenant with the Client: a Membership
+// suspended or a Client disabled for the Tenant since the login stops it.
+// It returns the Tenant (for the ID token's slug).
+func (s *Storage) stillEligible(ctx context.Context, accountID, clientID, tenantID uuid.UUID, ownerTenantID *uuid.UUID) (tenancy.Tenant, bool, error) {
+	var found tenancy.Tenant
+	ok := false
 	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		eligible, err := tenancy.EligibleTenants(ctx, tx, accountID, clientID, ownerTenantID)
-		ok = slices.ContainsFunc(eligible, func(t tenancy.Tenant) bool { return t.ID == tenantID })
+		if i := slices.IndexFunc(eligible, func(t tenancy.Tenant) bool { return t.ID == tenantID }); i >= 0 {
+			found, ok = eligible[i], true
+		}
 		return err
 	})
-	return ok, err
+	return found, ok, err
 }

@@ -145,7 +145,7 @@ sequenceDiagram
 
 Role changes take effect at the next refresh (at most one access-token TTL later), or immediately for Clients that use introspection.
 
-The token must belong to the authenticated Client before any of this runs: another Client presenting it gets `invalid_grant` and nothing is revoked. A revoked Grant is never revived; the owner signs in again (new IAM Session, new Grant). With `offline_access`, refresh outlives the browser session's idle and absolute timeouts; revoking the IAM Session ends it. M1 re-checks the Client and the Grant; Memberships join in M2 and Policy lifetimes in M3.
+The token must belong to the authenticated Client before any of this runs: another Client presenting it gets `invalid_grant` and nothing is revoked. A revoked Grant is never revived; the owner signs in again (new IAM Session, new Grant). With `offline_access`, refresh outlives the browser session's idle and absolute timeouts; revoking the IAM Session ends it. M1 re-checks the Client and the Grant; M2 adds the Membership, the Tenant and the Client's enablement for it (checked before the rotation, so a refusal changes nothing); Policy lifetimes join in M3.
 
 ---
 

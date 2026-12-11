@@ -22,8 +22,9 @@ const AccessTokenTTL = 10 * time.Minute
 // refreshRequest is a validated refresh token, handed back by zitadel/oidc
 // to CreateAccessAndRefreshTokens.
 type refreshRequest struct {
-	info   session.RefreshInfo
-	scopes []string
+	tenantSlug string // set by the refresh's eligibility check
+	info       session.RefreshInfo
+	scopes     []string
 }
 
 var _ op.RefreshTokenRequest = (*refreshRequest)(nil)
@@ -42,11 +43,11 @@ type sessionBound interface {
 }
 
 func (r *refreshRequest) sessionClaims() token.SessionClaims {
-	return token.SessionClaims{TenantID: r.info.TenantID, SessionID: r.info.SessionID, AuthTime: r.info.AuthTime, AMR: r.info.AMR, ACR: r.info.ACR}
+	return token.SessionClaims{TenantID: r.info.TenantID, TenantSlug: r.tenantSlug, SessionID: r.info.SessionID, AuthTime: r.info.AuthTime, AMR: r.info.AMR, ACR: r.info.ACR}
 }
 
 func (a *authRequest) sessionClaims() token.SessionClaims {
-	return token.SessionClaims{TenantID: a.TenantID, SessionID: a.SessionID, AuthTime: a.AuthTime, AMR: a.AMR, ACR: a.ACR}
+	return token.SessionClaims{TenantID: a.TenantID, TenantSlug: a.tenantSlug, SessionID: a.SessionID, AuthTime: a.AuthTime, AMR: a.AMR, ACR: a.ACR}
 }
 
 // CreateAccessToken handles a code exchange without offline_access: the
@@ -73,6 +74,11 @@ func (s *Storage) CreateAccessAndRefreshTokens(ctx context.Context, req op.Token
 		}
 		return newTokenID(), refresh, time.Now().Add(AccessTokenTTL), nil
 	case *refreshRequest:
+		// F5: the Grant's Tenant must still be open to the Account and the
+		// Client. Checked before the rotation, so a refusal changes nothing.
+		if err := s.refreshEligible(ctx, r); err != nil {
+			return "", "", time.Time{}, err
+		}
 		next, err := s.sessions.Rotate(ctx, current, requestActor(ctx))
 		if err != nil {
 			return "", "", time.Time{}, refreshError(ctx, err)
@@ -94,6 +100,24 @@ func (s *Storage) TokenRequestByRefreshToken(ctx context.Context, rt string) (op
 	return &refreshRequest{info: info, scopes: info.Scopes}, nil
 }
 
+// refreshEligible re-checks the refresh token's Grant: Membership active,
+// Tenant active, Client owned by or enabled for the Tenant.
+func (s *Storage) refreshEligible(ctx context.Context, r *refreshRequest) error {
+	c, err := s.registry.Get(ctx, r.info.ClientID)
+	if err != nil {
+		return serverError(ctx, "get client", err)
+	}
+	t, ok, err := s.stillEligible(ctx, r.info.AccountID, c.ID, r.info.TenantID, c.OwnerTenantID)
+	if err != nil {
+		return serverError(ctx, "check tenant", err)
+	}
+	if !ok {
+		return oidc.ErrInvalidGrant().WithDescription("the account can no longer use this client in the tenant")
+	}
+	r.tenantSlug = t.Slug
+	return nil
+}
+
 // authorize records the Grant of a code exchange in the request's Active
 // Tenant and returns the first refresh token when withRefresh is set.
 func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bool) (string, error) {
@@ -107,13 +131,14 @@ func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bo
 	}
 	// Resolved at the login, up to ten minutes ago: a Membership suspended
 	// or the Client disabled for the Tenant since then ends here.
-	ok, err := s.stillEligible(ctx, accountID, c.ID, ar.TenantID, c.OwnerTenantID)
+	t, ok, err := s.stillEligible(ctx, accountID, c.ID, ar.TenantID, c.OwnerTenantID)
 	if err != nil {
 		return "", serverError(ctx, "check tenant", err)
 	}
 	if !ok {
 		return "", oidc.ErrInvalidGrant().WithDescription("the account can no longer use this client in the tenant")
 	}
+	ar.tenantSlug = t.Slug
 	refresh, err := s.sessions.Authorize(ctx, session.GrantInput{
 		SessionID: ar.SessionID, AccountID: accountID, ClientID: c.ID, ClientRef: c.ClientID,
 		TenantID: ar.TenantID, Scopes: ar.Scopes, Actor: requestActor(ctx),
@@ -143,22 +168,25 @@ func refreshError(ctx context.Context, err error) error {
 // GetPrivateClaimsFromRequest adds the access token claims the library
 // does not set (token.AccessTokenClaims).
 func (s *Storage) GetPrivateClaimsFromRequest(ctx context.Context, req op.TokenRequest, _ []string) (map[string]any, error) {
+	// tenant_id is mandatory (docs/03 §7): an AuthRequest gets it at the
+	// login, a refresh from its Grant. Any other request has none, so no
+	// access token is signed for it.
 	var sc token.SessionClaims
 	if sb, ok := req.(sessionBound); ok {
 		sc = sb.sessionClaims()
-		// tenant_id is mandatory (docs/03 §7): an AuthRequest gets it from
-		// authorize() during the code exchange, a refresh from its Grant.
-		if sc.TenantID == uuid.Nil {
-			return nil, serverError(ctx, "token claims", errors.New("no tenant for the token"))
-		}
 	}
-	return token.AccessTokenClaims(sc, req.GetScopes()), nil
+	claims, err := token.AccessTokenClaims(sc, req.GetScopes())
+	if err != nil {
+		return nil, serverError(ctx, "token claims", err)
+	}
+	return claims, nil
 }
 
 // GetPrivateClaimsFromScopes is the library's fallback when it has no
-// request; the scope claim is all it can know.
-func (s *Storage) GetPrivateClaimsFromScopes(_ context.Context, _, _ string, scopes []string) (map[string]any, error) {
-	return token.AccessTokenClaims(token.SessionClaims{}, scopes), nil
+// request. Without a request there is no Tenant, so it refuses: no access
+// token without tenant_id.
+func (s *Storage) GetPrivateClaimsFromScopes(ctx context.Context, _, _ string, _ []string) (map[string]any, error) {
+	return nil, serverError(ctx, "token claims", token.ErrNoTenant)
 }
 
 func newTokenID() string { return uuid.Must(uuid.NewV7()).String() }
@@ -170,13 +198,19 @@ func newTokenID() string { return uuid.Must(uuid.NewV7()).String() }
 //
 // It also adds the ID token claims the library leaves out (sid; and
 // auth_time, amr, acr after a refresh, see token.IDTokenClaims).
-func (s *Storage) SetUserinfoFromRequest(_ context.Context, userinfo *oidc.UserInfo, req op.IDTokenRequest, _ []string) error {
+func (s *Storage) SetUserinfoFromRequest(ctx context.Context, userinfo *oidc.UserInfo, req op.IDTokenRequest, _ []string) error {
 	userinfo.Subject = req.GetSubject()
-	if sb, ok := req.(sessionBound); ok {
-		_, fromRefresh := req.(*refreshRequest)
-		for k, v := range token.IDTokenClaims(sb.sessionClaims(), fromRefresh) {
-			userinfo.AppendClaims(k, v)
-		}
+	sb, ok := req.(sessionBound)
+	if !ok {
+		return serverError(ctx, "id token claims", token.ErrNoTenant)
+	}
+	_, fromRefresh := req.(*refreshRequest)
+	claims, err := token.IDTokenClaims(sb.sessionClaims(), fromRefresh)
+	if err != nil {
+		return serverError(ctx, "id token claims", err)
+	}
+	for k, v := range claims {
+		userinfo.AppendClaims(k, v)
 	}
 	return nil
 }

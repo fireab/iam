@@ -1,0 +1,44 @@
+package token_test
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/fireab/iam/internal/token"
+)
+
+// TestNoTokenWithoutTenant: no code path gets access or ID token claims
+// without tenant_id (docs/03 §7, ADR 0003).
+func TestNoTokenWithoutTenant(t *testing.T) {
+	sc := token.SessionClaims{SessionID: uuid.New(), AMR: []string{"pwd"}}
+	if _, err := token.AccessTokenClaims(sc, []string{"openid"}); !errors.Is(err, token.ErrNoTenant) {
+		t.Errorf("access token claims without tenant: err = %v", err)
+	}
+	if _, err := token.IDTokenClaims(sc, false); !errors.Is(err, token.ErrNoTenant) {
+		t.Errorf("id token claims without tenant: err = %v", err)
+	}
+}
+
+func TestTenantClaims(t *testing.T) {
+	ten := uuid.New()
+	sc := token.SessionClaims{TenantID: ten, TenantSlug: "acme", SessionID: uuid.New()}
+	at, err := token.AccessTokenClaims(sc, []string{"openid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at["tenant_id"] != "ten_"+ten.String() {
+		t.Errorf("access token tenant_id = %v", at["tenant_id"])
+	}
+	if _, ok := at["tenant"]; ok {
+		t.Error("access token carries the tenant slug; only the ID token does (docs/03 §7)")
+	}
+	id, err := token.IDTokenClaims(sc, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id["tenant_id"] != "ten_"+ten.String() || id["tenant"] != "acme" {
+		t.Errorf("id token tenant claims = %v %v", id["tenant_id"], id["tenant"])
+	}
+}
