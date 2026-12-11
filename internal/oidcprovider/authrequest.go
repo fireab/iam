@@ -66,6 +66,9 @@ type authRequest struct {
 	// TenantID is the Active Tenant, set once resolved after the login
 	// (docs/03 §5); the Grant and the tokens belong to it.
 	TenantID uuid.UUID `json:"tenant_id,omitzero"`
+	// tenantSlug is set by the code exchange's eligibility check, for the
+	// ID token's tenant claim; it is not stored.
+	tenantSlug string
 
 	// CodeIssued is set when the callback issues the code: one code per
 	// request, so a replayed callback cannot mint a second one.

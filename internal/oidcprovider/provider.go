@@ -169,7 +169,7 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 
 // claimsSupported are the claims this provider can return (docs/03 §7).
 var claimsSupported = []string{
-	"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "acr", "amr", "sid", "azp", "at_hash", "tenant_id",
+	"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "acr", "amr", "sid", "azp", "at_hash", "tenant_id", "tenant",
 	"name", "given_name", "family_name", "locale", "picture", "updated_at", "email", "email_verified",
 }
 

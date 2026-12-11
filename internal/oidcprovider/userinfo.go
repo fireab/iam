@@ -27,6 +27,7 @@ type accessClaims struct {
 	ClientID string `json:"client_id"`
 	Scope    string `json:"scope"`
 	SID      string `json:"sid"`
+	TenantID string `json:"tenant_id"`
 }
 
 type accessClaimsKey struct{}
@@ -126,8 +127,8 @@ func (s *Storage) verifyAccessToken(ctx context.Context, raw, issuer string) (*a
 	}
 	aud := []string(c.Audience)
 	switch {
-	case c.Expiry == nil || c.Subject == "" || c.ClientID == "":
-		return nil, errors.New("missing exp, sub or client_id")
+	case c.Expiry == nil || c.Subject == "" || c.ClientID == "" || c.TenantID == "":
+		return nil, errors.New("missing exp, sub, client_id or tenant_id")
 	case !slices.Contains(aud, c.ClientID) && !slices.Contains(aud, issuer):
 		return nil, errors.New("token is meant for another audience")
 	}
@@ -182,6 +183,9 @@ func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserI
 		return oidc.ErrAccessDenied()
 	}
 	userinfo.Subject = subject
+	// The same tenant_id as the access token (docs/03 §7): userinfo answers
+	// for the Grant the token was issued in.
+	userinfo.AppendClaims("tenant_id", c.TenantID)
 	scopes := strings.Fields(c.Scope)
 	if slices.Contains(scopes, oidc.ScopeProfile) {
 		userinfo.Name, userinfo.GivenName, userinfo.FamilyName = acc.DisplayName, acc.GivenName, acc.FamilyName

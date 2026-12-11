@@ -139,6 +139,11 @@ func (e *env) verify(t *testing.T, raw string) (string, map[string]any) {
 		t.Fatalf("signature: %v", err)
 	}
 	typ, _ := tok.Headers[0].ExtraHeaders["typ"].(string)
+	// docs/03 §7: every token carries tenant_id; any test that sees one
+	// without it fails here.
+	if s, _ := claims["tenant_id"].(string); !strings.HasPrefix(s, "ten_") {
+		t.Fatalf("token (typ %q) without tenant_id: %v", typ, claims)
+	}
 	return typ, claims
 }
 

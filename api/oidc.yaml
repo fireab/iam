@@ -350,10 +350,16 @@ paths:
         is issued only with `offline_access`. Refresh tokens
         (`rt1.<tenant>.<secret>`) rotate on every use; presenting a used one
         revokes the whole Grant and its tokens and emits
-        `security.refresh_reuse_detected` (docs/04 F5). Access tokens are JWTs
+        `security.refresh_reuse_detected` (docs/04 F5). Every token is bound
+        to one Grant (IAM Session, Client, Tenant). A refresh re-checks that
+        the Membership is active, the Tenant active and the Client owned by
+        or enabled for the Tenant; otherwise `invalid_grant`, and the refresh
+        token is left as it was. A `tenant` parameter is ignored: a refresh
+        never changes Tenant. Access tokens are JWTs
         with `typ: at+jwt` (RFC 9068), 10 minutes, `aud` = client_id, and the
-        claims `scope`, `tenant_id`, `sid`, `auth_time`, `amr`, `acr`. ID
-        tokens last 5 minutes and carry `tenant_id` too. A Client
+        claims `scope`, `tenant_id` (always), `sid`, `auth_time`, `amr`,
+        `acr`. ID tokens last 5 minutes and carry `tenant_id` and `tenant`
+        (the Tenant's slug). No token is signed without a Tenant. A Client
         authenticates with the method it is registered with; a secret in the
         other place (Basic header vs form body) is `invalid_client`.
         Responses carry `Cache-Control: no-store`.
@@ -399,7 +405,25 @@ paths:
                 refresh_token: rt1.AZoi3...Q.h1V0...
                 id_token: eyJhbGciOiJFUzI1NiIsImtpZCI6Ii4uLiIsInR5cCI6IkpXVCJ9...
         "400":
-          $ref: "#/components/responses/OAuthError"
+          description: OAuth 2.0 error response (RFC 6749 §5.2).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              examples:
+                badCode:
+                  value:
+                    error: invalid_grant
+                    error_description: the authorization code is invalid, expired or already used
+                badRefresh:
+                  value:
+                    error: invalid_grant
+                    error_description: the refresh token is invalid
+                tenantClosed:
+                  summary: Membership suspended or Client disabled for the Tenant since the login
+                  value:
+                    error: invalid_grant
+                    error_description: the account can no longer use this client in the tenant
         "401":
           $ref: "#/components/responses/OAuthError"
         "429":
@@ -419,7 +443,9 @@ paths:
         `Cache-Control: no-store`. Claims follow the token's scopes: `profile` →
         `name`, `given_name`, `family_name`, `locale`, `picture`,
         `updated_at`; `email` → `email`, `email_verified` (the primary email
-        Identifier). Phone claims arrive in M3, Tenant attributes in M4.
+        Identifier). `tenant_id` is always present: the access token's
+        Tenant (a token without one is refused). Phone claims arrive in M3,
+        Tenant attributes in M4.
       x-status: implemented
       security:
         - bearer: []
@@ -1060,6 +1086,7 @@ components:
             $ref: "#/components/schemas/UserInfo"
           example:
             sub: acc_01a22d9b-2fc7-7150-9639-efa69c89c5df
+            tenant_id: ten_01a22d9b-1c3e-7f10-8a42-3b6c9d0e1f20
             email: ana@example.com
             email_verified: true
     InvalidToken:
@@ -1145,11 +1172,14 @@ components:
   schemas:
     UserInfo:
       type: object
-      required: [sub]
+      required: [sub, tenant_id]
       properties:
         sub:
           type: string
           description: The Account subject, `acc_<uuid>`.
+        tenant_id:
+          type: string
+          description: The access token's Tenant, `ten_<uuid>`.
         name:
           type: string
         given_name:
