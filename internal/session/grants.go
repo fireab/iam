@@ -140,12 +140,23 @@ func (s *Store) LookupRefresh(ctx context.Context, token string) (RefreshInfo, e
 	return info, err
 }
 
+// ErrNotEligible is returned by Rotate when the Grant's Tenant is no longer
+// open to the Account and Client (RotateCheck said no). Nothing changed.
+var ErrNotEligible = errors.New("session: grant no longer eligible in its tenant")
+
+// RotateCheck is the caller's re-check of a refresh token's Grant (F5: the
+// Membership, the Tenant and the Client's enablement for it). It runs in
+// the rotation's transaction, after replay detection and before anything
+// is written; false refuses the refresh with ErrNotEligible.
+type RotateCheck func(ctx context.Context, tx pgx.Tx, info RefreshInfo) (bool, error)
+
 // Rotate uses a refresh token (after the Client was bound to it): under a
 // row lock it is marked used and a new token of the same family replaces it
 // (same absolute end, fresh idle window), and the Grant is touched. A token
 // used more than reuseLeeway ago is a replay: the Grant, all its tokens and
 // the IAM Session are revoked (committed) and ErrRefreshReuse returned.
-func (s *Store) Rotate(ctx context.Context, token string, actor audit.Actor) (string, error) {
+// Then check, if set, re-checks the Grant's Tenant (ErrNotEligible).
+func (s *Store) Rotate(ctx context.Context, token string, actor audit.Actor, check RotateCheck) (string, error) {
 	tenantID, ok := parseRefresh(token)
 	if !ok {
 		return "", ErrInvalidRefresh
@@ -178,6 +189,16 @@ func (s *Store) Rotate(ctx context.Context, token string, actor audit.Actor) (st
 		case !s.usable(r):
 			result = ErrInvalidRefresh
 			return nil
+		}
+		if check != nil {
+			ok, err := check(ctx, tx, r.info())
+			if err != nil {
+				return err
+			}
+			if !ok {
+				result = ErrNotEligible
+				return nil
+			}
 		}
 		if err := q.MarkRefreshTokenUsed(ctx, r.ID); err != nil {
 			return fmt.Errorf("session: mark refresh token used: %w", err)
@@ -219,7 +240,8 @@ func (r refreshRow) info() RefreshInfo {
 
 // usable applies the F5 re-checks: the token is neither revoked nor
 // expired, and its Grant, Client and IAM Session are still active.
-// Memberships and per-Tenant enablement join in M2, policy lifetimes in M3.
+// Memberships and per-Tenant enablement are the caller's RotateCheck;
+// policy lifetimes join in M3.
 func (s *Store) usable(r refreshRow) bool {
 	now := s.now()
 	return !r.RevokedAt.Valid &&

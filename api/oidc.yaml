@@ -405,7 +405,25 @@ paths:
                 refresh_token: rt1.AZoi3...Q.h1V0...
                 id_token: eyJhbGciOiJFUzI1NiIsImtpZCI6Ii4uLiIsInR5cCI6IkpXVCJ9...
         "400":
-          $ref: "#/components/responses/OAuthError"
+          description: OAuth 2.0 error response (RFC 6749 §5.2).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              examples:
+                badCode:
+                  value:
+                    error: invalid_grant
+                    error_description: the authorization code is invalid, expired or already used
+                badRefresh:
+                  value:
+                    error: invalid_grant
+                    error_description: the refresh token is invalid
+                tenantClosed:
+                  summary: Membership suspended or Client disabled for the Tenant since the login
+                  value:
+                    error: invalid_grant
+                    error_description: the account can no longer use this client in the tenant
         "401":
           $ref: "#/components/responses/OAuthError"
         "429":

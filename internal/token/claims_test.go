@@ -19,6 +19,10 @@ func TestNoTokenWithoutTenant(t *testing.T) {
 	if _, err := token.IDTokenClaims(sc, false); !errors.Is(err, token.ErrNoTenant) {
 		t.Errorf("id token claims without tenant: err = %v", err)
 	}
+	sc.TenantID = uuid.New()
+	if _, err := token.IDTokenClaims(sc, false); !errors.Is(err, token.ErrNoTenant) {
+		t.Errorf("id token claims without the tenant slug: err = %v", err)
+	}
 }
 
 func TestTenantClaims(t *testing.T) {

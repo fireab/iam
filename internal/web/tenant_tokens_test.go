@@ -111,7 +111,8 @@ func TestTenantBoundTokens(t *testing.T) {
 	if s := b.refresh(t, r.RefreshToken); s.status != http.StatusBadRequest || s.Error != "invalid_grant" {
 		t.Fatalf("refresh after suspension = %d %s", s.status, s.Error)
 	}
-	if l := b.refresh(t, login.RefreshToken); l.status != http.StatusOK {
+	l := b.refresh(t, login.RefreshToken)
+	if l.status != http.StatusOK {
 		t.Fatalf("login tenant refresh while beta is suspended = %d %s", l.status, l.Error)
 	}
 	// Active again: the same token still works, so the refusal changed
@@ -131,5 +132,22 @@ func TestTenantBoundTokens(t *testing.T) {
 	}
 	if d := b.refresh(t, a.RefreshToken); d.status != http.StatusBadRequest || d.Error != "invalid_grant" {
 		t.Fatalf("refresh with the client disabled for beta = %d %s", d.status, d.Error)
+	}
+
+	// Replay detection comes before the Tenant check: a used Beta token
+	// presented while Beta is closed still revokes the IAM Session, so the
+	// Login Tenant's Grant ends too. Its use is moved back past the 2 s
+	// concurrency leeway.
+	if err := ce.d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `UPDATE refresh_tokens SET used_at = used_at - interval '1 minute' WHERE used_at IS NOT NULL`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rp := b.refresh(t, beta.RefreshToken); rp.status != http.StatusBadRequest || rp.Error != "invalid_grant" {
+		t.Fatalf("replay = %d %s", rp.status, rp.Error)
+	}
+	if after := b.refresh(t, l.RefreshToken); after.status != http.StatusBadRequest || after.Error != "invalid_grant" {
+		t.Fatalf("login tenant refresh after a replay in beta = %d %s, want the IAM Session revoked", after.status, after.Error)
 	}
 }

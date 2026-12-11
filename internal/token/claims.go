@@ -48,17 +48,14 @@ func AccessTokenClaims(sc SessionClaims, scopes []string) (map[string]any, error
 // IDTokenClaims are the ID token claims the provider does not set itself:
 // tenant_id and tenant (the slug), sid (OIDC Front/Back-Channel Logout)
 // and, for a refreshed ID token, acr, auth_time and amr (the provider
-// copies them only from an authorization request). Without a Tenant it
-// returns ErrNoTenant.
+// copies them only from an authorization request). Without the Tenant's ID
+// and slug it returns ErrNoTenant.
 func IDTokenClaims(sc SessionClaims, fromRefresh bool) (map[string]any, error) {
-	if sc.TenantID == uuid.Nil {
+	if sc.TenantID == uuid.Nil || sc.TenantSlug == "" {
 		return nil, ErrNoTenant
 	}
-	claims := map[string]any{}
+	claims := map[string]any{"tenant": sc.TenantSlug}
 	addSession(claims, sc, fromRefresh)
-	if sc.TenantSlug != "" {
-		claims["tenant"] = sc.TenantSlug
-	}
 	return claims, nil
 }
 

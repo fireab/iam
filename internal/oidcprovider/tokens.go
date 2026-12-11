@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
@@ -74,12 +75,11 @@ func (s *Storage) CreateAccessAndRefreshTokens(ctx context.Context, req op.Token
 		}
 		return newTokenID(), refresh, time.Now().Add(AccessTokenTTL), nil
 	case *refreshRequest:
-		// F5: the Grant's Tenant must still be open to the Account and the
-		// Client. Checked before the rotation, so a refusal changes nothing.
-		if err := s.refreshEligible(ctx, r); err != nil {
+		check, err := s.refreshCheck(ctx, r)
+		if err != nil {
 			return "", "", time.Time{}, err
 		}
-		next, err := s.sessions.Rotate(ctx, current, requestActor(ctx))
+		next, err := s.sessions.Rotate(ctx, current, requestActor(ctx), check)
 		if err != nil {
 			return "", "", time.Time{}, refreshError(ctx, err)
 		}
@@ -100,22 +100,27 @@ func (s *Storage) TokenRequestByRefreshToken(ctx context.Context, rt string) (op
 	return &refreshRequest{info: info, scopes: info.Scopes}, nil
 }
 
-// refreshEligible re-checks the refresh token's Grant: Membership active,
-// Tenant active, Client owned by or enabled for the Tenant.
-func (s *Storage) refreshEligible(ctx context.Context, r *refreshRequest) error {
+// refreshCheck is the F5 re-check of a refresh token's Grant: Membership
+// active, Tenant active, Client owned by or enabled for the Tenant. It runs
+// inside the rotation, after replay detection (a replayed token still
+// revokes everything) and before the token is marked used (a refusal
+// changes nothing). It records the Tenant's slug for the ID token.
+func (s *Storage) refreshCheck(ctx context.Context, r *refreshRequest) (session.RotateCheck, error) {
 	c, err := s.registry.Get(ctx, r.info.ClientID)
 	if err != nil {
-		return serverError(ctx, "get client", err)
+		return nil, serverError(ctx, "get client", err)
 	}
-	t, ok, err := s.stillEligible(ctx, r.info.AccountID, c.ID, r.info.TenantID, c.OwnerTenantID)
-	if err != nil {
-		return serverError(ctx, "check tenant", err)
-	}
-	if !ok {
-		return oidc.ErrInvalidGrant().WithDescription("the account can no longer use this client in the tenant")
-	}
-	r.tenantSlug = t.Slug
-	return nil
+	return func(ctx context.Context, tx pgx.Tx, info session.RefreshInfo) (bool, error) {
+		t, err := findEligible(ctx, tx, info.AccountID, c.ID, info.TenantID, c.OwnerTenantID)
+		if errors.Is(err, errNotEligible) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		r.tenantSlug = t.Slug
+		return true, nil
+	}, nil
 }
 
 // authorize records the Grant of a code exchange in the request's Active
@@ -131,12 +136,12 @@ func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bo
 	}
 	// Resolved at the login, up to ten minutes ago: a Membership suspended
 	// or the Client disabled for the Tenant since then ends here.
-	t, ok, err := s.stillEligible(ctx, accountID, c.ID, ar.TenantID, c.OwnerTenantID)
+	t, err := s.eligibleTenant(ctx, accountID, c.ID, ar.TenantID, c.OwnerTenantID)
+	if errors.Is(err, errNotEligible) {
+		return "", oidc.ErrInvalidGrant().WithDescription(notEligibleText)
+	}
 	if err != nil {
 		return "", serverError(ctx, "check tenant", err)
-	}
-	if !ok {
-		return "", oidc.ErrInvalidGrant().WithDescription("the account can no longer use this client in the tenant")
 	}
 	ar.tenantSlug = t.Slug
 	refresh, err := s.sessions.Authorize(ctx, session.GrantInput{
@@ -160,6 +165,8 @@ func refreshError(ctx context.Context, err error) error {
 		return oidc.ErrInvalidGrant().WithDescription("the refresh token is invalid")
 	case errors.Is(err, session.ErrInvalidRefresh):
 		return oidc.ErrInvalidGrant().WithDescription("the refresh token is invalid")
+	case errors.Is(err, session.ErrNotEligible):
+		return oidc.ErrInvalidGrant().WithDescription(notEligibleText)
 	default:
 		return serverError(ctx, "refresh", err)
 	}

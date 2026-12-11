@@ -213,19 +213,38 @@ func recordDenied(ctx context.Context, tx pgx.Tx, actor audit.Actor, accountID, 
 	return err
 }
 
-// stillEligible checks, at the code exchange and at every refresh, that the
-// Account may still enter the Tenant with the Client: a Membership
-// suspended or a Client disabled for the Tenant since the login stops it.
-// It returns the Tenant (for the ID token's slug).
-func (s *Storage) stillEligible(ctx context.Context, accountID, clientID, tenantID uuid.UUID, ownerTenantID *uuid.UUID) (tenancy.Tenant, bool, error) {
-	var found tenancy.Tenant
-	ok := false
+// errNotEligible: the Account may not (or no longer) enter the Tenant with
+// the Client.
+var errNotEligible = errors.New("oidcprovider: tenant not eligible")
+
+// notEligibleText is the invalid_grant description of errNotEligible.
+const notEligibleText = "the account can no longer use this client in the tenant"
+
+// eligibleTenant checks, at the code exchange, that the Account may still
+// enter the Tenant with the Client: a Membership suspended or a Client
+// disabled for the Tenant since the login gives errNotEligible. It returns
+// the Tenant (for the ID token's slug). A refresh does the same inside its
+// rotation (Storage.refreshCheck).
+func (s *Storage) eligibleTenant(ctx context.Context, accountID, clientID, tenantID uuid.UUID, ownerTenantID *uuid.UUID) (tenancy.Tenant, error) {
+	var t tenancy.Tenant
 	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		eligible, err := tenancy.EligibleTenants(ctx, tx, accountID, clientID, ownerTenantID)
-		if i := slices.IndexFunc(eligible, func(t tenancy.Tenant) bool { return t.ID == tenantID }); i >= 0 {
-			found, ok = eligible[i], true
-		}
+		var err error
+		t, err = findEligible(ctx, tx, accountID, clientID, tenantID, ownerTenantID)
 		return err
 	})
-	return found, ok, err
+	return t, err
+}
+
+// findEligible returns the Tenant among the Account's eligible ones for the
+// Client, or errNotEligible.
+func findEligible(ctx context.Context, tx pgx.Tx, accountID, clientID, tenantID uuid.UUID, ownerTenantID *uuid.UUID) (tenancy.Tenant, error) {
+	eligible, err := tenancy.EligibleTenants(ctx, tx, accountID, clientID, ownerTenantID)
+	if err != nil {
+		return tenancy.Tenant{}, err
+	}
+	i := slices.IndexFunc(eligible, func(t tenancy.Tenant) bool { return t.ID == tenantID })
+	if i < 0 {
+		return tenancy.Tenant{}, errNotEligible
+	}
+	return eligible[i], nil
 }
