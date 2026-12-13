@@ -192,17 +192,26 @@ func ResetSecret(ctx context.Context, tx pgx.Tx, c Client, by audit.Actor) (stri
 // record writes a Client change's audit event and its outbox event in tx
 // (docs/02 §3). Neither ever contains a secret.
 func record(ctx context.Context, tx pgx.Tx, by audit.Actor, c Client, action string, details map[string]any) error {
+	return recordIn(ctx, tx, by, c.OwnerTenantID, c, action, details, true)
+}
+
+// recordIn writes the audit event of a Client change on tenantID's chain
+// (nil: the platform chain) and, when publish is set, the outbox event.
+func recordIn(ctx context.Context, tx pgx.Tx, by audit.Actor, tenantID *uuid.UUID, c Client, action string, details map[string]any, publish bool) error {
 	if details == nil {
 		details = map[string]any{}
 	}
 	details["client_id"] = c.ClientID
 	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
-		TenantID: c.OwnerTenantID, Action: action, TargetType: "client", TargetID: &c.ID,
+		TenantID: tenantID, Action: action, TargetType: "client", TargetID: &c.ID,
 		Result: audit.Success, Details: details,
 	}); err != nil {
 		return fmt.Errorf("clients: %w", err)
 	}
-	if _, err := events.Publish(ctx, tx, events.Event{TenantID: c.OwnerTenantID, Type: action, Payload: clientEvent{
+	if !publish {
+		return nil
+	}
+	if _, err := events.Publish(ctx, tx, events.Event{TenantID: tenantID, Type: action, Payload: clientEvent{
 		ID: c.ID, ClientID: c.ClientID, Version: c.Version,
 	}}); err != nil {
 		return fmt.Errorf("clients: %w", err)

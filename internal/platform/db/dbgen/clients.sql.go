@@ -30,6 +30,47 @@ func (q *Queries) DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) e
 	return err
 }
 
+const disableClientInTenant = `-- name: DisableClientInTenant :execrows
+UPDATE tenant_client_enablements SET enabled = false, updated_at = now()
+WHERE tenant_id = $1 AND client_id = $2 AND enabled
+`
+
+type DisableClientInTenantParams struct {
+	TenantID uuid.UUID
+	ClientID uuid.UUID
+}
+
+// Disables it; no row is affected when it was not enabled.
+func (q *Queries) DisableClientInTenant(ctx context.Context, arg DisableClientInTenantParams) (int64, error) {
+	result, err := q.db.Exec(ctx, disableClientInTenant, arg.TenantID, arg.ClientID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const enableClientInTenant = `-- name: EnableClientInTenant :execrows
+INSERT INTO tenant_client_enablements (tenant_id, client_id, enabled)
+VALUES ($1, $2, true)
+ON CONFLICT (tenant_id, client_id) DO UPDATE SET enabled = true, updated_at = now()
+WHERE NOT tenant_client_enablements.enabled
+`
+
+type EnableClientInTenantParams struct {
+	TenantID uuid.UUID
+	ClientID uuid.UUID
+}
+
+// Enables a Platform Client in the transaction's Tenant (RLS). No row is
+// affected when it was enabled already, so concurrent calls change it once.
+func (q *Queries) EnableClientInTenant(ctx context.Context, arg EnableClientInTenantParams) (int64, error) {
+	result, err := q.db.Exec(ctx, enableClientInTenant, arg.TenantID, arg.ClientID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getClient = `-- name: GetClient :one
 SELECT id, client_id, version, owner, owner_tenant_id, type, name, first_party, development, token_endpoint_auth, backchannel_logout_uri, post_logout_redirect_uris, audience, introspection_enabled, allowed_scopes, enabled, created_at, updated_at, pkce_optional FROM clients WHERE client_id = $1
 `
@@ -71,24 +112,6 @@ func (q *Queries) GetClientVersion(ctx context.Context, clientID string) (int64,
 	var version int64
 	err := row.Scan(&version)
 	return version, err
-}
-
-const getEnablement = `-- name: GetEnablement :one
-SELECT enabled FROM tenant_client_enablements WHERE tenant_id = $1 AND client_id = $2
-FOR UPDATE
-`
-
-type GetEnablementParams struct {
-	TenantID uuid.UUID
-	ClientID uuid.UUID
-}
-
-// A Platform Client's enablement in the transaction's Tenant (RLS).
-func (q *Queries) GetEnablement(ctx context.Context, arg GetEnablementParams) (bool, error) {
-	row := q.db.QueryRow(ctx, getEnablement, arg.TenantID, arg.ClientID)
-	var enabled bool
-	err := row.Scan(&enabled)
-	return enabled, err
 }
 
 const getTenantBySlug = `-- name: GetTenantBySlug :one
@@ -378,23 +401,6 @@ func (q *Queries) PurgeUsedClientAssertions(ctx context.Context) (int64, error) 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const upsertEnablement = `-- name: UpsertEnablement :exec
-INSERT INTO tenant_client_enablements (tenant_id, client_id, enabled)
-VALUES ($1, $2, $3)
-ON CONFLICT (tenant_id, client_id) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = now()
-`
-
-type UpsertEnablementParams struct {
-	TenantID uuid.UUID
-	ClientID uuid.UUID
-	Enabled  bool
-}
-
-func (q *Queries) UpsertEnablement(ctx context.Context, arg UpsertEnablementParams) error {
-	_, err := q.db.Exec(ctx, upsertEnablement, arg.TenantID, arg.ClientID, arg.Enabled)
-	return err
 }
 
 const useClientAssertion = `-- name: UseClientAssertion :execrows

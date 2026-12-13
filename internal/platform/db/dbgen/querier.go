@@ -24,6 +24,11 @@ type Querier interface {
 	CurrentScope(ctx context.Context) (CurrentScopeRow, error)
 	DeleteClientRedirectURIs(ctx context.Context, clientID uuid.UUID) error
 	DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) error
+	// Disables it; no row is affected when it was not enabled.
+	DisableClientInTenant(ctx context.Context, arg DisableClientInTenantParams) (int64, error)
+	// Enables a Platform Client in the transaction's Tenant (RLS). No row is
+	// affected when it was enabled already, so concurrent calls change it once.
+	EnableClientInTenant(ctx context.Context, arg EnableClientInTenantParams) (int64, error)
 	// Ends an Account's active IAM Sessions (logout); returns their IDs and
 	// token hashes so the cache entries can be deleted.
 	EndSessions(ctx context.Context, arg EndSessionsParams) ([]EndSessionsRow, error)
@@ -35,8 +40,6 @@ type Querier interface {
 	GetClient(ctx context.Context, clientID string) (Client, error)
 	// The cheap lookup in front of the Redis cache.
 	GetClientVersion(ctx context.Context, clientID string) (int64, error)
-	// A Platform Client's enablement in the transaction's Tenant (RLS).
-	GetEnablement(ctx context.Context, arg GetEnablementParams) (bool, error)
 	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
@@ -135,7 +138,6 @@ type Querier interface {
 	TouchGrant(ctx context.Context, id uuid.UUID) error
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
-	UpsertEnablement(ctx context.Context, arg UpsertEnablementParams) error
 	// One Grant per (IAM Session, Client, Tenant): a new code exchange of the
 	// same session for the same Client renews it, also after the Client itself
 	// revoked it (RFC 7009): the user signed in to that Client again. Grants

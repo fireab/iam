@@ -3,14 +3,17 @@ package clients
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/fireab/iam/internal/platform/db/dbtest"
+	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/tenancy"
 )
 
@@ -95,9 +98,18 @@ func (w enablementWorld) count(t *testing.T, sql string, args ...any) int {
 func TestDisableRevokesTenantGrants(t *testing.T) {
 	w := newEnablementWorld(t)
 	ctx := context.Background()
-	reg := NewRegistry(w.d.Pool, testRedis(t))
+	rdb := testRedis(t)
+	reg := NewRegistry(w.d.Pool, rdb)
 	before, err := reg.Get(ctx, w.platform.ClientID)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Mark the cached copy, to show below that it is not served after the
+	// enablement change.
+	stale := before
+	stale.Name = "stale cache entry"
+	raw, _ := json.Marshal(stale)
+	if err := rdb.Set(ctx, redis.ClientKey(before.ClientID, before.Version), raw, time.Minute).Err(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -140,8 +152,8 @@ func TestDisableRevokesTenantGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.Version <= before.Version {
-		t.Fatalf("version %d -> %d: enablement change did not invalidate the cache", before.Version, after.Version)
+	if after.Version <= before.Version || after.Name == "stale cache entry" {
+		t.Fatalf("version %d -> %d, name %q: enablement change did not invalidate the cache", before.Version, after.Version, after.Name)
 	}
 
 	// Disabling again changes nothing; enabling is audited, not published.
@@ -247,6 +259,30 @@ func TestTenantClientsStayInTheirTenant(t *testing.T) {
 		_, err := tx.Exec(ctx, `UPDATE clients SET first_party = true WHERE id = $1`, acmeClient.ID)
 		return err
 	})
+	// Without a scope, the application role is refused (fail closed); the
+	// table owner (migrations, manual SQL) is not.
+	app, err := pgx.Connect(ctx, w.d.AppURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = app.Close(ctx) }()
+	var pgErr *pgconn.PgError
+	if _, err := app.Exec(ctx, `UPDATE clients SET name = 'unscoped' WHERE id = $1`, acmeClient.ID); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+		t.Errorf("unscoped app write: err = %v, want insufficient_privilege", err)
+	}
+	admin, err := pgx.Connect(ctx, w.d.AdminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close(ctx) }()
+	if _, err := admin.Exec(ctx, `UPDATE clients SET first_party = true WHERE id = $1`, acmeClient.ID); err != nil {
+		t.Errorf("owner write without a scope: %v", err)
+	}
+	denied("tenant scope clears first_party on its own client", w.acme, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE clients SET first_party = false WHERE id = $1`, acmeClient.ID)
+		return err
+	})
+
 	if err := w.d.Pool.InTenantTx(ctx, w.acme, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE clients SET name = 'Acme SPA' WHERE id = $1`, acmeClient.ID); err != nil {
 			return err
