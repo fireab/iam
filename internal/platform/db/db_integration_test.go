@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 
@@ -16,6 +15,7 @@ import (
 
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
+	"github.com/fireab/iam/internal/platform/testenv"
 )
 
 // testEnv is a throwaway database (migrated) plus a non-superuser login role
@@ -30,13 +30,7 @@ type testEnv struct {
 // the dev stack's postgres://iam:iam@localhost:5432/iam?sslmode=disable.
 func newTestEnv(t *testing.T) testEnv {
 	t.Helper()
-	base := os.Getenv("IAM_TEST_DB_URL")
-	if base == "" {
-		if os.Getenv("IAM_TEST_REQUIRE_DB") != "" {
-			t.Fatal("IAM_TEST_DB_URL not set but IAM_TEST_REQUIRE_DB is")
-		}
-		t.Skip("IAM_TEST_DB_URL not set (run `make test-integration` with the dev stack up)")
-	}
+	base := testenv.Get(t, "IAM_TEST_DB_URL")
 	ctx := context.Background()
 	suffix := randomSuffix(t)
 	dbName, role, password := "iam_test_"+suffix, "iam_app_test_"+suffix, "pw_"+suffix

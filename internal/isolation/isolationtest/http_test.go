@@ -1,4 +1,4 @@
-package isolation
+package isolationtest
 
 import (
 	"net/http"
@@ -32,6 +32,10 @@ func TestExpectNotFound(t *testing.T) {
 			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
 		}, 1},
 		{"leaky 404", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "no "+r.URL.Path, http.StatusNotFound) }, 1},
+		{"leaky header", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}, 1},
 	} {
 		rec := &recorder{TB: t}
 		ExpectNotFound(rec, c.handler, leak, req)

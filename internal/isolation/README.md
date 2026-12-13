@@ -17,13 +17,24 @@ It also runs in every `make test-integration`, and in CI as its own step in the 
 | Database | `db_test.go` | The application role runs in Tenant A's scope. For every tenant table, A sees none of B's rows, can't update or delete them, can't insert rows for B, and can't move its own rows to B. With no `app.scope`, every table returns zero rows. |
 | Coverage guard | `db_test.go`, `TestEveryTenantTableHasACase` | Lists tenant tables from the catalog: any table with a `tenant_id` column, plus `tenants`. Partitions count through their parent. Fails if a table has no case, or a case names a table that doesn't exist. |
 | Tokens | `internal/web/isolation_test.go` (`TestIsolation*`) | A `tenant` parameter that names a foreign Tenant is refused. So are a Tenant Client used in another Tenant, a code redeemed by another Client or reused, and a refresh token relabelled to another Tenant. |
-| Management API (M5) | `http.go`, `ExpectNotFound` | Requests made with A's credentials that name B's resources must get `404`, never `403`, and the response must not mention B's data. |
+| Management API (M5) | `isolationtest/http.go`, `ExpectNotFound` | Requests made with A's credentials that name B's resources must get `404`, never `403`, and the response must not mention B's data. |
+
+## Notes and limits
+
+- **Fixture:** each Tenant has an Account that is a Member of that Tenant only. One more Account is a Member of both, with a Grant in each through the Platform Client.
+- **"No scope":** the suite checks four settings: nothing set, `app.scope=tenant` with no Tenant, a Tenant with no scope, and an unknown scope.
+- **How tables are found:** the coverage guard reads the PostgreSQL catalog (`pg_class`/`pg_attribute`) rather than `information_schema`, so it handles partitions and row-level security flags. A table that points at a Tenant under another column name (for example `owner_tenant_id`) also needs a case or a recorded exemption.
+- **UPDATE and DELETE:** these checks accept "0 rows affected" as well as a refusal. Row-level security hides another Tenant's rows rather than raising an error. Each check also runs on A's own rows as a control, so "0 rows" for B means something. Inserts and moving rows to B must be refused. Each insert case has a positive control that must write exactly one row.
+- **CI:** CI runs the suite against GitHub Actions service containers (PostgreSQL 16, Redis 7), the same images as the dev stack, not testcontainers. `IAM_TEST_REQUIRE_SERVICES=1` makes a missing database fail the step instead of skipping it.
+- **Required for merge:** this has to be set in the repository's branch protection, by requiring the CI `test` job. The code can't set it.
+- **Roles:** the suite runs as the application role. The worker role (`iam_worker`, docs/05 §3) gets its own case when the worker gets a database role in tests.
+- **Not done yet:** a route coverage guard, which would fail when a Management API route has no `ExpectNotFound` case, comes with the first M5 endpoints. The router doesn't exist yet.
 
 The `clients` table is the one recorded exception to row-level security (docs/05 §3, ticket 123ru7v3k74). Its rules are tested in `internal/clients` (`TestTenantClientsStayInTheirTenant`).
 
 ## Adding a case for a new tenant table
 
-The guard fails as soon as a migration adds a table with a `tenant_id` column. To fix it:
+The guard fails as soon as a migration adds a table with a `tenant_id` column, a `…_tenant_id` column or a foreign key to `tenants`. To fix it:
 
 1. Make sure the table has row-level security. `internal/platform/db/rls_guard_test.go` checks this.
 2. Add an entry to `cases` in `db_test.go`:
@@ -37,7 +48,7 @@ The guard fails as soon as a migration adds a table with a `tenant_id` column. T
 For each route that takes a resource ID, a list filter or a body that refers to Tenant data:
 
 1. Create something in Tenant B. Then build requests with Tenant A's credentials that name it: in the path, in the query, and in the body (for writes).
-2. Call `isolation.ExpectNotFound(t, handler, leak, requests...)`. Pass B's identifiers, names and emails in `leak`.
+2. Call `isolationtest.ExpectNotFound(t, handler, leak, requests...)`. Pass B's identifiers, names and emails in `leak`.
 3. Lists must not return B's items at all. Assert on the list response directly.
 
 Keep the case next to the endpoint's other tests, and name it `TestIsolation…` so `make test-isolation` picks it up.

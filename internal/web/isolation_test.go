@@ -27,6 +27,16 @@ func deniedAtLogin(t *testing.T, b *browser, extra url.Values) {
 	}
 }
 
+// codeFrom returns the code in the callback's redirect to the Client.
+func codeFrom(t *testing.T, cb response) string {
+	t.Helper()
+	loc, err := url.Parse(cb.header.Get("Location"))
+	if err != nil || loc.Query().Get("code") == "" {
+		t.Fatalf("no code: %d %s (%v)", cb.status, cb.header.Get("Location"), err)
+	}
+	return loc.Query().Get("code")
+}
+
 // TestIsolationTenantParam: a tenant parameter naming a Tenant without a
 // Membership, or one that has not enabled the Client, is refused the same
 // way as a Tenant that does not exist.
@@ -34,6 +44,11 @@ func TestIsolationTenantParam(t *testing.T) {
 	ce := newChooserEnv(t)
 	for _, tenant := range []string{"delta", ce.delta.ID.String(), token.TenantClaim(ce.delta.ID), "gamma", "no-such-tenant"} {
 		deniedAtLogin(t, ce.browser(t), url.Values{"tenant": {tenant}})
+	}
+	// Control: the same request for a Tenant that qualifies gets a code.
+	_, done := ce.browser(t).passwordLogin(t, url.Values{"tenant": {"beta"}})
+	if done.status != http.StatusSeeOther || !strings.Contains(done.header.Get("Location"), "/oauth/authorize/callback") {
+		t.Fatalf("control tenant=beta = %d %s", done.status, done.header.Get("Location"))
 	}
 }
 
@@ -57,12 +72,7 @@ func TestIsolationCodeAndRefresh(t *testing.T) {
 	ce := newChooserEnv(t)
 	b := ce.browser(t)
 	_, done := b.passwordLogin(t, url.Values{"tenant": {"beta"}, "scope": {"openid email offline_access"}})
-	cb := b.do(t, "GET", done.header.Get("Location"), nil, nil)
-	loc, _ := url.Parse(cb.header.Get("Location"))
-	code := loc.Query().Get("code")
-	if code == "" {
-		t.Fatalf("no code: %s", cb.header.Get("Location"))
-	}
+	code := codeFrom(t, b.do(t, "GET", done.header.Get("Location"), nil, nil))
 	exchange := func(extra url.Values) tokenResponse {
 		form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirectURI}, "code_verifier": {codeVerifier}}
 		for k, v := range extra {
@@ -85,9 +95,7 @@ func TestIsolationCodeAndRefresh(t *testing.T) {
 	// (The browser is signed in now, so the login page goes straight on.)
 	id := b.start(t, url.Values{"tenant": {"beta"}, "scope": {"openid email offline_access"}})
 	reuse := b.do(t, "GET", "/login?authRequest="+id, nil, nil)
-	cb = b.do(t, "GET", reuse.header.Get("Location"), nil, nil)
-	loc, _ = url.Parse(cb.header.Get("Location"))
-	code = loc.Query().Get("code")
+	code = codeFrom(t, b.do(t, "GET", reuse.header.Get("Location"), nil, nil))
 	tr := exchange(url.Values{"tenant": {"login"}})
 	if tr.status != http.StatusOK {
 		t.Fatalf("exchange = %d %s", tr.status, tr.Error)
@@ -95,7 +103,7 @@ func TestIsolationCodeAndRefresh(t *testing.T) {
 	if _, at := ce.verify(t, tr.AccessToken); at["tenant_id"] != token.TenantClaim(ce.beta.ID) {
 		t.Fatalf("tenant_id = %v, want Beta", at["tenant_id"])
 	}
-	if replay := exchange(nil); replay.status != http.StatusBadRequest || replay.Error != "invalid_grant" {
+	if replay := exchange(url.Values{"tenant": {"login"}}); replay.status != http.StatusBadRequest || replay.Error != "invalid_grant" {
 		t.Fatalf("code replay = %d %s", replay.status, replay.Error)
 	}
 
@@ -105,7 +113,7 @@ func TestIsolationCodeAndRefresh(t *testing.T) {
 	if forged := b.refresh(t, strings.Join(parts, ".")); forged.status != http.StatusBadRequest || forged.Error != "invalid_grant" {
 		t.Fatalf("refresh token relabelled to another tenant = %d %s", forged.status, forged.Error)
 	}
-	if ok := b.refresh(t, tr.RefreshToken); ok.status != http.StatusOK {
+	if ok := b.token(t, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tr.RefreshToken}, "tenant": {"login"}}); ok.status != http.StatusOK {
 		t.Fatalf("own refresh = %d %s", ok.status, ok.Error)
 	} else if _, at := ce.verify(t, ok.AccessToken); at["tenant_id"] != token.TenantClaim(ce.beta.ID) {
 		t.Fatalf("refreshed tenant_id = %v, want Beta", at["tenant_id"])

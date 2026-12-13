@@ -1,4 +1,6 @@
-package isolation
+// Package isolationtest is the harness other packages use to add
+// cross-tenant isolation cases (internal/isolation/README.md).
+package isolationtest
 
 import (
 	"io"
@@ -32,7 +34,7 @@ func ExpectNotFound(t testing.TB, h http.Handler, leak []string, reqs ...Request
 		}
 		req := httptest.NewRequestWithContext(t.Context(), r.Method, r.Path, body)
 		for k, v := range r.Header {
-			req.Header[k] = v
+			req.Header[k] = append([]string(nil), v...)
 		}
 		if r.Body != "" && req.Header.Get("Content-Type") == "" {
 			req.Header.Set("Content-Type", "application/json")
@@ -42,8 +44,13 @@ func ExpectNotFound(t testing.TB, h http.Handler, leak []string, reqs ...Request
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("%s %s = %d, want 404 for another Tenant's resource", r.Method, r.Path, rec.Code)
 		}
+		// Headers too: a Location or a Link can name the resource.
+		seen := rec.Body.String()
+		for k, v := range rec.Header() {
+			seen += "\n" + k + ": " + strings.Join(v, ", ")
+		}
 		for _, s := range leak {
-			if s != "" && strings.Contains(rec.Body.String(), s) {
+			if s != "" && strings.Contains(seen, s) {
 				t.Errorf("%s %s: response mentions %q of another Tenant", r.Method, r.Path, s)
 			}
 		}

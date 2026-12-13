@@ -34,13 +34,13 @@ test-integration: ## Run all tests including PostgreSQL integration tests (needs
 	IAM_TEST_SMTP_URL="$(DEV_SMTP_URL)" IAM_TEST_MAILPIT_URL="$(DEV_MAILPIT_URL)" go test -race -count=1 ./...
 
 # The cross-tenant isolation suite (internal/isolation/README.md): database
-# layer, coverage guards, token layer. IAM_TEST_REQUIRE_DB makes a missing
-# database fail instead of skip.
+# layer, coverage guards, token layer. IAM_TEST_REQUIRE_SERVICES makes a
+# missing database or Redis fail instead of skip. CI runs this target too.
 ISOLATION_RUN := Isolation|TenantClientsStayInTheirTenant|EveryTenantTableHasRowLevelSecurity|RowLevelSecurityIsolatesTenants
 test-isolation: ## Run the cross-tenant isolation suite, the M2 exit criterion (needs `make up`)
-	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" IAM_TEST_REQUIRE_DB=1 \
-	go test -count=1 ./internal/isolation/
-	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" IAM_TEST_REQUIRE_DB=1 \
+	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" IAM_TEST_REQUIRE_SERVICES=1 \
+	go test -count=1 ./internal/isolation/...
+	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" IAM_TEST_REQUIRE_SERVICES=1 \
 	go test -count=1 -run '$(ISOLATION_RUN)' ./internal/web/ ./internal/clients/ ./internal/platform/db/
 
 perf: ## Check the latency targets (docs/02 §4) without the race detector (needs `make up`)
