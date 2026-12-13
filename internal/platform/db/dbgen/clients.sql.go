@@ -30,6 +30,47 @@ func (q *Queries) DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) e
 	return err
 }
 
+const disableClientInTenant = `-- name: DisableClientInTenant :execrows
+UPDATE tenant_client_enablements SET enabled = false, updated_at = now()
+WHERE tenant_id = $1 AND client_id = $2 AND enabled
+`
+
+type DisableClientInTenantParams struct {
+	TenantID uuid.UUID
+	ClientID uuid.UUID
+}
+
+// Disables it; no row is affected when it was not enabled.
+func (q *Queries) DisableClientInTenant(ctx context.Context, arg DisableClientInTenantParams) (int64, error) {
+	result, err := q.db.Exec(ctx, disableClientInTenant, arg.TenantID, arg.ClientID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const enableClientInTenant = `-- name: EnableClientInTenant :execrows
+INSERT INTO tenant_client_enablements (tenant_id, client_id, enabled)
+VALUES ($1, $2, true)
+ON CONFLICT (tenant_id, client_id) DO UPDATE SET enabled = true, updated_at = now()
+WHERE NOT tenant_client_enablements.enabled
+`
+
+type EnableClientInTenantParams struct {
+	TenantID uuid.UUID
+	ClientID uuid.UUID
+}
+
+// Enables a Platform Client in the transaction's Tenant (RLS). No row is
+// affected when it was enabled already, so concurrent calls change it once.
+func (q *Queries) EnableClientInTenant(ctx context.Context, arg EnableClientInTenantParams) (int64, error) {
+	result, err := q.db.Exec(ctx, enableClientInTenant, arg.TenantID, arg.ClientID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getClient = `-- name: GetClient :one
 SELECT id, client_id, version, owner, owner_tenant_id, type, name, first_party, development, token_endpoint_auth, backchannel_logout_uri, post_logout_redirect_uris, audience, introspection_enabled, allowed_scopes, enabled, created_at, updated_at, pkce_optional FROM clients WHERE client_id = $1
 `
@@ -307,6 +348,41 @@ func (q *Queries) ListClientRedirectURIs(ctx context.Context, clientID uuid.UUID
 			return nil, err
 		}
 		items = append(items, uri)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPlatformClients = `-- name: ListPlatformClients :many
+SELECT c.client_id, COALESCE(e.enabled, false)::boolean AS tenant_enabled
+FROM clients c
+LEFT JOIN tenant_client_enablements e ON e.client_id = c.id AND e.tenant_id = $1
+WHERE c.owner = 'platform' AND c.enabled
+ORDER BY c.client_id
+`
+
+type ListPlatformClientsRow struct {
+	ClientID      string
+	TenantEnabled bool
+}
+
+// Every Platform Client that is enabled globally, with its enablement in
+// the Tenant (false when it has no row there).
+func (q *Queries) ListPlatformClients(ctx context.Context, tenantID uuid.UUID) ([]ListPlatformClientsRow, error) {
+	rows, err := q.db.Query(ctx, listPlatformClients, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPlatformClientsRow{}
+	for rows.Next() {
+		var i ListPlatformClientsRow
+		if err := rows.Scan(&i.ClientID, &i.TenantEnabled); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

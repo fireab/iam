@@ -24,6 +24,11 @@ type Querier interface {
 	CurrentScope(ctx context.Context) (CurrentScopeRow, error)
 	DeleteClientRedirectURIs(ctx context.Context, clientID uuid.UUID) error
 	DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) error
+	// Disables it; no row is affected when it was not enabled.
+	DisableClientInTenant(ctx context.Context, arg DisableClientInTenantParams) (int64, error)
+	// Enables a Platform Client in the transaction's Tenant (RLS). No row is
+	// affected when it was enabled already, so concurrent calls change it once.
+	EnableClientInTenant(ctx context.Context, arg EnableClientInTenantParams) (int64, error)
 	// Ends an Account's active IAM Sessions (logout); returns their IDs and
 	// token hashes so the cache entries can be deleted.
 	EndSessions(ctx context.Context, arg EndSessionsParams) ([]EndSessionsRow, error)
@@ -78,6 +83,9 @@ type Querier interface {
 	// Client is the Tenant's own (Tenant Client) or enabled there (Platform
 	// Client). Account scope.
 	ListEligibleTenants(ctx context.Context, arg ListEligibleTenantsParams) ([]ListEligibleTenantsRow, error)
+	// Every Platform Client that is enabled globally, with its enablement in
+	// the Tenant (false when it has no row there).
+	ListPlatformClients(ctx context.Context, tenantID uuid.UUID) ([]ListPlatformClientsRow, error)
 	// Keys whose public part belongs in JWKS: announced, signing, or retired
 	// within the window in which tokens they signed can still be valid.
 	ListPublishedSigningKeys(ctx context.Context, retiredWindowSeconds float64) ([]ListPublishedSigningKeysRow, error)
@@ -112,12 +120,16 @@ type Querier interface {
 	ReplayOutboxEvent(ctx context.Context, id uuid.UUID) (int64, error)
 	RevokeGrant(ctx context.Context, arg RevokeGrantParams) error
 	RevokeGrantRefreshTokens(ctx context.Context, grantID uuid.UUID) (int64, error)
+	RevokeGrantsRefreshTokens(ctx context.Context, grantIds []uuid.UUID) (int64, error)
 	// Ends an IAM Session (here: refresh token reuse, docs/04 F5).
 	RevokeSession(ctx context.Context, arg RevokeSessionParams) error
 	// Every active Grant of the IAM Sessions, in all their Tenants (account
 	// scope, limited to this Account).
 	RevokeSessionGrants(ctx context.Context, arg RevokeSessionGrantsParams) ([]RevokeSessionGrantsRow, error)
 	RevokeSessionRefreshTokens(ctx context.Context, arg RevokeSessionRefreshTokensParams) (int64, error)
+	// Every active Grant of a Client in one Tenant (tenant scope), with their
+	// refresh tokens below.
+	RevokeTenantClientGrants(ctx context.Context, arg RevokeTenantClientGrantsParams) ([]RevokeTenantClientGrantsRow, error)
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
 	SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantParams) error

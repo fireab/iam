@@ -56,3 +56,25 @@ ON CONFLICT DO NOTHING;
 -- name: PurgeUsedClientAssertions :execrows
 -- The margin covers clock differences between app servers and the database.
 DELETE FROM used_client_assertions WHERE expires_at < now() - interval '5 minutes';
+
+-- name: EnableClientInTenant :execrows
+-- Enables a Platform Client in the transaction's Tenant (RLS). No row is
+-- affected when it was enabled already, so concurrent calls change it once.
+INSERT INTO tenant_client_enablements (tenant_id, client_id, enabled)
+VALUES (@tenant_id, @client_id, true)
+ON CONFLICT (tenant_id, client_id) DO UPDATE SET enabled = true, updated_at = now()
+WHERE NOT tenant_client_enablements.enabled;
+
+-- name: DisableClientInTenant :execrows
+-- Disables it; no row is affected when it was not enabled.
+UPDATE tenant_client_enablements SET enabled = false, updated_at = now()
+WHERE tenant_id = @tenant_id AND client_id = @client_id AND enabled;
+
+-- name: ListPlatformClients :many
+-- Every Platform Client that is enabled globally, with its enablement in
+-- the Tenant (false when it has no row there).
+SELECT c.client_id, COALESCE(e.enabled, false)::boolean AS tenant_enabled
+FROM clients c
+LEFT JOIN tenant_client_enablements e ON e.client_id = c.id AND e.tenant_id = @tenant_id
+WHERE c.owner = 'platform' AND c.enabled
+ORDER BY c.client_id;

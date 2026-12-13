@@ -203,6 +203,19 @@ func (q *Queries) RevokeGrantRefreshTokens(ctx context.Context, grantID uuid.UUI
 	return result.RowsAffected(), nil
 }
 
+const revokeGrantsRefreshTokens = `-- name: RevokeGrantsRefreshTokens :execrows
+UPDATE refresh_tokens SET revoked_at = now()
+WHERE grant_id = ANY($1::uuid[]) AND revoked_at IS NULL
+`
+
+func (q *Queries) RevokeGrantsRefreshTokens(ctx context.Context, grantIds []uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeGrantsRefreshTokens, grantIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const revokeSession = `-- name: RevokeSession :exec
 UPDATE iam_sessions SET status = 'revoked', revoked_at = now(), revoked_reason = $1
 WHERE id = $2 AND status = 'active'
@@ -277,6 +290,45 @@ func (q *Queries) RevokeSessionRefreshTokens(ctx context.Context, arg RevokeSess
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const revokeTenantClientGrants = `-- name: RevokeTenantClientGrants :many
+UPDATE grants SET status = 'revoked', revoked_at = now(), revoked_reason = $1
+WHERE tenant_id = $2 AND client_id = $3 AND status = 'active'
+RETURNING id, account_id
+`
+
+type RevokeTenantClientGrantsParams struct {
+	Reason   pgtype.Text
+	TenantID uuid.UUID
+	ClientID uuid.UUID
+}
+
+type RevokeTenantClientGrantsRow struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+}
+
+// Every active Grant of a Client in one Tenant (tenant scope), with their
+// refresh tokens below.
+func (q *Queries) RevokeTenantClientGrants(ctx context.Context, arg RevokeTenantClientGrantsParams) ([]RevokeTenantClientGrantsRow, error) {
+	rows, err := q.db.Query(ctx, revokeTenantClientGrants, arg.Reason, arg.TenantID, arg.ClientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RevokeTenantClientGrantsRow{}
+	for rows.Next() {
+		var i RevokeTenantClientGrantsRow
+		if err := rows.Scan(&i.ID, &i.AccountID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const touchGrant = `-- name: TouchGrant :exec
