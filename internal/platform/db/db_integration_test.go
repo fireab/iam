@@ -32,6 +32,9 @@ func newTestEnv(t *testing.T) testEnv {
 	t.Helper()
 	base := os.Getenv("IAM_TEST_DB_URL")
 	if base == "" {
+		if os.Getenv("IAM_TEST_REQUIRE_DB") != "" {
+			t.Fatal("IAM_TEST_DB_URL not set but IAM_TEST_REQUIRE_DB is")
+		}
 		t.Skip("IAM_TEST_DB_URL not set (run `make test-integration` with the dev stack up)")
 	}
 	ctx := context.Background()

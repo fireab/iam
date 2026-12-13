@@ -34,6 +34,9 @@ func testRedis(t *testing.T) *redis.Client {
 	t.Helper()
 	url := os.Getenv("IAM_TEST_REDIS_URL")
 	if url == "" {
+		if os.Getenv("IAM_TEST_REQUIRE_DB") != "" {
+			t.Fatal("IAM_TEST_REDIS_URL not set but IAM_TEST_REQUIRE_DB is")
+		}
 		t.Skip("IAM_TEST_REDIS_URL not set (run `make test-integration` with the dev stack up)")
 	}
 	c, err := redis.Open(config.Secret(url))

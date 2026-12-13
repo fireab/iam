@@ -1,0 +1,293 @@
+package isolation
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/fireab/iam/internal/platform/db/dbtest"
+)
+
+// tenantRows are the rows of one Tenant in the fixture: everything a
+// tenant table's row can point at.
+type tenantRows struct {
+	id, account, session, client, grant uuid.UUID
+}
+
+// world is the fixture: Tenants A and B, each with an Account that is a
+// Member, an IAM Session, a Tenant Client, a Grant; and a Platform Client
+// enabled in both.
+type world struct {
+	d        *dbtest.DB
+	a, b     tenantRows
+	platform uuid.UUID
+}
+
+// tableCase is the isolation case of one tenant table. column names the
+// Tenant column (tenant_id, or id for tenants). insert returns a statement
+// that adds a new row belonging to t; it must succeed for the transaction's
+// own Tenant (the positive control) and be refused for any other.
+type tableCase struct {
+	column string
+	insert func(t tenantRows) (string, []any)
+	// noOwnInsert: the positive control cannot run (a tenant-scoped
+	// transaction never creates a Tenant).
+	noOwnInsert bool
+}
+
+func hash32(id uuid.UUID) []byte {
+	h := sha256.Sum256(id[:])
+	return h[:]
+}
+
+// cases maps every table that holds Tenant data to its case. The coverage
+// guard (TestEveryTenantTableHasACase) fails when a table is missing here.
+var cases = map[string]tableCase{
+	"tenants": {column: "id", noOwnInsert: true, insert: func(tenantRows) (string, []any) {
+		id := uuid.New()
+		return `INSERT INTO tenants (id, slug, name) VALUES ($1, $2, 'X')`, []any{id, "t-" + id.String()[:8]}
+	}},
+	"tenant_policies": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		// One row per Tenant: replace it (the upsert still writes t's row).
+		return `INSERT INTO tenant_policies (tenant_id) VALUES ($1) ON CONFLICT (tenant_id) DO UPDATE SET version = tenant_policies.version + 1`, []any{t.id}
+	}},
+	"memberships": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		return `INSERT INTO memberships (id, tenant_id, account_id, added_via)
+			VALUES ($1, $2, (SELECT id FROM accounts WHERE id <> $3 LIMIT 1), 'seed')
+			ON CONFLICT DO NOTHING`, []any{uuid.New(), t.id, t.account}
+	}},
+	"tenant_client_enablements": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		return `INSERT INTO tenant_client_enablements (tenant_id, client_id) VALUES ($1, $2)
+			ON CONFLICT (tenant_id, client_id) DO UPDATE SET enabled = true`, []any{t.id, t.client}
+	}},
+	"last_used_tenants": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		return `INSERT INTO last_used_tenants (account_id, client_id, tenant_id) VALUES ($1, $2, $3)
+			ON CONFLICT (account_id, client_id) DO UPDATE SET tenant_id = EXCLUDED.tenant_id`, []any{t.account, t.client, t.id}
+	}},
+	"grants": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		return `INSERT INTO grants (id, session_id, account_id, client_id, tenant_id, scopes, expires_at)
+			VALUES ($1, $2, $3, $4, $5, '{openid}', now() + interval '1d')
+			ON CONFLICT DO NOTHING`, []any{uuid.New(), t.session, t.account, t.client, t.id}
+	}},
+	"refresh_tokens": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		id := uuid.New()
+		return `INSERT INTO refresh_tokens (id, grant_id, tenant_id, token_hash, expires_at, idle_expires_at)
+			VALUES ($1, $2, $3, $4, now() + interval '1d', now() + interval '1d')`, []any{id, t.grant, t.id, hash32(id)}
+	}},
+	"outbox_events": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		return `INSERT INTO outbox_events (id, tenant_id, type, payload) VALUES ($1, $2, 'test.event', '{}')`, []any{uuid.New(), t.id}
+	}},
+	"audit_events": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		id := uuid.New()
+		return `INSERT INTO audit_events (id, occurred_at, chain_key, seq, tenant_id, actor_type, action, result, prev_hash, hash)
+			VALUES ($1, now(), $2::text, (SELECT coalesce(max(seq), 0) + 1 + (random() * 1e9)::bigint FROM audit_events WHERE chain_key = $2::text),
+			        $3, 'system', 'test.event', 'success', $4, $4)`, []any{id, t.id.String(), t.id, hash32(id)}
+	}},
+}
+
+// newWorld builds the fixture as the database owner (no RLS).
+func newWorld(t *testing.T) world {
+	t.Helper()
+	ctx := context.Background()
+	w := world{d: dbtest.New(t), platform: uuid.New()}
+	admin, err := pgx.Connect(ctx, w.d.AdminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close(ctx) }()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := admin.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("fixture: %s: %v", sql, err)
+		}
+	}
+	exec(`INSERT INTO clients (id, client_id, owner, type, name, token_endpoint_auth) VALUES ($1, 'platform-app', 'platform', 'public', 'Platform', 'none')`, w.platform)
+	for _, r := range []*tenantRows{&w.a, &w.b} {
+		*r = tenantRows{id: uuid.New(), account: uuid.New(), session: uuid.New(), client: uuid.New(), grant: uuid.New()}
+		exec(`INSERT INTO tenants (id, slug, name) VALUES ($1, $2, 'T')`, r.id, "t-"+r.id.String()[:8])
+		exec(`INSERT INTO tenant_policies (tenant_id) VALUES ($1)`, r.id)
+		exec(`INSERT INTO accounts (id, status) VALUES ($1, 'active')`, r.account)
+		exec(`INSERT INTO memberships (id, tenant_id, account_id, added_via) VALUES ($1, $2, $3, 'seed')`, uuid.New(), r.id, r.account)
+		exec(`INSERT INTO clients (id, client_id, owner, owner_tenant_id, type, name, token_endpoint_auth)
+			VALUES ($1, $2, 'tenant', $3, 'public', 'App', 'none')`, r.client, "app-"+r.id.String()[:8], r.id)
+		exec(`INSERT INTO tenant_client_enablements (tenant_id, client_id) VALUES ($1, $2)`, r.id, w.platform)
+		exec(`INSERT INTO iam_sessions (id, token_hash, account_id, auth_time, amr, acr, idle_expires_at, expires_at)
+			VALUES ($1, $2, $3, now(), '{pwd}', 'urn:iam:acr:pwd', now() + interval '1h', now() + interval '1d')`, r.session, hash32(r.session), r.account)
+		exec(`INSERT INTO grants (id, session_id, account_id, client_id, tenant_id, scopes, expires_at)
+			VALUES ($1, $2, $3, $4, $5, '{openid}', now() + interval '1d')`, r.grant, r.session, r.account, r.client, r.id)
+	}
+	// One more row of each Tenant in every table, through the cases.
+	for name, c := range cases {
+		if name == "tenants" {
+			continue // the Tenants themselves are above
+		}
+		for _, r := range []tenantRows{w.a, w.b} {
+			sql, args := c.insert(r)
+			exec(sql, args...)
+		}
+	}
+	return w
+}
+
+// inScope runs fn as the application role in a transaction scoped to
+// tenant (uuid.Nil: no scope at all), always rolled back.
+func (w world) inScope(t *testing.T, tenant uuid.UUID, fn func(tx pgx.Tx)) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, w.d.AppURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if tenant != uuid.Nil {
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.scope', 'tenant', true), set_config('app.tenant_id', $1, true)`, tenant.String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fn(tx)
+}
+
+// try runs one statement in a savepoint and returns rows affected or the
+// error; the savepoint is rolled back either way.
+func try(t *testing.T, tx pgx.Tx, sql string, args ...any) (int64, error) {
+	t.Helper()
+	ctx := context.Background()
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sp.Rollback(ctx) }()
+	tag, err := sp.Exec(ctx, sql, args...)
+	return tag.RowsAffected(), err
+}
+
+func count(t *testing.T, tx pgx.Tx, sql string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := tx.QueryRow(context.Background(), sql, args...).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	return n
+}
+
+func refused(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42501" // insufficient_privilege (RLS, grants, append-only)
+}
+
+// TestTenantCannotTouchAnotherTenantsRows is the database layer: in A's
+// scope, as the application role, B's rows in every tenant table are
+// invisible, cannot be updated or deleted, A cannot insert rows for B, and
+// A's rows cannot be moved to B.
+func TestTenantCannotTouchAnotherTenantsRows(t *testing.T) {
+	w := newWorld(t)
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			w.inScope(t, w.a.id, func(tx pgx.Tx) {
+				col := pgx.Identifier{c.column}.Sanitize()
+				tbl := pgx.Identifier{name}.Sanitize()
+				if n := count(t, tx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s = $1`, tbl, col), w.b.id); n != 0 {
+					t.Errorf("A sees %d of B's rows", n)
+				}
+				if n := count(t, tx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s IS DISTINCT FROM $1`, tbl, col), w.a.id); n != 0 {
+					t.Errorf("A sees %d rows that are not A's", n)
+				}
+				if n := count(t, tx, fmt.Sprintf(`SELECT count(*) FROM %s`, tbl)); n == 0 {
+					t.Error("A sees none of its own rows: the case proves nothing")
+				}
+				for what, sql := range map[string]string{
+					"update": fmt.Sprintf(`UPDATE %s SET %s = %s WHERE %s = $1`, tbl, col, col, col),
+					"delete": fmt.Sprintf(`DELETE FROM %s WHERE %s = $1`, tbl, col),
+				} {
+					if n, err := try(t, tx, sql, w.b.id); err == nil && n != 0 {
+						t.Errorf("%s of B's rows affected %d", what, n)
+					} else if err != nil && !refused(err) {
+						t.Errorf("%s of B's rows: unexpected error %v", what, err)
+					}
+				}
+				if c.column != "id" {
+					move := fmt.Sprintf(`UPDATE %s SET %s = $1 WHERE %s = $2`, tbl, col, col)
+					if n, err := try(t, tx, move, w.b.id, w.a.id); err == nil && n != 0 {
+						t.Errorf("moving A's rows to B affected %d", n)
+					} else if err != nil && !refused(err) {
+						t.Errorf("moving A's rows to B: unexpected error %v", err)
+					}
+				}
+				sql, args := c.insert(w.b)
+				if _, err := try(t, tx, sql, args...); !refused(err) {
+					t.Errorf("A inserting a row for B: err = %v, want insufficient_privilege", err)
+				}
+				if !c.noOwnInsert {
+					sql, args := c.insert(w.a)
+					if _, err := try(t, tx, sql, args...); err != nil {
+						t.Errorf("positive control: A inserting its own row: %v", err)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestNoScopeSeesNothing: without app.scope / app.tenant_id the
+// application role sees no row of any tenant table.
+func TestNoScopeSeesNothing(t *testing.T) {
+	w := newWorld(t)
+	w.inScope(t, uuid.Nil, func(tx pgx.Tx) {
+		for name := range cases {
+			if n := count(t, tx, `SELECT count(*) FROM `+pgx.Identifier{name}.Sanitize()); n != 0 {
+				t.Errorf("%s: %d rows visible without a scope", name, n)
+			}
+		}
+	})
+}
+
+// TestEveryTenantTableHasACase is the coverage guard: every table that
+// holds Tenant data (a tenant_id column, or tenants itself; partitions are
+// covered through their parent) has a case above, and every case names a
+// table that exists. A new tenant table fails here until its case is
+// added (README.md).
+func TestEveryTenantTableHasACase(t *testing.T) {
+	w := world{d: dbtest.New(t)}
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, w.d.AdminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close(ctx) }()
+	rows, err := admin.Query(ctx, `
+		SELECT c.relname FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+		WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition
+		  AND (c.relname = 'tenants' OR EXISTS (
+		    SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped))`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, name := range tables {
+		found[name] = true
+		if _, ok := cases[name]; !ok {
+			t.Errorf("tenant table %s has no isolation case: add one to cases (see README.md)", name)
+		}
+	}
+	for name := range cases {
+		if !found[name] {
+			t.Errorf("case %s names no tenant table: remove or rename it", name)
+		}
+	}
+}

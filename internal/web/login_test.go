@@ -66,6 +66,9 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 	t.Helper()
 	url := os.Getenv("IAM_TEST_REDIS_URL")
 	if url == "" {
+		if os.Getenv("IAM_TEST_REQUIRE_DB") != "" {
+			t.Fatal("IAM_TEST_REDIS_URL not set but IAM_TEST_REQUIRE_DB is")
+		}
 		t.Skip("IAM_TEST_REDIS_URL not set (run `make test-integration` with the dev stack up)")
 	}
 	rdb, err := redis.Open(config.Secret(url))
