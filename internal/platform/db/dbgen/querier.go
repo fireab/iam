@@ -35,6 +35,8 @@ type Querier interface {
 	GetClient(ctx context.Context, clientID string) (Client, error)
 	// The cheap lookup in front of the Redis cache.
 	GetClientVersion(ctx context.Context, clientID string) (int64, error)
+	// A Platform Client's enablement in the transaction's Tenant (RLS).
+	GetEnablement(ctx context.Context, arg GetEnablementParams) (bool, error)
 	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
@@ -78,6 +80,9 @@ type Querier interface {
 	// Client is the Tenant's own (Tenant Client) or enabled there (Platform
 	// Client). Account scope.
 	ListEligibleTenants(ctx context.Context, arg ListEligibleTenantsParams) ([]ListEligibleTenantsRow, error)
+	// Every Platform Client that is enabled globally, with its enablement in
+	// the Tenant (false when it has no row there).
+	ListPlatformClients(ctx context.Context, tenantID uuid.UUID) ([]ListPlatformClientsRow, error)
 	// Keys whose public part belongs in JWKS: announced, signing, or retired
 	// within the window in which tokens they signed can still be valid.
 	ListPublishedSigningKeys(ctx context.Context, retiredWindowSeconds float64) ([]ListPublishedSigningKeysRow, error)
@@ -112,12 +117,16 @@ type Querier interface {
 	ReplayOutboxEvent(ctx context.Context, id uuid.UUID) (int64, error)
 	RevokeGrant(ctx context.Context, arg RevokeGrantParams) error
 	RevokeGrantRefreshTokens(ctx context.Context, grantID uuid.UUID) (int64, error)
+	RevokeGrantsRefreshTokens(ctx context.Context, grantIds []uuid.UUID) (int64, error)
 	// Ends an IAM Session (here: refresh token reuse, docs/04 F5).
 	RevokeSession(ctx context.Context, arg RevokeSessionParams) error
 	// Every active Grant of the IAM Sessions, in all their Tenants (account
 	// scope, limited to this Account).
 	RevokeSessionGrants(ctx context.Context, arg RevokeSessionGrantsParams) ([]RevokeSessionGrantsRow, error)
 	RevokeSessionRefreshTokens(ctx context.Context, arg RevokeSessionRefreshTokensParams) (int64, error)
+	// Every active Grant of a Client in one Tenant (tenant scope), with their
+	// refresh tokens below.
+	RevokeTenantClientGrants(ctx context.Context, arg RevokeTenantClientGrantsParams) ([]RevokeTenantClientGrantsRow, error)
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
 	SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantParams) error
@@ -126,6 +135,7 @@ type Querier interface {
 	TouchGrant(ctx context.Context, id uuid.UUID) error
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
+	UpsertEnablement(ctx context.Context, arg UpsertEnablementParams) error
 	// One Grant per (IAM Session, Client, Tenant): a new code exchange of the
 	// same session for the same Client renews it, also after the Client itself
 	// revoked it (RFC 7009): the user signed in to that Client again. Grants

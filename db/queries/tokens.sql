@@ -74,3 +74,14 @@ UPDATE refresh_tokens rt SET revoked_at = now()
 FROM grants g
 WHERE g.id = rt.grant_id AND g.session_id = ANY(@session_ids::uuid[]) AND g.account_id = @account_id
   AND rt.revoked_at IS NULL;
+
+-- name: RevokeTenantClientGrants :many
+-- Every active Grant of a Client in one Tenant (tenant scope), with their
+-- refresh tokens below.
+UPDATE grants SET status = 'revoked', revoked_at = now(), revoked_reason = @reason
+WHERE tenant_id = @tenant_id AND client_id = @client_id AND status = 'active'
+RETURNING id, account_id;
+
+-- name: RevokeGrantsRefreshTokens :execrows
+UPDATE refresh_tokens SET revoked_at = now()
+WHERE grant_id = ANY(@grant_ids::uuid[]) AND revoked_at IS NULL;

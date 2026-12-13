@@ -191,3 +191,33 @@ func publishGrantRevoked(ctx context.Context, tx pgx.Tx, g grantRevoked) error {
 	}
 	return nil
 }
+
+// RevokeClientGrants revokes every active Grant of a Client in one Tenant
+// and their refresh tokens, inside tx (a transaction scoped to that
+// Tenant), and publishes grant.revoked for each. Used when the Client is
+// disabled for the Tenant (docs/03 §4). It returns the revoked Grants.
+func RevokeClientGrants(ctx context.Context, tx pgx.Tx, tenantID, clientID uuid.UUID, clientRef, reason string) ([]uuid.UUID, error) {
+	q := dbgen.New(tx)
+	rows, err := q.RevokeTenantClientGrants(ctx, dbgen.RevokeTenantClientGrantsParams{
+		TenantID: tenantID, ClientID: clientID, Reason: pgtype.Text{String: reason, Valid: true},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("session: revoke client grants: %w", err)
+	}
+	ids := make([]uuid.UUID, len(rows))
+	for i, g := range rows {
+		ids[i] = g.ID
+	}
+	if len(ids) == 0 {
+		return ids, nil
+	}
+	if _, err := q.RevokeGrantsRefreshTokens(ctx, ids); err != nil {
+		return nil, fmt.Errorf("session: revoke refresh tokens: %w", err)
+	}
+	for _, g := range rows {
+		if err := publishGrantRevoked(ctx, tx, grantRevoked{tenantID: tenantID, grantID: g.ID, accountID: g.AccountID, clientID: clientRef, reason: reason}); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}

@@ -69,6 +69,13 @@ One issuer: `https://iam.example.com` (ADR 0003).
 
 By owner: **Platform Client** (any Tenant that enables it) or **Tenant Client** (one Tenant). By trust: **First-party** (no consent screen) or **Third-party** (Consent required). Only Platform Admins set `first_party`.
 
+Details (decided in 123ru7v3k78):
+- A Platform Client is usable in a Tenant only while enabled there (`tenant_client_enablements`); a Tenant Client only in its owner Tenant. Both rules are part of Eligible Tenants (§5), checked at authorize, code exchange and every refresh.
+- Disabling a Platform Client for a Tenant revokes that Tenant's active Grants for it with their refresh tokens, and writes `client.disabled` (audit and outbox) and `grant.revoked` in the same transaction. Enabling is audited (`client.enabled`), not published. Setting the current state again changes nothing.
+- Any enablement change bumps the Client's `version`, so its cache entry `cli:{client_id}:{ver}` is not used again.
+- `clients` has no tenant RLS (docs/05 §3); a trigger (`clients_scope_guard`) enforces the write rules for every writer: outside platform scope `first_party` cannot be set, and a tenant-scoped transaction may write only its own Tenant Clients. Reads from a Tenant's point of view go through `clients.GetForTenant`, which treats another Tenant's Tenant Client as not found.
+- The service functions (`clients.SetEnablement`, `clients.ListPlatformClients`) exist now; the endpoints `GET /platform-clients` and `PUT /platform-clients/{cli}/enablement` come with the Management API (M5).
+
 ## 5. Authorization request
 
 ```

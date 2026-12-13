@@ -73,6 +73,24 @@ func (q *Queries) GetClientVersion(ctx context.Context, clientID string) (int64,
 	return version, err
 }
 
+const getEnablement = `-- name: GetEnablement :one
+SELECT enabled FROM tenant_client_enablements WHERE tenant_id = $1 AND client_id = $2
+FOR UPDATE
+`
+
+type GetEnablementParams struct {
+	TenantID uuid.UUID
+	ClientID uuid.UUID
+}
+
+// A Platform Client's enablement in the transaction's Tenant (RLS).
+func (q *Queries) GetEnablement(ctx context.Context, arg GetEnablementParams) (bool, error) {
+	row := q.db.QueryRow(ctx, getEnablement, arg.TenantID, arg.ClientID)
+	var enabled bool
+	err := row.Scan(&enabled)
+	return enabled, err
+}
+
 const getTenantBySlug = `-- name: GetTenantBySlug :one
 SELECT id, slug, name, status, suspended_at, purge_after, created_at, updated_at FROM tenants WHERE slug = $1
 `
@@ -314,6 +332,41 @@ func (q *Queries) ListClientRedirectURIs(ctx context.Context, clientID uuid.UUID
 	return items, nil
 }
 
+const listPlatformClients = `-- name: ListPlatformClients :many
+SELECT c.client_id, COALESCE(e.enabled, false)::boolean AS tenant_enabled
+FROM clients c
+LEFT JOIN tenant_client_enablements e ON e.client_id = c.id AND e.tenant_id = $1
+WHERE c.owner = 'platform' AND c.enabled
+ORDER BY c.client_id
+`
+
+type ListPlatformClientsRow struct {
+	ClientID      string
+	TenantEnabled bool
+}
+
+// Every Platform Client that is enabled globally, with its enablement in
+// the Tenant (false when it has no row there).
+func (q *Queries) ListPlatformClients(ctx context.Context, tenantID uuid.UUID) ([]ListPlatformClientsRow, error) {
+	rows, err := q.db.Query(ctx, listPlatformClients, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPlatformClientsRow{}
+	for rows.Next() {
+		var i ListPlatformClientsRow
+		if err := rows.Scan(&i.ClientID, &i.TenantEnabled); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const purgeUsedClientAssertions = `-- name: PurgeUsedClientAssertions :execrows
 DELETE FROM used_client_assertions WHERE expires_at < now() - interval '5 minutes'
 `
@@ -325,6 +378,23 @@ func (q *Queries) PurgeUsedClientAssertions(ctx context.Context) (int64, error) 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const upsertEnablement = `-- name: UpsertEnablement :exec
+INSERT INTO tenant_client_enablements (tenant_id, client_id, enabled)
+VALUES ($1, $2, $3)
+ON CONFLICT (tenant_id, client_id) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = now()
+`
+
+type UpsertEnablementParams struct {
+	TenantID uuid.UUID
+	ClientID uuid.UUID
+	Enabled  bool
+}
+
+func (q *Queries) UpsertEnablement(ctx context.Context, arg UpsertEnablementParams) error {
+	_, err := q.db.Exec(ctx, upsertEnablement, arg.TenantID, arg.ClientID, arg.Enabled)
+	return err
 }
 
 const useClientAssertion = `-- name: UseClientAssertion :execrows
