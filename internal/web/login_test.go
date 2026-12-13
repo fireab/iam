@@ -26,6 +26,7 @@ import (
 	"github.com/fireab/iam/internal/platform/db/dbtest"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/platform/telemetry"
+	"github.com/fireab/iam/internal/platform/testenv"
 	"github.com/fireab/iam/internal/ratelimit"
 	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/session"
@@ -64,10 +65,7 @@ type envLimits struct {
 
 func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *env {
 	t.Helper()
-	url := os.Getenv("IAM_TEST_REDIS_URL")
-	if url == "" {
-		t.Skip("IAM_TEST_REDIS_URL not set (run `make test-integration` with the dev stack up)")
-	}
+	url := testenv.Get(t, "IAM_TEST_REDIS_URL")
 	rdb, err := redis.Open(config.Secret(url))
 	if err != nil {
 		t.Fatal(err)

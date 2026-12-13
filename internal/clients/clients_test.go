@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +22,7 @@ import (
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/db/dbtest"
 	"github.com/fireab/iam/internal/platform/redis"
+	"github.com/fireab/iam/internal/platform/testenv"
 	"github.com/fireab/iam/internal/tenancy"
 )
 
@@ -32,10 +32,7 @@ const tokenEndpoint = "https://iam.example.com/oauth/token"
 
 func testRedis(t *testing.T) *redis.Client {
 	t.Helper()
-	url := os.Getenv("IAM_TEST_REDIS_URL")
-	if url == "" {
-		t.Skip("IAM_TEST_REDIS_URL not set (run `make test-integration` with the dev stack up)")
-	}
+	url := testenv.Get(t, "IAM_TEST_REDIS_URL")
 	c, err := redis.Open(config.Secret(url))
 	if err != nil {
 		t.Fatal(err)

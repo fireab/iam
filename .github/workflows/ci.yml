@@ -75,6 +75,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
+      # The M2 exit criterion, as its own step so a failure is named; it
+      # must not pass by skipping (the Make target sets
+      # IAM_TEST_REQUIRE_SERVICES).
+      - name: Cross-tenant isolation suite
+        run: make test-isolation DEV_ADMIN_DB_URL="$IAM_TEST_DB_URL" DEV_REDIS_URL="$IAM_TEST_REDIS_URL"
       - name: Unit and integration tests (race detector, coverage)
         run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
       - name: Coverage summary

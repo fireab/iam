@@ -23,6 +23,7 @@ import (
 type chooserEnv struct {
 	*env
 	login, beta, gamma, delta tenancy.Tenant
+	tenantClient              string // newEnv's Client: a Tenant Client of Login
 }
 
 func newChooserEnv(t *testing.T) chooserEnv {
@@ -61,7 +62,7 @@ func newChooserEnv(t *testing.T) chooserEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.clientID = platformID
+	ce.tenantClient, e.clientID = e.clientID, platformID
 	return ce
 }
 

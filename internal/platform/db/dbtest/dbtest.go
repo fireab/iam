@@ -9,13 +9,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"net/url"
-	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/db"
+	"github.com/fireab/iam/internal/platform/testenv"
 )
 
 // DB is a migrated throwaway database.
@@ -32,10 +32,7 @@ type DB struct {
 // Everything is dropped when the test ends.
 func New(t *testing.T) *DB {
 	t.Helper()
-	base := os.Getenv("IAM_TEST_DB_URL")
-	if base == "" {
-		t.Skip("IAM_TEST_DB_URL not set (run `make test-integration` with the dev stack up)")
-	}
+	base := testenv.Get(t, "IAM_TEST_DB_URL")
 	ctx := context.Background()
 	b := make([]byte, 6)
 	if _, err := rand.Read(b); err != nil {
