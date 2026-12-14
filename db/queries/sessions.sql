@@ -18,13 +18,17 @@ UPDATE iam_sessions SET status = 'revoked', revoked_at = now(), revoked_reason =
 WHERE id = ANY(@ids::uuid[]) AND account_id = @account_id AND status = 'active'
 RETURNING id, token_hash;
 
--- name: AddSessionFactor :one
--- Records a factor verified in this session (Step-up, docs/06 §4): amr
--- gains the method once, acr is the caller's (never lower). auth_time is
--- the primary authentication's and stays.
-UPDATE iam_sessions
-SET amr = CASE WHEN @method::text = ANY(amr) THEN amr ELSE array_append(amr, @method::text) END,
-    acr = @acr, last_seen_at = now()
-WHERE token_hash = @token_hash AND status = 'active'
+-- name: LockActiveSessionOfAccount :one
+-- The active session of a token, locked so concurrent factor updates
+-- apply one after the other, each on the other's amr.
+SELECT * FROM iam_sessions
+WHERE token_hash = @token_hash AND account_id = @account_id AND status = 'active'
   AND idle_expires_at > now() AND expires_at > now()
+FOR UPDATE;
+
+-- name: SetSessionFactors :one
+-- Records the session's factors (Step-up, docs/06 §4). auth_time is the
+-- primary authentication's and stays.
+UPDATE iam_sessions SET amr = @amr, acr = @acr, last_seen_at = now()
+WHERE id = @id
 RETURNING *;

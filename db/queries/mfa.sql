@@ -30,8 +30,11 @@ WHERE id = @id AND confirmed_at IS NOT NULL AND (last_used_step IS NULL OR last_
 -- name: DeleteTOTP :execrows
 DELETE FROM totp_credentials WHERE id = @id AND account_id = @account_id AND confirmed_at IS NOT NULL;
 
--- name: CountRecoveryCodes :one
-SELECT count(*) FROM recovery_codes WHERE account_id = @account_id;
+-- name: CountConfirmedTOTP :one
+SELECT count(*) FROM totp_credentials WHERE account_id = @account_id AND confirmed_at IS NOT NULL;
+
+-- name: DeleteRecoveryCodes :exec
+DELETE FROM recovery_codes WHERE account_id = @account_id;
 
 -- name: InsertRecoveryCode :exec
 INSERT INTO recovery_codes (id, account_id, code_hash, key_version) VALUES (@id, @account_id, @code_hash, @key_version);

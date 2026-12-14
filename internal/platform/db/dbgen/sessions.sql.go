@@ -13,49 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const addSessionFactor = `-- name: AddSessionFactor :one
-UPDATE iam_sessions
-SET amr = CASE WHEN $1::text = ANY(amr) THEN amr ELSE array_append(amr, $1::text) END,
-    acr = $2, last_seen_at = now()
-WHERE token_hash = $3 AND status = 'active'
-  AND idle_expires_at > now() AND expires_at > now()
-RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at
-`
-
-type AddSessionFactorParams struct {
-	Method    string
-	Acr       string
-	TokenHash []byte
-}
-
-// Records a factor verified in this session (Step-up, docs/06 §4): amr
-// gains the method once, acr is the caller's (never lower). auth_time is
-// the primary authentication's and stays.
-func (q *Queries) AddSessionFactor(ctx context.Context, arg AddSessionFactorParams) (IamSession, error) {
-	row := q.db.QueryRow(ctx, addSessionFactor, arg.Method, arg.Acr, arg.TokenHash)
-	var i IamSession
-	err := row.Scan(
-		&i.ID,
-		&i.TokenHash,
-		&i.AccountID,
-		&i.Status,
-		&i.AuthTime,
-		&i.Amr,
-		&i.Acr,
-		&i.VerifiedIdentifiers,
-		&i.UserAgent,
-		&i.Ip,
-		&i.DeviceLabel,
-		&i.LastSeenAt,
-		&i.IdleExpiresAt,
-		&i.ExpiresAt,
-		&i.RevokedAt,
-		&i.RevokedReason,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
 const endSessions = `-- name: EndSessions :many
 UPDATE iam_sessions SET status = 'revoked', revoked_at = now(), revoked_reason = $1
 WHERE id = ANY($2::uuid[]) AND account_id = $3 AND status = 'active'
@@ -169,6 +126,84 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) (I
 		arg.IdleExpiresAt,
 		arg.ExpiresAt,
 	)
+	var i IamSession
+	err := row.Scan(
+		&i.ID,
+		&i.TokenHash,
+		&i.AccountID,
+		&i.Status,
+		&i.AuthTime,
+		&i.Amr,
+		&i.Acr,
+		&i.VerifiedIdentifiers,
+		&i.UserAgent,
+		&i.Ip,
+		&i.DeviceLabel,
+		&i.LastSeenAt,
+		&i.IdleExpiresAt,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.RevokedReason,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const lockActiveSessionOfAccount = `-- name: LockActiveSessionOfAccount :one
+SELECT id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at FROM iam_sessions
+WHERE token_hash = $1 AND account_id = $2 AND status = 'active'
+  AND idle_expires_at > now() AND expires_at > now()
+FOR UPDATE
+`
+
+type LockActiveSessionOfAccountParams struct {
+	TokenHash []byte
+	AccountID uuid.UUID
+}
+
+// The active session of a token, locked so concurrent factor updates
+// apply one after the other, each on the other's amr.
+func (q *Queries) LockActiveSessionOfAccount(ctx context.Context, arg LockActiveSessionOfAccountParams) (IamSession, error) {
+	row := q.db.QueryRow(ctx, lockActiveSessionOfAccount, arg.TokenHash, arg.AccountID)
+	var i IamSession
+	err := row.Scan(
+		&i.ID,
+		&i.TokenHash,
+		&i.AccountID,
+		&i.Status,
+		&i.AuthTime,
+		&i.Amr,
+		&i.Acr,
+		&i.VerifiedIdentifiers,
+		&i.UserAgent,
+		&i.Ip,
+		&i.DeviceLabel,
+		&i.LastSeenAt,
+		&i.IdleExpiresAt,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.RevokedReason,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const setSessionFactors = `-- name: SetSessionFactors :one
+UPDATE iam_sessions SET amr = $1, acr = $2, last_seen_at = now()
+WHERE id = $3
+RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at
+`
+
+type SetSessionFactorsParams struct {
+	Amr []string
+	Acr string
+	ID  uuid.UUID
+}
+
+// Records the session's factors (Step-up, docs/06 §4). auth_time is the
+// primary authentication's and stays.
+func (q *Queries) SetSessionFactors(ctx context.Context, arg SetSessionFactorsParams) (IamSession, error) {
+	row := q.db.QueryRow(ctx, setSessionFactors, arg.Amr, arg.Acr, arg.ID)
 	var i IamSession
 	err := row.Scan(
 		&i.ID,

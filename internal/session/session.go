@@ -109,24 +109,35 @@ func (s *Store) Cache(ctx context.Context, token string, sess Session) {
 	}
 }
 
-// AddFactor records a factor verified in the session of a cookie token
-// (Step-up, docs/06 §4): the amr method is added once and acr raised to
-// what the amr values now reach (token.ACRFor). auth_time stays: it is the
-// time of the primary authentication. The cache entry is replaced.
-func (s *Store) AddFactor(ctx context.Context, sessionToken, method string) (Session, error) {
-	cur, err := s.Lookup(ctx, sessionToken)
-	if err != nil {
-		return Session{}, err
-	}
-	amr := cur.AMR
-	if !slices.Contains(amr, method) {
-		amr = append(slices.Clone(amr), method)
+// ErrUnknownMethod is returned by AddFactor for an amr value the IAM does
+// not issue.
+var ErrUnknownMethod = errors.New("session: unknown amr method")
+
+// AddFactor records a factor that accountID just proved in the session of
+// a cookie token (Step-up, docs/06 §4): the amr method is added once and
+// acr set to what the amr values now reach (token.ACRFor). The caller must
+// have verified the factor for accountID itself (mfa.Service.VerifyTOTP or
+// UseRecoveryCode); a session of another Account is ErrNotFound.
+// auth_time stays the time of the primary login. The row is locked, so
+// concurrent calls build on each other. The cache entry is dropped rather
+// than rewritten (concurrent writes could land out of order); the next
+// Lookup reads the row and the caller may Cache it.
+func (s *Store) AddFactor(ctx context.Context, sessionToken string, accountID uuid.UUID, method string) (Session, error) {
+	if !token.KnownAMR(method) {
+		return Session{}, fmt.Errorf("%w: %q", ErrUnknownMethod, method)
 	}
 	var sess Session
-	err = s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		row, err := dbgen.New(tx).AddSessionFactor(ctx, dbgen.AddSessionFactorParams{
-			Method: method, Acr: token.ACRFor(amr), TokenHash: tokenHash(sessionToken),
-		})
+	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		cur, err := q.LockActiveSessionOfAccount(ctx, dbgen.LockActiveSessionOfAccountParams{TokenHash: tokenHash(sessionToken), AccountID: accountID})
+		if err != nil {
+			return err
+		}
+		amr := cur.Amr
+		if !slices.Contains(amr, method) {
+			amr = append(slices.Clone(amr), method)
+		}
+		row, err := q.SetSessionFactors(ctx, dbgen.SetSessionFactorsParams{ID: cur.ID, Amr: amr, Acr: token.ACRFor(amr)})
 		if err != nil {
 			return err
 		}
@@ -139,7 +150,12 @@ func (s *Store) AddFactor(ctx context.Context, sessionToken, method string) (Ses
 	if err != nil {
 		return Session{}, fmt.Errorf("session: add factor: %w", err)
 	}
-	s.Cache(ctx, sessionToken, sess)
+	if s.rdb != nil {
+		if err := s.rdb.Del(ctx, cacheKey(sessionToken)).Err(); err != nil {
+			// A stale entry only under-reports factors, until its idle expiry.
+			slog.WarnContext(ctx, "session cache delete failed", "err", err)
+		}
+	}
 	return sess, nil
 }
 

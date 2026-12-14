@@ -34,7 +34,7 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
 ```
 
 - All signing goes through a `Signer` interface. In v1 it is backed by envelope-decrypted keys held in memory; later it can be backed by Vault Transit or a cloud KMS without changing callers.
-- **Master key rotation:** add the new version → the worker re-encrypts every row → the old version is removed. Both versions are readable while this runs.
+- **Master key rotation:** add the new version → the worker re-encrypts every row (signing keys, `totp_credentials.secret_enc`, webhook secrets, …) → the old version is removed. Both versions are readable while this runs. Recovery codes are HMACs, which cannot be re-keyed: each row records its key version, and removing a version voids the codes made under it (the Account gets a new set when it next enrolls a factor; regenerating on demand is M6). A seed or code under a removed version is skipped, so it never blocks the Account's other factors.
 - **Signing key rotation:** a `next` key is published in JWKS ahead of time → it becomes `active` → the previous key is `retired`, and stays in JWKS for the longest token TTL plus a buffer → then it is removed.
 - The master key never appears in environment variables, images, logs or the database.
 

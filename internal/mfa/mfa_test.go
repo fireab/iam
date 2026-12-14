@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +105,9 @@ func TestEnrollmentNeedsTheAppsCode(t *testing.T) {
 	if _, err := f.svc.ConfirmTOTP(ctx, f.account, e.ID, f.code(t, e, 2), self); !errors.Is(err, ErrInvalidCode) {
 		t.Fatalf("confirm with a code 2 steps ahead: %v, want ErrInvalidCode", err)
 	}
+	if n := f.count(t, `SELECT count(*) FROM audit_events WHERE action = 'mfa.enrolled' AND result = 'failure'`); n != 1 {
+		t.Errorf("%d failed confirmations audited, want 1", n)
+	}
 	c, err := f.svc.ConfirmTOTP(ctx, f.account, e.ID, f.code(t, e, 0), self)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +126,7 @@ func TestEnrollmentNeedsTheAppsCode(t *testing.T) {
 	if _, err := f.svc.ConfirmTOTP(ctx, f.account, e.ID, f.code(t, e, 1), self); !errors.Is(err, ErrNotFound) {
 		t.Errorf("confirming twice: %v, want ErrNotFound", err)
 	}
-	if n := f.count(t, `SELECT count(*) FROM audit_events WHERE action = 'mfa.enrolled' AND subject_account_id = $1`, f.account); n != 1 {
+	if n := f.count(t, `SELECT count(*) FROM audit_events WHERE action = 'mfa.enrolled' AND result = 'success' AND subject_account_id = $1`, f.account); n != 1 {
 		t.Errorf("%d mfa.enrolled audit events, want 1", n)
 	}
 	if n := f.count(t, `SELECT count(*) FROM outbox_events WHERE type = 'mfa.enrolled'`); n != 1 {
@@ -226,6 +230,60 @@ func TestRemoveTOTP(t *testing.T) {
 	}
 	if n := f.count(t, `SELECT count(*) FROM outbox_events WHERE type = 'mfa.removed'`); n != 1 {
 		t.Errorf("%d mfa.removed outbox events, want 1", n)
+	}
+	if n := f.count(t, `SELECT count(*) FROM recovery_codes WHERE account_id = $1`, f.account); n != 0 {
+		t.Errorf("%d recovery codes left after the last factor went, want 0", n)
+	}
+	// Enrolling again issues a new set.
+	if _, c := f.enroll(t); len(c.RecoveryCodes) != 10 {
+		t.Errorf("%d recovery codes after re-enrolling, want 10", len(c.RecoveryCodes))
+	}
+}
+
+func TestSpentRecoveryCodesAreReissued(t *testing.T) {
+	f := newFixture(t, nil)
+	ctx := context.Background()
+	_, c := f.enroll(t)
+	for _, rc := range c.RecoveryCodes {
+		if _, err := f.svc.UseRecoveryCode(ctx, f.account, rc, self); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, c2 := f.enroll(t)
+	if len(c2.RecoveryCodes) != 10 {
+		t.Fatalf("%d new recovery codes once all were spent, want 10", len(c2.RecoveryCodes))
+	}
+	if left, err := f.svc.UseRecoveryCode(ctx, f.account, c2.RecoveryCodes[0], self); err != nil || left != 9 {
+		t.Errorf("new code: left %d, %v", left, err)
+	}
+}
+
+// A seed that no longer opens (its master key version retired) must not
+// block the Account's other factors.
+func TestUnreadableSeedDoesNotBlockOtherFactors(t *testing.T) {
+	f := newFixture(t, nil)
+	ctx := context.Background()
+	_, broken := f.enroll(t)
+	good, _ := f.enroll(t)
+	if err := f.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE totp_credentials SET key_version = 9 WHERE id = $1`, broken.CredentialID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.clock = f.clock.Add(time.Minute)
+	if err := f.svc.VerifyTOTP(ctx, f.account, f.code(t, good, 0), self); err != nil {
+		t.Errorf("the readable factor: %v", err)
+	}
+}
+
+func TestStringsRedactSecrets(t *testing.T) {
+	e := Enrollment{Secret: "GEZDGNBVGY3TQOJQ", URI: "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQ"}
+	c := Confirmed{RecoveryCodes: []string{"ABCDE-FGHJK"}}
+	for _, s := range []string{fmt.Sprint(e), fmt.Sprintf("%+v", e), fmt.Sprint(c), fmt.Sprintf("%+v", c)} {
+		if strings.Contains(s, "GEZDGNBV") || strings.Contains(s, "ABCDE") {
+			t.Errorf("fmt output leaks a secret: %s", s)
+		}
 	}
 }
 

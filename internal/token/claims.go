@@ -28,17 +28,35 @@ const (
 	ACRPhishingResistant = "urn:iam:acr:phr"
 )
 
-// ACRFor returns the acr an IAM Session's amr values reach: a passkey
-// (hwk, swk) is phishing-resistant; a TOTP (otp), SMS code (sms) or
-// recovery code (rc) is a second factor; anything else is a single factor.
+// The amr values (docs/03 §7; RFC 8176 plus rc).
+const (
+	AMRPassword     = "pwd"
+	AMRTOTP         = "otp"
+	AMRSMS          = "sms"
+	AMRRecoveryCode = "rc"  // custom value
+	AMRHardwareKey  = "hwk" // passkey bound to hardware
+	AMRSoftwareKey  = "swk" // synced passkey
+)
+
+// amrACR is the acr each amr value reaches on its own.
+var amrACR = map[string]string{
+	AMRPassword: ACRPassword, AMRTOTP: ACRMFA, AMRSMS: ACRMFA, AMRRecoveryCode: ACRMFA,
+	AMRHardwareKey: ACRPhishingResistant, AMRSoftwareKey: ACRPhishingResistant,
+}
+
+var acrRank = map[string]int{ACRPassword: 0, ACRMFA: 1, ACRPhishingResistant: 2}
+
+// KnownAMR reports whether m is an amr value this IAM issues.
+func KnownAMR(m string) bool { _, ok := amrACR[m]; return ok }
+
+// ACRFor returns the acr an IAM Session's amr values reach: the strongest
+// of its methods (a passkey is phishing-resistant; a TOTP, SMS or recovery
+// code is a second factor; otherwise a single factor).
 func ACRFor(amr []string) string {
 	acr := ACRPassword
 	for _, m := range amr {
-		switch m {
-		case "hwk", "swk":
-			return ACRPhishingResistant
-		case "otp", "sms", "rc", "mfa":
-			acr = ACRMFA
+		if a, ok := amrACR[m]; ok && acrRank[a] > acrRank[acr] {
+			acr = a
 		}
 	}
 	return acr

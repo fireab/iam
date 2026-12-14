@@ -38,12 +38,6 @@ func (e *TooManyAttemptsError) Error() string {
 	return fmt.Sprintf("mfa: too many attempts; retry after %s", e.RetryAfter.Round(time.Second))
 }
 
-// The amr values a factor adds to the IAM Session (docs/03 §7).
-const (
-	AMRTOTP         = "otp"
-	AMRRecoveryCode = "rc"
-)
-
 // Audit actions and event types. mfa.enrolled and mfa.removed are also
 // outbox events (webhooks); verification is audited only.
 const (
@@ -91,10 +85,13 @@ type Enrollment struct {
 	URI    string // otpauth://totp/..., for the QR code
 }
 
-// LogValue keeps the secret out of logs.
+// LogValue keeps the secret out of slog output.
 func (e Enrollment) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("id", e.ID.String()), slog.String("secret", "REDACTED"))
 }
+
+// String keeps the secret out of fmt output (%v, %s, %+v).
+func (e Enrollment) String() string { return "mfa.Enrollment{" + e.ID.String() + " REDACTED}" }
 
 // BeginTOTP starts a TOTP enrollment: a new random seed, stored
 // envelope-encrypted and unconfirmed (it verifies nothing until
@@ -133,11 +130,24 @@ type Confirmed struct {
 	RecoveryCodes []string
 }
 
+// LogValue keeps the recovery codes out of slog output.
+func (c Confirmed) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("credential_id", c.CredentialID.String()), slog.Int("recovery_codes", len(c.RecoveryCodes)))
+}
+
+// String keeps the recovery codes out of fmt output.
+func (c Confirmed) String() string {
+	return fmt.Sprintf("mfa.Confirmed{%s, %d recovery codes}", c.CredentialID, len(c.RecoveryCodes))
+}
+
 // ConfirmTOTP completes an enrollment with a code from the app (proving it
-// holds the seed). The code's step counts as used. On the first factor the
-// Account gets its recovery codes. Audited, and announced as mfa.enrolled.
+// holds the seed). The code's step counts as used. When the Account has no
+// unused recovery codes (its first factor, or all spent) it gets a new set.
+// Audited, and announced as mfa.enrolled. It proves possession of the new
+// factor only: whether a session may enrol one, and whether enrolling
+// counts as a Step-up, is the caller's decision.
 func (s *Service) ConfirmTOTP(ctx context.Context, accountID, enrollmentID uuid.UUID, code string, by audit.Actor) (Confirmed, error) {
-	if err := s.attempt(ctx, accountID); err != nil {
+	if err := s.reserveAttempt(ctx, accountID); err != nil {
 		return Confirmed{}, err
 	}
 	var out Confirmed
@@ -158,7 +168,7 @@ func (s *Service) ConfirmTOTP(ctx context.Context, accountID, enrollmentID uuid.
 		st := matchStep(secret, code, s.now())
 		if st < 0 {
 			invalid = true
-			return nil
+			return record(ctx, tx, by, accountID, ActionEnrolled, audit.Failure, map[string]any{"factor": "totp"})
 		}
 		if err := q.ConfirmTOTP(ctx, dbgen.ConfirmTOTPParams{ID: row.ID, Step: pgtype.Int8{Int64: st, Valid: true}}); err != nil {
 			return fmt.Errorf("mfa: confirm: %w", err)
@@ -166,19 +176,24 @@ func (s *Service) ConfirmTOTP(ctx context.Context, accountID, enrollmentID uuid.
 		if err := q.DeletePendingTOTP(ctx, accountID); err != nil {
 			return fmt.Errorf("mfa: drop pending: %w", err)
 		}
-		n, err := q.CountRecoveryCodes(ctx, accountID)
+		n, err := q.CountUnusedRecoveryCodes(ctx, accountID)
 		if err != nil {
 			return fmt.Errorf("mfa: count recovery codes: %w", err)
 		}
 		if n == 0 {
+			if err := q.DeleteRecoveryCodes(ctx, accountID); err != nil {
+				return fmt.Errorf("mfa: drop spent recovery codes: %w", err)
+			}
 			if out.RecoveryCodes, err = s.issueRecoveryCodes(ctx, q, accountID); err != nil {
 				return err
 			}
 		}
 		out.CredentialID = row.ID
-		return record(ctx, tx, by, accountID, ActionEnrolled, audit.Success, map[string]any{
-			"factor": "totp", "credential_id": row.ID, "recovery_codes_issued": len(out.RecoveryCodes) > 0,
-		}, true)
+		details := map[string]any{"factor": "totp", "credential_id": row.ID, "recovery_codes_issued": len(out.RecoveryCodes) > 0}
+		if err := record(ctx, tx, by, accountID, ActionEnrolled, audit.Success, details); err != nil {
+			return err
+		}
+		return announce(ctx, tx, accountID, ActionEnrolled, details)
 	})
 	if err != nil {
 		return Confirmed{}, err
@@ -186,16 +201,17 @@ func (s *Service) ConfirmTOTP(ctx context.Context, accountID, enrollmentID uuid.
 	if invalid {
 		return Confirmed{}, ErrInvalidCode
 	}
-	s.succeeded(ctx, accountID)
+	s.clearFailures(ctx, accountID)
 	return out, nil
 }
 
 // VerifyTOTP checks a code against the Account's confirmed TOTP factors:
 // within ±1 step of now and newer than the last step accepted, which it
 // then becomes (a code is accepted once). Failures count toward the
-// Account's limit. On success the caller adds AMRTOTP to the IAM Session.
+// Account's limit. On success the caller records token.AMRTOTP
+// with session.Store.AddFactor.
 func (s *Service) VerifyTOTP(ctx context.Context, accountID uuid.UUID, code string, by audit.Actor) error {
-	if err := s.attempt(ctx, accountID); err != nil {
+	if err := s.reserveAttempt(ctx, accountID); err != nil {
 		return err
 	}
 	ok := false
@@ -209,7 +225,11 @@ func (s *Service) VerifyTOTP(ctx context.Context, accountID uuid.UUID, code stri
 		for _, c := range creds {
 			secret, err := s.keys.Open(c.SecretEnc, int(c.KeyVersion), aad(c.ID, accountID))
 			if err != nil {
-				return fmt.Errorf("mfa: open seed: %w", err)
+				// One unreadable seed (e.g. its master key version was retired
+				// before re-encryption) must not block the Account's other
+				// factors.
+				slog.ErrorContext(ctx, "mfa: totp seed does not open", "credential_id", c.ID, "key_version", c.KeyVersion, "err", err)
+				continue
 			}
 			st := matchStep(secret, code, s.now())
 			if st < 0 {
@@ -228,7 +248,7 @@ func (s *Service) VerifyTOTP(ctx context.Context, accountID uuid.UUID, code stri
 		if ok {
 			result, details["credential_id"] = audit.Success, used
 		}
-		return record(ctx, tx, by, accountID, ActionVerified, result, details, false)
+		return record(ctx, tx, by, accountID, ActionVerified, result, details)
 	})
 	if err != nil {
 		return err
@@ -236,16 +256,16 @@ func (s *Service) VerifyTOTP(ctx context.Context, accountID uuid.UUID, code stri
 	if !ok {
 		return ErrInvalidCode
 	}
-	s.succeeded(ctx, accountID)
+	s.clearFailures(ctx, accountID)
 	return nil
 }
 
 // UseRecoveryCode spends one of the Account's recovery codes: each works
 // once. It returns how many are left. Failures count toward the same limit
-// as TOTP codes. On success the caller adds AMRRecoveryCode to the IAM
-// Session.
+// as TOTP codes. On success the caller records token.AMRRecoveryCode
+// with session.Store.AddFactor.
 func (s *Service) UseRecoveryCode(ctx context.Context, accountID uuid.UUID, code string, by audit.Actor) (int, error) {
-	if err := s.attempt(ctx, accountID); err != nil {
+	if err := s.reserveAttempt(ctx, accountID); err != nil {
 		return 0, err
 	}
 	norm := normalizeRecoveryCode(code)
@@ -260,24 +280,27 @@ func (s *Service) UseRecoveryCode(ctx context.Context, accountID uuid.UUID, code
 		for _, r := range rows {
 			h, err := s.recoveryHash(norm, int(r.KeyVersion))
 			if err != nil {
-				return err
+				// Hashed under a retired master key version: it can never
+				// match again (an HMAC cannot be re-keyed), see docs/08 §3.
+				slog.WarnContext(ctx, "mfa: recovery code under a retired key version", "key_version", r.KeyVersion)
+				continue
 			}
 			if subtle.ConstantTimeCompare(h, r.CodeHash) == 1 {
 				match = r.ID
 			}
 		}
 		if match == uuid.Nil {
-			return record(ctx, tx, by, accountID, ActionRecoveryCodeUsed, audit.Failure, nil, false)
+			return record(ctx, tx, by, accountID, ActionRecoveryCodeUsed, audit.Failure, nil)
 		}
 		n, err := q.MarkRecoveryCodeUsed(ctx, match)
 		if err != nil {
 			return fmt.Errorf("mfa: use recovery code: %w", err)
 		}
 		if n != 1 {
-			return record(ctx, tx, by, accountID, ActionRecoveryCodeUsed, audit.Failure, nil, false)
+			return record(ctx, tx, by, accountID, ActionRecoveryCodeUsed, audit.Failure, nil)
 		}
 		left = len(rows) - 1
-		return record(ctx, tx, by, accountID, ActionRecoveryCodeUsed, audit.Success, map[string]any{"remaining": left}, false)
+		return record(ctx, tx, by, accountID, ActionRecoveryCodeUsed, audit.Success, map[string]any{"remaining": left})
 	})
 	if err != nil {
 		return 0, err
@@ -285,22 +308,38 @@ func (s *Service) UseRecoveryCode(ctx context.Context, accountID uuid.UUID, code
 	if left < 0 {
 		return 0, ErrInvalidCode
 	}
-	s.succeeded(ctx, accountID)
+	s.clearFailures(ctx, accountID)
 	return left, nil
 }
 
-// RemoveTOTP deletes a confirmed TOTP factor of the Account. Audited and
-// announced as mfa.removed. (The account portal that calls it is M6.)
+// RemoveTOTP deletes a confirmed TOTP factor of the Account. When it was
+// the last factor, the recovery codes go too: they are a fallback for a
+// factor, not a factor of their own. Audited and announced as mfa.removed.
+// (The account portal that calls it is M6.)
 func (s *Service) RemoveTOTP(ctx context.Context, accountID, credentialID uuid.UUID, by audit.Actor) error {
 	return s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		n, err := dbgen.New(tx).DeleteTOTP(ctx, dbgen.DeleteTOTPParams{ID: credentialID, AccountID: accountID})
+		q := dbgen.New(tx)
+		n, err := q.DeleteTOTP(ctx, dbgen.DeleteTOTPParams{ID: credentialID, AccountID: accountID})
 		if err != nil {
 			return fmt.Errorf("mfa: remove: %w", err)
 		}
 		if n == 0 {
 			return ErrNotFound
 		}
-		return record(ctx, tx, by, accountID, ActionRemoved, audit.Success, map[string]any{"factor": "totp", "credential_id": credentialID}, true)
+		left, err := q.CountConfirmedTOTP(ctx, accountID)
+		if err != nil {
+			return fmt.Errorf("mfa: count factors: %w", err)
+		}
+		if left == 0 {
+			if err := q.DeleteRecoveryCodes(ctx, accountID); err != nil {
+				return fmt.Errorf("mfa: drop recovery codes: %w", err)
+			}
+		}
+		details := map[string]any{"factor": "totp", "credential_id": credentialID, "recovery_codes_removed": left == 0}
+		if err := record(ctx, tx, by, accountID, ActionRemoved, audit.Success, details); err != nil {
+			return err
+		}
+		return announce(ctx, tx, accountID, ActionRemoved, details)
 	})
 }
 
@@ -368,9 +407,10 @@ func aad(credentialID, accountID uuid.UUID) []byte {
 	return []byte("totp:" + credentialID.String() + ":" + accountID.String())
 }
 
-// attempt reserves a code attempt for the Account (counted as a failure
-// until succeeded clears it).
-func (s *Service) attempt(ctx context.Context, accountID uuid.UUID) error {
+// reserveAttempt checks the Account's code limit and counts this attempt
+// as a failure in advance (so parallel guesses cannot all pass at one
+// count); clearFailures undoes that on success.
+func (s *Service) reserveAttempt(ctx context.Context, accountID uuid.UUID) error {
 	if s.limiter == nil {
 		return nil
 	}
@@ -380,7 +420,7 @@ func (s *Service) attempt(ctx context.Context, accountID uuid.UUID) error {
 	return nil
 }
 
-func (s *Service) succeeded(ctx context.Context, accountID uuid.UUID) {
+func (s *Service) clearFailures(ctx context.Context, accountID uuid.UUID) {
 	if s.limiter != nil {
 		s.limiter.Succeeded(ctx, limitSubject(accountID))
 	}
@@ -388,18 +428,21 @@ func (s *Service) succeeded(ctx context.Context, accountID uuid.UUID) {
 
 func limitSubject(accountID uuid.UUID) string { return "mfa:" + accountID.String() }
 
-// record audits an Account's factor event on its own chain and, with
-// publish, writes the outbox event (webhook).
-func record(ctx context.Context, tx pgx.Tx, by audit.Actor, accountID uuid.UUID, action string, result audit.Result, details map[string]any, publish bool) error {
+// record audits a factor event about the Account (on the Account's chain
+// when the Account acts itself, see audit.Event.ChainKey).
+func record(ctx context.Context, tx pgx.Tx, by audit.Actor, accountID uuid.UUID, action string, result audit.Result, details map[string]any) error {
 	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
 		Action: action, TargetType: "account", TargetID: &accountID, SubjectAccountID: &accountID,
 		Result: result, Details: details,
 	}); err != nil {
 		return fmt.Errorf("mfa: %w", err)
 	}
-	if !publish {
-		return nil
-	}
+	return nil
+}
+
+// announce writes the outbox event (webhook) for an enrolled or removed
+// factor.
+func announce(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, action string, details map[string]any) error {
 	payload := map[string]any{"account_id": accountID}
 	for k, v := range details {
 		payload[k] = v

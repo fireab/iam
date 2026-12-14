@@ -12,10 +12,6 @@ import (
 )
 
 type Querier interface {
-	// Records a factor verified in this session (Step-up, docs/06 §4): amr
-	// gains the method once, acr is the caller's (never lower). auth_time is
-	// the primary authentication's and stays.
-	AddSessionFactor(ctx context.Context, arg AddSessionFactorParams) (IamSession, error)
 	// Takes an advisory lock for the rest of the transaction (keys: db/locks.go).
 	AdvisoryXactLock(ctx context.Context, arg AdvisoryXactLockParams) error
 	// Due, undelivered events, locked for this transaction. SKIP LOCKED lets
@@ -23,8 +19,8 @@ type Querier interface {
 	ClaimOutboxEvents(ctx context.Context, batchSize int32) ([]ClaimOutboxEventsRow, error)
 	ClearPrimaryIdentifier(ctx context.Context, arg ClearPrimaryIdentifierParams) error
 	ConfirmTOTP(ctx context.Context, arg ConfirmTOTPParams) error
+	CountConfirmedTOTP(ctx context.Context, accountID uuid.UUID) (int64, error)
 	CountDeadOutbox(ctx context.Context) (int64, error)
-	CountRecoveryCodes(ctx context.Context, accountID uuid.UUID) (int64, error)
 	CountUnusedRecoveryCodes(ctx context.Context, accountID uuid.UUID) (int64, error)
 	// The RLS scope and Active Tenant of the current transaction (for tests and
 	// diagnostics). Both are empty strings when unset.
@@ -34,6 +30,7 @@ type Querier interface {
 	// An Account has at most one unconfirmed enrollment: starting a new one
 	// (or confirming) drops the others.
 	DeletePendingTOTP(ctx context.Context, accountID uuid.UUID) error
+	DeleteRecoveryCodes(ctx context.Context, accountID uuid.UUID) error
 	DeleteTOTP(ctx context.Context, arg DeleteTOTPParams) (int64, error)
 	// Disables it; no row is affected when it was not enabled.
 	DisableClientInTenant(ctx context.Context, arg DisableClientInTenantParams) (int64, error)
@@ -129,6 +126,9 @@ type Querier interface {
 	ListTenantPoliciesForClient(ctx context.Context, clientID uuid.UUID) ([]ListTenantPoliciesForClientRow, error)
 	// At most 10 rows: each is compared under its own key version.
 	ListUnusedRecoveryCodes(ctx context.Context, accountID uuid.UUID) ([]ListUnusedRecoveryCodesRow, error)
+	// The active session of a token, locked so concurrent factor updates
+	// apply one after the other, each on the other's amr.
+	LockActiveSessionOfAccount(ctx context.Context, arg LockActiveSessionOfAccountParams) (IamSession, error)
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
@@ -171,6 +171,9 @@ type Querier interface {
 	SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantParams) error
 	// Only a verified Identifier can become primary.
 	SetPrimaryIdentifier(ctx context.Context, arg SetPrimaryIdentifierParams) (int64, error)
+	// Records the session's factors (Step-up, docs/06 §4). auth_time is the
+	// primary authentication's and stays.
+	SetSessionFactors(ctx context.Context, arg SetSessionFactorsParams) (IamSession, error)
 	TouchGrant(ctx context.Context, id uuid.UUID) error
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)

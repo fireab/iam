@@ -26,12 +26,12 @@ func (q *Queries) ConfirmTOTP(ctx context.Context, arg ConfirmTOTPParams) error 
 	return err
 }
 
-const countRecoveryCodes = `-- name: CountRecoveryCodes :one
-SELECT count(*) FROM recovery_codes WHERE account_id = $1
+const countConfirmedTOTP = `-- name: CountConfirmedTOTP :one
+SELECT count(*) FROM totp_credentials WHERE account_id = $1 AND confirmed_at IS NOT NULL
 `
 
-func (q *Queries) CountRecoveryCodes(ctx context.Context, accountID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countRecoveryCodes, accountID)
+func (q *Queries) CountConfirmedTOTP(ctx context.Context, accountID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countConfirmedTOTP, accountID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -56,6 +56,15 @@ DELETE FROM totp_credentials WHERE account_id = $1 AND confirmed_at IS NULL
 // (or confirming) drops the others.
 func (q *Queries) DeletePendingTOTP(ctx context.Context, accountID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deletePendingTOTP, accountID)
+	return err
+}
+
+const deleteRecoveryCodes = `-- name: DeleteRecoveryCodes :exec
+DELETE FROM recovery_codes WHERE account_id = $1
+`
+
+func (q *Queries) DeleteRecoveryCodes(ctx context.Context, accountID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteRecoveryCodes, accountID)
 	return err
 }
 

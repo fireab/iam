@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,7 +45,7 @@ func TestAddFactorRaisesACR(t *testing.T) {
 	store.Cache(ctx, tok, sess)
 
 	for range 2 { // the second time changes nothing
-		got, err := store.AddFactor(ctx, tok, "otp")
+		got, err := store.AddFactor(ctx, tok, account, token.AMRTOTP)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -56,7 +57,28 @@ func TestAddFactorRaisesACR(t *testing.T) {
 	if got, err := store.Lookup(ctx, tok); err != nil || got.ACR != token.ACRMFA {
 		t.Errorf("lookup after AddFactor: acr %q, %v", got.ACR, err)
 	}
-	if _, err := store.AddFactor(ctx, "not-a-session", "otp"); !errors.Is(err, session.ErrNotFound) {
+	if _, err := store.AddFactor(ctx, "not-a-session", account, token.AMRTOTP); !errors.Is(err, session.ErrNotFound) {
 		t.Errorf("unknown token: %v, want ErrNotFound", err)
+	}
+	if _, err := store.AddFactor(ctx, tok, uuid.Must(uuid.NewV7()), token.AMRTOTP); !errors.Is(err, session.ErrNotFound) {
+		t.Errorf("another Account: %v, want ErrNotFound", err)
+	}
+	if _, err := store.AddFactor(ctx, tok, account, "mfa"); !errors.Is(err, session.ErrUnknownMethod) {
+		t.Errorf("unknown method: %v, want ErrUnknownMethod", err)
+	}
+
+	// Concurrent factors build on each other: acr ends at the strongest.
+	var wg sync.WaitGroup
+	for _, m := range []string{token.AMRHardwareKey, token.AMRRecoveryCode, token.AMRSMS} {
+		wg.Go(func() {
+			if _, err := store.AddFactor(ctx, tok, account, m); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	got, err := store.Lookup(ctx, tok)
+	if err != nil || len(got.AMR) != 5 || got.ACR != token.ACRPhishingResistant {
+		t.Errorf("after concurrent factors: amr %v acr %s (%v)", got.AMR, got.ACR, err)
 	}
 }
