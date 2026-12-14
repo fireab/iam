@@ -25,3 +25,18 @@ func TestDeriveKey(t *testing.T) {
 		t.Error("empty purpose accepted")
 	}
 }
+
+func TestDeriveKeyAt(t *testing.T) {
+	kr := keyring(t, 1, 2)
+	cur, _ := kr.DeriveKey(PurposeRecoveryCode)
+	at2, err := kr.DeriveKeyAt(PurposeRecoveryCode, kr.CurrentVersion())
+	if err != nil || !bytes.Equal(cur, at2) {
+		t.Fatalf("DeriveKeyAt(current) differs from DeriveKey (%v)", err)
+	}
+	if at1, _ := kr.DeriveKeyAt(PurposeRecoveryCode, 1); bytes.Equal(at1, at2) {
+		t.Error("versions 1 and 2 derive the same key")
+	}
+	if _, err := kr.DeriveKeyAt(PurposeRecoveryCode, 9); err == nil {
+		t.Error("a version not in the keyring derived a key")
+	}
+}

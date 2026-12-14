@@ -256,6 +256,18 @@ At Grant creation, count the distinct active IAM Sessions holding Grants for *(A
 - **Passkey:** WebAuthn `navigator.credentials.create` with `rp.id = iam.example.com` and `userVerification = preferred` → store the credential ID, public key and sign count.
 - **SMS (only if the Tenant enabled it):** verify the phone → mark it usable as a factor (`amr: sms`, never `phr`).
 
+Details (decided in 123ru7v3chm, `internal/mfa`):
+
+- TOTP is RFC 6238 with HMAC-SHA1, 6 digits and 30 s steps (what authenticator apps read from the `otpauth://` URI), and a 160-bit seed. The seed is sealed with the master key; the AAD binds it to its credential and Account, so a copied ciphertext does not open.
+- An enrollment stays unconfirmed (never used to verify) until a code from the app confirms it, within 15 minutes. Starting a new one drops the old unconfirmed one.
+- A code is accepted from the current step or one step either side. Its step becomes `last_used_step`, and only a newer step is accepted after it, so a code works once even when two requests race.
+- Recovery codes are issued on a confirmed enrollment when the Account has no unused ones (its first factor, or all spent), shown once as `XXXXX-XXXXX`. Each works once, and the number left is returned. Case, dashes and spaces are ignored. Removing the Account's last factor deletes them: they back up a factor and are not one on their own.
+- Wrong TOTP and recovery codes share one per-Account limit (the failed-password policy in docs/08 §5: back-off from the 5th failure in 15 minutes, a 15-minute lock from the 10th). A success clears it.
+- Audit events, success and failure (on the Account's own chain when the Account acts, per `audit.Event.ChainKey`): `mfa.enrolled`, `mfa.removed`, `mfa.verified` and `mfa.recovery_code.used`. `mfa.enrolled` and `mfa.removed` are also outbox events (webhooks).
+- A verified factor is recorded on the IAM Session (`session.Store.AddFactor`, which also checks the session belongs to the Account that proved it). The amr gains `otp` or `rc`, and acr becomes the strongest level the amr values reach (`urn:iam:acr:mfa`; a passkey will give `phr`). The session row is locked, so concurrent Step-ups never lower acr. `auth_time` stays the time of the primary login.
+- Confirming an enrollment proves possession of the new factor only. Whether a session may enrol one, and whether enrolling satisfies a Step-up, is decided by the Step-up engine.
+- The login screens that prompt for a code or force enrollment come with the Step-up engine (123ru7v3chj). Managing factors in the account portal is M6.
+
 ---
 
 ## F14. Platform Admin direct membership assignment

@@ -18,12 +18,20 @@ type Querier interface {
 	// several workers claim disjoint batches.
 	ClaimOutboxEvents(ctx context.Context, batchSize int32) ([]ClaimOutboxEventsRow, error)
 	ClearPrimaryIdentifier(ctx context.Context, arg ClearPrimaryIdentifierParams) error
+	ConfirmTOTP(ctx context.Context, arg ConfirmTOTPParams) error
+	CountConfirmedTOTP(ctx context.Context, accountID uuid.UUID) (int64, error)
 	CountDeadOutbox(ctx context.Context) (int64, error)
+	CountUnusedRecoveryCodes(ctx context.Context, accountID uuid.UUID) (int64, error)
 	// The RLS scope and Active Tenant of the current transaction (for tests and
 	// diagnostics). Both are empty strings when unset.
 	CurrentScope(ctx context.Context) (CurrentScopeRow, error)
 	DeleteClientRedirectURIs(ctx context.Context, clientID uuid.UUID) error
 	DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) error
+	// An Account has at most one unconfirmed enrollment: starting a new one
+	// (or confirming) drops the others.
+	DeletePendingTOTP(ctx context.Context, accountID uuid.UUID) error
+	DeleteRecoveryCodes(ctx context.Context, accountID uuid.UUID) error
+	DeleteTOTP(ctx context.Context, arg DeleteTOTPParams) (int64, error)
 	// Disables it; no row is affected when it was not enabled.
 	DisableClientInTenant(ctx context.Context, arg DisableClientInTenantParams) (int64, error)
 	// Enables a Platform Client in the transaction's Tenant (RLS). No row is
@@ -46,6 +54,7 @@ type Querier interface {
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
 	GetPasswordCredential(ctx context.Context, accountID uuid.UUID) (PasswordCredential, error)
+	GetPendingTOTP(ctx context.Context, arg GetPendingTOTPParams) (TotpCredential, error)
 	// The layers with their versions in one statement, so a cache entry is
 	// stored under the versions of exactly the content it holds.
 	GetPolicyLayers(ctx context.Context, arg GetPolicyLayersParams) (GetPolicyLayersRow, error)
@@ -72,9 +81,11 @@ type Querier interface {
 	// No row when the Account is already a Member (the transaction stays usable).
 	InsertMembership(ctx context.Context, arg InsertMembershipParams) (Membership, error)
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) error
+	InsertRecoveryCode(ctx context.Context, arg InsertRecoveryCodeParams) error
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) error
 	InsertSession(ctx context.Context, arg InsertSessionParams) (IamSession, error)
 	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) error
+	InsertTOTP(ctx context.Context, arg InsertTOTPParams) error
 	InsertTenant(ctx context.Context, arg InsertTenantParams) (Tenant, error)
 	InsertTenantPolicy(ctx context.Context, tenantID uuid.UUID) error
 	JobLastRun(ctx context.Context, name string) (pgtype.Timestamptz, error)
@@ -92,6 +103,7 @@ type Querier interface {
 	// when the Tenant Policy changes.
 	ListClientPoliciesInTenant(ctx context.Context, tenantID uuid.NullUUID) ([]ListClientPoliciesInTenantRow, error)
 	ListClientRedirectURIs(ctx context.Context, clientID uuid.UUID) ([]string, error)
+	ListConfirmedTOTP(ctx context.Context, accountID uuid.UUID) ([]TotpCredential, error)
 	// The Tenants an Account may sign in to with a Client (Active Tenant
 	// resolution, docs/03 §5): active Membership in an active Tenant, and the
 	// Client is the Tenant's own (Tenant Client) or enabled there (Platform
@@ -112,6 +124,11 @@ type Querier interface {
 	// with the Client's row there, to check its row for every Tenant against
 	// each of them.
 	ListTenantPoliciesForClient(ctx context.Context, clientID uuid.UUID) ([]ListTenantPoliciesForClientRow, error)
+	// At most 10 rows: each is compared under its own key version.
+	ListUnusedRecoveryCodes(ctx context.Context, accountID uuid.UUID) ([]ListUnusedRecoveryCodesRow, error)
+	// The active session of a token, locked so concurrent factor updates
+	// apply one after the other, each on the other's amr.
+	LockActiveSessionOfAccount(ctx context.Context, arg LockActiveSessionOfAccountParams) (IamSession, error)
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
@@ -120,6 +137,7 @@ type Querier interface {
 	MarkIdentifierVerified(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error
 	MarkOutboxProcessed(ctx context.Context, id uuid.UUID) error
+	MarkRecoveryCodeUsed(ctx context.Context, id uuid.UUID) (int64, error)
 	MarkRefreshTokenUsed(ctx context.Context, id uuid.UUID) error
 	// Age of the oldest undelivered event, 0 when none (iam_outbox_lag_seconds).
 	OutboxLagSeconds(ctx context.Context) (float64, error)
@@ -153,6 +171,9 @@ type Querier interface {
 	SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantParams) error
 	// Only a verified Identifier can become primary.
 	SetPrimaryIdentifier(ctx context.Context, arg SetPrimaryIdentifierParams) (int64, error)
+	// Records the session's factors (Step-up, docs/06 §4). auth_time is the
+	// primary authentication's and stays.
+	SetSessionFactors(ctx context.Context, arg SetSessionFactorsParams) (IamSession, error)
 	TouchGrant(ctx context.Context, id uuid.UUID) error
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
@@ -168,6 +189,9 @@ type Querier interface {
 	UpsertPasswordCredential(ctx context.Context, arg UpsertPasswordCredentialParams) error
 	// Records a private_key_jwt jti; 0 rows means it was used before.
 	UseClientAssertion(ctx context.Context, arg UseClientAssertionParams) (int64, error)
+	// Accepts a time step once: a step at or before the last accepted one is a
+	// replay (two parallel requests with the same code: only one row updates).
+	UseTOTPStep(ctx context.Context, arg UseTOTPStepParams) (int64, error)
 }
 
 var _ Querier = (*Queries)(nil)

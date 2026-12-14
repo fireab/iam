@@ -46,3 +46,18 @@ func TestTenantClaims(t *testing.T) {
 		t.Errorf("id token tenant claims = %v %v", id["tenant_id"], id["tenant"])
 	}
 }
+
+func TestACRFor(t *testing.T) {
+	for _, tc := range []struct {
+		amr  []string
+		want string
+	}{
+		{nil, token.ACRPassword}, {[]string{"pwd"}, token.ACRPassword},
+		{[]string{"pwd", "otp"}, token.ACRMFA}, {[]string{"pwd", "rc"}, token.ACRMFA}, {[]string{"pwd", "sms"}, token.ACRMFA},
+		{[]string{"pwd", "otp", "hwk"}, token.ACRPhishingResistant}, {[]string{"swk"}, token.ACRPhishingResistant},
+	} {
+		if got := token.ACRFor(tc.amr); got != tc.want {
+			t.Errorf("ACRFor(%v) = %s, want %s", tc.amr, got, tc.want)
+		}
+	}
+}

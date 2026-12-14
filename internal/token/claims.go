@@ -20,9 +20,47 @@ type SessionClaims struct {
 	ACR        string
 }
 
-// ACRPassword is the acr of a password-only login (docs/03 §7: single
-// factor), the only level a login reaches until second factors (M4).
-const ACRPassword = "urn:iam:acr:pwd" // #nosec G101 -- an ACR identifier, not a credential
+// The acr values (docs/03 §7), weakest first: a single factor, any second
+// factor, a phishing-resistant one (passkey).
+const (
+	ACRPassword          = "urn:iam:acr:pwd" // #nosec G101 -- an ACR identifier, not a credential
+	ACRMFA               = "urn:iam:acr:mfa"
+	ACRPhishingResistant = "urn:iam:acr:phr"
+)
+
+// The amr values (docs/03 §7; RFC 8176 plus rc).
+const (
+	AMRPassword     = "pwd"
+	AMRTOTP         = "otp"
+	AMRSMS          = "sms"
+	AMRRecoveryCode = "rc"  // custom value
+	AMRHardwareKey  = "hwk" // passkey bound to hardware
+	AMRSoftwareKey  = "swk" // synced passkey
+)
+
+// amrACR is the acr each amr value reaches on its own.
+var amrACR = map[string]string{
+	AMRPassword: ACRPassword, AMRTOTP: ACRMFA, AMRSMS: ACRMFA, AMRRecoveryCode: ACRMFA,
+	AMRHardwareKey: ACRPhishingResistant, AMRSoftwareKey: ACRPhishingResistant,
+}
+
+var acrRank = map[string]int{ACRPassword: 0, ACRMFA: 1, ACRPhishingResistant: 2}
+
+// KnownAMR reports whether m is an amr value this IAM issues.
+func KnownAMR(m string) bool { _, ok := amrACR[m]; return ok }
+
+// ACRFor returns the acr an IAM Session's amr values reach: the strongest
+// of its methods (a passkey is phishing-resistant; a TOTP, SMS or recovery
+// code is a second factor; otherwise a single factor).
+func ACRFor(amr []string) string {
+	acr := ACRPassword
+	for _, m := range amr {
+		if a, ok := amrACR[m]; ok && acrRank[a] > acrRank[acr] {
+			acr = a
+		}
+	}
+	return acr
+}
 
 // ErrNoTenant is returned for claims without a Tenant: every access token
 // carries tenant_id (docs/03 §7, ADR 0003), so none is signed without one.

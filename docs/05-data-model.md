@@ -127,8 +127,10 @@ CREATE TABLE webauthn_credentials (
 CREATE TABLE recovery_codes (
   id          uuid PRIMARY KEY,
   account_id  uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  code_hash   bytea NOT NULL,
-  used_at     timestamptz
+  code_hash   bytea NOT NULL,                 -- HMAC-SHA256, key derived (HKDF) from master key version key_version
+  key_version int   NOT NULL,
+  used_at     timestamptz,
+  created_at  timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE sms_factor (

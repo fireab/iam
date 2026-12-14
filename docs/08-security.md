@@ -20,7 +20,7 @@
 | Password | argon2id (m=64 MiB, t=3, p=1; tuned to ~75 ms; ~105 ms on a 2024 laptop), stored as a PHC string and rehashed on login when the parameters change; hashing runs on a bounded pool (4 workers, 256 queued, 2 s wait, then "busy"); min length ≥ 8 Unicode characters (Tenant may require more), max 256; no composition rules, no forced periodic rotation. Breached-password check: an embedded list of the most common passwords (always, offline) plus the HIBP range API (only the first 5 hex characters of the SHA-1 leave the IAM, padded responses). **If HIBP is unreachable the check fails open** (the password is accepted on the offline list, `iam_breach_check_errors_total` counts it): a third-party outage must not block password changes. Passwords are NFC-normalised before counting and hashing. A stored hash may ask for at most 4× the current cost (a tampered row cannot exhaust memory). A password change writes `credential.changed` in the same transaction; the session module consumes it to end the Account's other IAM Sessions (M3). Settings: `IAM_ARGON2_MEMORY_KIB`, `IAM_ARGON2_TIME`, `IAM_ARGON2_WORKERS`, `IAM_ARGON2_QUEUE`, `IAM_BREACH_CHECK` (`hibp`, or `local` for the embedded list only; default `local` in dev) |
 | TOTP seed | Envelope-encrypted; ±1 step window; last-used step stored to block reuse |
 | Passkey | Public key only; sign-count regression is flagged; `rp.id` = IAM host |
-| Recovery codes | 10 × 10 characters, hashed, single use |
+| Recovery codes | 10 × 10 characters (32-symbol alphabet, 50 bits each), stored as HMAC-SHA256 under a key derived (HKDF) from the master key version recorded on the row, single use; wrong codes share the TOTP attempt limit |
 | Email/SMS OTP | 6 digits, stored in Redis only as HMAC-SHA256 under a key derived (HKDF) from the master key and bound to purpose + Identifier, 5 attempts then locked until expiry, 10 min TTL, resend throttled (1 per minute, 5 per entry); emailed directly, never through the outbox, so the plain code is never written to PostgreSQL |
 | Client secrets | 256-bit random, shown once, SHA-256 stored, optional expiry |
 | Refresh tokens / codes / invitation tokens | 256-bit random, SHA-256 stored |
@@ -34,7 +34,7 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
 ```
 
 - All signing goes through a `Signer` interface. In v1 it is backed by envelope-decrypted keys held in memory; later it can be backed by Vault Transit or a cloud KMS without changing callers.
-- **Master key rotation:** add the new version → the worker re-encrypts every row → the old version is removed. Both versions are readable while this runs.
+- **Master key rotation:** add the new version → the worker re-encrypts every row (signing keys, `totp_credentials.secret_enc`, webhook secrets, …) → the old version is removed. Both versions are readable while this runs. Recovery codes are HMACs, which cannot be re-keyed: each row records its key version, and removing a version voids the codes made under it (the Account gets a new set when it next enrolls a factor; regenerating on demand is M6). A seed or code under a removed version is skipped, so it never blocks the Account's other factors.
 - **Signing key rotation:** a `next` key is published in JWKS ahead of time → it becomes `active` → the previous key is `retired`, and stays in JWKS for the longest token TTL plus a buffer → then it is removed.
 - The master key never appears in environment variables, images, logs or the database.
 
