@@ -35,10 +35,12 @@ CREATE FUNCTION client_policies_guard() RETURNS trigger
   LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 DECLARE
   owner uuid;
-  found boolean;
 BEGIN
-  SELECT owner_tenant_id, true INTO owner, found FROM clients WHERE id = NEW.client_id;
-  IF found AND owner IS NOT NULL AND NEW.tenant_id IS DISTINCT FROM owner THEN
+  SELECT owner_tenant_id INTO owner FROM clients WHERE id = NEW.client_id;
+  IF NOT FOUND THEN
+    RETURN NEW; -- the foreign key refuses the row
+  END IF;
+  IF owner IS NOT NULL AND NEW.tenant_id IS DISTINCT FROM owner THEN
     RAISE EXCEPTION 'a Tenant Client''s policy must name its own Tenant'
       USING ERRCODE = 'insufficient_privilege';
   END IF;

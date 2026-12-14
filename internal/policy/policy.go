@@ -188,6 +188,9 @@ func Decode(raw []byte) (Policy, error) {
 	if err := dec.Decode(&doc); err != nil || dec.More() {
 		return p, fieldErrors(FieldError{Message: "is not a single valid JSON object"})
 	}
+	if _, ok := doc.(map[string]any); !ok {
+		return p, fieldErrors(FieldError{Message: "must be a JSON object"})
+	}
 	var errs fieldList
 	checkShape(doc, reflect.TypeFor[Policy](), "", &errs)
 	if err := errs.err(); err != nil {
@@ -212,7 +215,9 @@ var durationType = reflect.TypeFor[Duration]()
 
 // checkShape compares a decoded JSON value with the Go type it must fill,
 // reporting unknown fields and wrong types with their path. null is
-// accepted anywhere: it means "not set".
+// accepted for any setting: it means "not set". Every list must be
+// non-empty (an empty one would be dropped on save), so an empty set is
+// refused by Validate*, never stored.
 func checkShape(v any, t reflect.Type, path string, errs *fieldList) {
 	if v == nil {
 		return
@@ -257,6 +262,10 @@ func checkShape(v any, t reflect.Type, path string, errs *fieldList) {
 			return
 		}
 		for i, e := range list {
+			if e == nil {
+				errs.add(fmt.Sprintf("%s[%d]", path, i), "must not be null")
+				continue
+			}
 			checkShape(e, t.Elem(), fmt.Sprintf("%s[%d]", path, i), errs)
 		}
 	case t.Kind() == reflect.String:

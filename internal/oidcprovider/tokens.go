@@ -81,6 +81,9 @@ func (s *Storage) CreateAccessAndRefreshTokens(ctx context.Context, req op.Token
 		// The policy in force now: a change since the last refresh applies
 		// here (docs/06 §5).
 		p, err := s.policies.Effective(ctx, r.info.TenantID, c.ID)
+		if errors.Is(err, policy.ErrNotFound) { // the Tenant is gone
+			return "", "", time.Time{}, oidc.ErrInvalidGrant().WithDescription(notEligibleText)
+		}
 		if err != nil {
 			return "", "", time.Time{}, serverError(ctx, "effective policy", err)
 		}
@@ -152,6 +155,9 @@ func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bo
 	}
 	ar.tenantSlug = t.Slug
 	p, err := s.policies.Effective(ctx, ar.TenantID, c.ID)
+	if errors.Is(err, policy.ErrNotFound) { // the Tenant is gone
+		return "", 0, oidc.ErrInvalidGrant().WithDescription(notEligibleText)
+	}
 	if err != nil {
 		return "", 0, serverError(ctx, "effective policy", err)
 	}

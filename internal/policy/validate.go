@@ -100,7 +100,13 @@ func ValidateClient(p Policy, above Policy) error {
 		checkStricter(p, above, &errs)
 	}
 	if len(errs) == 0 {
-		checkConsistent(Combine(above, p), &errs)
+		combined := Combine(above, p)
+		// Combine skips a default method outside the narrowed set; at save
+		// time that is refused, not ignored.
+		if o := p.Onboarding; o != nil && o.DefaultMethod != nil && !slices.Contains(combined.Onboarding.AllowedMethods, *o.DefaultMethod) {
+			errs.add("onboarding.default_method", "must be one of the allowed methods (%s)", strings.Join(combined.Onboarding.AllowedMethods, ", "))
+		}
+		checkConsistent(combined, &errs)
 	}
 	return errs.err()
 }
@@ -126,7 +132,7 @@ func checkValues(p Policy, errs *fieldList) {
 		if m.Required != nil && !slices.Contains(mfaLevels, *m.Required) {
 			errs.add("mfa.required", "must be one of none, any, phishing_resistant")
 		}
-		checkSet(errs, "mfa.allowed_factors", m.AllowedFactors, mfaFactors, false)
+		checkSet(errs, "mfa.allowed_factors", m.AllowedFactors, mfaFactors, true)
 		checkInt(errs, "mfa.remember_device_days", m.RememberDeviceDays, 0, maxRememberDays)
 	}
 	if s := p.Session; s != nil {

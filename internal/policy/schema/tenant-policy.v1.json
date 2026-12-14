@@ -78,7 +78,8 @@
             ]
           },
           "uniqueItems": true,
-          "description": "Factors that may be used. Combining: intersection."
+          "description": "Factors that may be used. Combining: intersection.",
+          "minItems": 1
         },
         "remember_device_days": {
           "type": "integer",

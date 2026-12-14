@@ -34,7 +34,12 @@ LEFT JOIN client_policies ct ON ct.client_id = @client_id AND ct.tenant_id = tp.
 WHERE tp.tenant_id = @tenant_id;
 
 -- name: GetPolicyLayers :one
-SELECT tp.policy AS tenant_policy,
+-- The layers with their versions in one statement, so a cache entry is
+-- stored under the versions of exactly the content it holds.
+SELECT tp.version AS tenant_version,
+       coalesce(g.version, 0)::int AS client_version,
+       coalesce(ct.version, 0)::int AS tenant_client_version,
+       tp.policy AS tenant_policy,
        coalesce(g.policy, '{}')::jsonb AS client_policy,
        coalesce(ct.policy, '{}')::jsonb AS tenant_client_policy
 FROM tenant_policies tp
@@ -58,13 +63,12 @@ WHERE cp.tenant_id = @tenant_id
 ORDER BY c.client_id, cp.tenant_id NULLS FIRST;
 
 -- name: ListTenantPoliciesForClient :many
--- Platform scope: every Tenant's policy with the Client's row for it, to
--- check a Platform Client's row for every Tenant against each of them.
+-- Platform scope: the policy of every Tenant that enabled the Client,
+-- with the Client's row there, to check its row for every Tenant against
+-- each of them.
 SELECT t.slug, tp.policy AS tenant_policy, coalesce(ct.policy, '{}')::jsonb AS tenant_client_policy
 FROM tenant_policies tp
 JOIN tenants t ON t.id = tp.tenant_id
+JOIN tenant_client_enablements e ON e.tenant_id = tp.tenant_id AND e.client_id = @client_id AND e.enabled
 LEFT JOIN client_policies ct ON ct.client_id = @client_id AND ct.tenant_id = tp.tenant_id
 ORDER BY t.slug;
-
--- name: GetTenantPolicy :one
-SELECT policy, version FROM tenant_policies WHERE tenant_id = @tenant_id;

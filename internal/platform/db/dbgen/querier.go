@@ -46,6 +46,8 @@ type Querier interface {
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
 	GetPasswordCredential(ctx context.Context, accountID uuid.UUID) (PasswordCredential, error)
+	// The layers with their versions in one statement, so a cache entry is
+	// stored under the versions of exactly the content it holds.
 	GetPolicyLayers(ctx context.Context, arg GetPolicyLayersParams) (GetPolicyLayersRow, error)
 	// The cheap lookup in front of the effective-policy cache. Versions only
 	// grow (rows are never deleted while their Client and Tenant exist), so
@@ -59,7 +61,6 @@ type Querier interface {
 	GetSessionStatus(ctx context.Context, id uuid.UUID) (SessionStatus, error)
 	GetTenant(ctx context.Context, id uuid.UUID) (Tenant, error)
 	GetTenantBySlug(ctx context.Context, slug string) (Tenant, error)
-	GetTenantPolicy(ctx context.Context, tenantID uuid.UUID) (GetTenantPolicyRow, error)
 	GetTenantPolicyForUpdate(ctx context.Context, tenantID uuid.UUID) (GetTenantPolicyForUpdateRow, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
@@ -107,8 +108,9 @@ type Querier interface {
 	// (docs/05 §3). Filtered by tenant_id explicitly, and by RLS in tenant
 	// scope. Keyset pagination by membership id (uuid v7: creation order).
 	ListTenantMembers(ctx context.Context, arg ListTenantMembersParams) ([]ListTenantMembersRow, error)
-	// Platform scope: every Tenant's policy with the Client's row for it, to
-	// check a Platform Client's row for every Tenant against each of them.
+	// Platform scope: the policy of every Tenant that enabled the Client,
+	// with the Client's row there, to check its row for every Tenant against
+	// each of them.
 	ListTenantPoliciesForClient(ctx context.Context, clientID uuid.UUID) ([]ListTenantPoliciesForClientRow, error)
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.

@@ -160,32 +160,20 @@ func SetClient(ctx context.Context, tx pgx.Tx, by audit.Actor, clientID string, 
 // layersAbove is the effective policy over a Client's row for tenantID:
 // the Tenant Policy and, for a Platform Client, its row for every Tenant.
 func layersAbove(ctx context.Context, q *dbgen.Queries, c clients.Client, tenantID uuid.UUID) (Policy, error) {
-	tp, err := q.GetTenantPolicy(ctx, tenantID)
+	layers, err := q.GetPolicyLayers(ctx, dbgen.GetPolicyLayersParams{ClientID: c.ID, TenantID: tenantID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Policy{}, ErrNotFound
 	}
 	if err != nil {
-		return Policy{}, fmt.Errorf("policy: get tenant policy: %w", err)
-	}
-	layers, err := q.GetPolicyLayers(ctx, dbgen.GetPolicyLayersParams{ClientID: c.ID, TenantID: tenantID})
-	if err != nil {
 		return Policy{}, fmt.Errorf("policy: get policy layers: %w", err)
 	}
-	t, err := Decode(tp.Policy)
-	if err != nil {
-		return Policy{}, fmt.Errorf("policy: stored tenant policy: %w", err)
-	}
-	g, err := Decode(layers.ClientPolicy)
-	if err != nil {
-		return Policy{}, fmt.Errorf("policy: stored client policy: %w", err)
-	}
-	return Combine(Overlay(Defaults(), t), g), nil
+	return effectiveOf(layers.TenantPolicy, layers.ClientPolicy)
 }
 
 // checkForEveryTenant validates a Platform Client's row for every Tenant:
-// against the platform defaults (no single Tenant is above it; Combine
-// keeps each Tenant's stricter values), then for consistency with each
-// Tenant and the Client's row there.
+// against the platform defaults, then against each Tenant that enabled the
+// Client: no looser than its Tenant Policy (refused, not ignored) and
+// consistent with it and the Client's row there.
 func checkForEveryTenant(ctx context.Context, q *dbgen.Queries, c clients.Client, p Policy) error {
 	if err := ValidateClient(p, Defaults()); err != nil {
 		return err
@@ -204,7 +192,13 @@ func checkForEveryTenant(ctx context.Context, q *dbgen.Queries, c clients.Client
 		if err != nil {
 			return fmt.Errorf("policy: stored client policy in tenant %s: %w", r.Slug, err)
 		}
-		conflicts(Combine(Combine(Overlay(Defaults(), t), p), ct), "the policy of Tenant "+r.Slug, &errs)
+		tenant := Overlay(Defaults(), t)
+		var looser fieldList
+		checkStricter(p, tenant, &looser)
+		for _, e := range looser {
+			errs.add(e.Field, "%s in Tenant %s", e.Message, r.Slug)
+		}
+		conflicts(Combine(Combine(tenant, p), ct), "the policy of Tenant "+r.Slug, &errs)
 	}
 	return errs.err()
 }
@@ -236,11 +230,10 @@ func save(ctx context.Context, tx pgx.Tx, by audit.Actor, stored []byte, version
 	if err != nil {
 		return 0, fmt.Errorf("policy: stored policy: %w", err)
 	}
-	if !reflect.DeepEqual(flatten(before), flatten(p)) {
-		p.Version = SchemaVersion
-	} else {
+	if reflect.DeepEqual(flatten(before), flatten(p)) {
 		return version, nil
 	}
+	p.Version = SchemaVersion
 	enc, err := Encode(p)
 	if err != nil {
 		return 0, err
@@ -361,27 +354,40 @@ func (r *Resolver) Effective(ctx context.Context, tenantID, clientID uuid.UUID) 
 		if err != nil {
 			return fmt.Errorf("policy: get versions: %w", err)
 		}
-		key := redis.PolicyKey(tenantID.String(), clientID.String(), int64(v.TenantVersion)+int64(v.ClientVersion)+int64(v.TenantClientVersion))
-		if r.cached(ctx, key, &out) {
+		if r.cached(ctx, cacheKey(tenantID, clientID, v.TenantVersion, v.ClientVersion, v.TenantClientVersion), &out) {
 			return nil
 		}
+		// The layers come with their own versions: a change committed
+		// since the lookup above is stored under its new key.
 		layers, err := q.GetPolicyLayers(ctx, dbgen.GetPolicyLayersParams{ClientID: clientID, TenantID: tenantID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
 		if err != nil {
 			return fmt.Errorf("policy: get layers: %w", err)
 		}
-		out, err = effectiveOf(layers.TenantPolicy, layers.ClientPolicy, layers.TenantClientPolicy)
-		if err != nil {
+		if out, err = effectiveOf(layers.TenantPolicy, layers.ClientPolicy, layers.TenantClientPolicy); err != nil {
 			return err
 		}
-		r.store(ctx, key, out)
+		r.store(ctx, cacheKey(tenantID, clientID, layers.TenantVersion, layers.ClientVersion, layers.TenantClientVersion), out)
 		return nil
 	})
 	return out, err
 }
 
-func effectiveOf(tenant, client, tenantClient []byte) (Policy, error) {
+func cacheKey(tenantID, clientID uuid.UUID, versions ...int32) string {
+	var sum int64
+	for _, v := range versions {
+		sum += int64(v)
+	}
+	return redis.PolicyKey(tenantID.String(), clientID.String(), sum)
+}
+
+// effectiveOf is the platform defaults overlaid by the stored Tenant
+// Policy, then combined with each stored Client Policy layer in order.
+func effectiveOf(tenant []byte, clientLayers ...[]byte) (Policy, error) {
 	out := Defaults()
-	for i, raw := range [][]byte{tenant, client, tenantClient} {
+	for i, raw := range append([][]byte{tenant}, clientLayers...) {
 		p, err := Decode(raw)
 		if err != nil {
 			return Policy{}, fmt.Errorf("policy: stored layer %d: %w", i, err)

@@ -250,6 +250,15 @@ func TestPoliciesStayConsistent(t *testing.T) {
 	if got := fieldsOf(err); !slices.Equal(got, []string{"mfa.allowed_factors"}) {
 		t.Fatalf("platform-wide row conflicting with Beta = %v", err)
 	}
+	// The row for every Tenant may not be looser than a Tenant that
+	// enabled the Client, even when it is stricter than the defaults.
+	if _, err := w.setTenant(t, w.beta, doc(t, `{"mfa": {"required": "phishing_resistant"}, "tokens": {"access_token_ttl": "5m"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = w.setClient(t, nil, w.platRef, nil, doc(t, `{"tokens": {"access_token_ttl": "8m"}}`))
+	if got := fieldsOf(err); !slices.Equal(got, []string{"tokens.access_token_ttl"}) {
+		t.Fatalf("platform-wide row looser than Beta = %v", err)
+	}
 }
 
 // TestEffectivePolicyCache: the effective policy combines every layer, is

@@ -88,6 +88,10 @@ func TestTenantPolicyFieldErrors(t *testing.T) {
 		{`{"branding": {"primary_color": "green"}}`, "branding.primary_color"},
 		{`{"version": 2}`, "version"},
 		{`{"tokens": []}`, "tokens"},
+		{`{"mfa": {"allowed_factors": []}}`, "mfa.allowed_factors"},
+		{`{"mfa": {"allowed_factors": ["totp", null]}}`, "mfa.allowed_factors[1]"},
+		{`null`, ""},
+		{`[]`, ""},
 	} {
 		p, err := Decode([]byte(c.doc))
 		if err == nil {
@@ -163,6 +167,11 @@ func TestClientPolicyMayOnlyBeStricter(t *testing.T) {
 	}
 	if err := ValidateClient(Policy{}, above); err != nil {
 		t.Errorf("empty client policy refused: %v", err)
+	}
+	// A default method the narrowed set does not allow is refused, not
+	// silently replaced.
+	if got := fields(t, ValidateClient(decode(t, `{"onboarding": {"allowed_methods": ["sms_code"], "default_method": "email_link"}}`), above)); !slices.Contains(got, "onboarding.default_method") {
+		t.Errorf("default method outside the narrowed set: fields %v", got)
 	}
 }
 

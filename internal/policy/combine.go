@@ -110,8 +110,9 @@ func Combine(base, c Policy) Policy {
 	return out
 }
 
-// clone deep-copies a complete policy, so results never share memory with
-// their inputs (Defaults() and cached values stay unchanged).
+// clone copies a policy's sections and lists, so changing a result never
+// changes its inputs (Defaults() and cached values). Leaf pointers are
+// shared: nothing in this package writes through them.
 func clone(p Policy) Policy {
 	out := p
 	cp := func(s []string) []string {

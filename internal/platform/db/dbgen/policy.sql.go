@@ -36,7 +36,10 @@ func (q *Queries) GetClientPolicyForUpdate(ctx context.Context, arg GetClientPol
 }
 
 const getPolicyLayers = `-- name: GetPolicyLayers :one
-SELECT tp.policy AS tenant_policy,
+SELECT tp.version AS tenant_version,
+       coalesce(g.version, 0)::int AS client_version,
+       coalesce(ct.version, 0)::int AS tenant_client_version,
+       tp.policy AS tenant_policy,
        coalesce(g.policy, '{}')::jsonb AS client_policy,
        coalesce(ct.policy, '{}')::jsonb AS tenant_client_policy
 FROM tenant_policies tp
@@ -51,15 +54,27 @@ type GetPolicyLayersParams struct {
 }
 
 type GetPolicyLayersRow struct {
-	TenantPolicy       []byte
-	ClientPolicy       []byte
-	TenantClientPolicy []byte
+	TenantVersion       int32
+	ClientVersion       int32
+	TenantClientVersion int32
+	TenantPolicy        []byte
+	ClientPolicy        []byte
+	TenantClientPolicy  []byte
 }
 
+// The layers with their versions in one statement, so a cache entry is
+// stored under the versions of exactly the content it holds.
 func (q *Queries) GetPolicyLayers(ctx context.Context, arg GetPolicyLayersParams) (GetPolicyLayersRow, error) {
 	row := q.db.QueryRow(ctx, getPolicyLayers, arg.ClientID, arg.TenantID)
 	var i GetPolicyLayersRow
-	err := row.Scan(&i.TenantPolicy, &i.ClientPolicy, &i.TenantClientPolicy)
+	err := row.Scan(
+		&i.TenantVersion,
+		&i.ClientVersion,
+		&i.TenantClientVersion,
+		&i.TenantPolicy,
+		&i.ClientPolicy,
+		&i.TenantClientPolicy,
+	)
 	return i, err
 }
 
@@ -91,22 +106,6 @@ func (q *Queries) GetPolicyVersions(ctx context.Context, arg GetPolicyVersionsPa
 	row := q.db.QueryRow(ctx, getPolicyVersions, arg.ClientID, arg.TenantID)
 	var i GetPolicyVersionsRow
 	err := row.Scan(&i.TenantVersion, &i.ClientVersion, &i.TenantClientVersion)
-	return i, err
-}
-
-const getTenantPolicy = `-- name: GetTenantPolicy :one
-SELECT policy, version FROM tenant_policies WHERE tenant_id = $1
-`
-
-type GetTenantPolicyRow struct {
-	Policy  []byte
-	Version int32
-}
-
-func (q *Queries) GetTenantPolicy(ctx context.Context, tenantID uuid.UUID) (GetTenantPolicyRow, error) {
-	row := q.db.QueryRow(ctx, getTenantPolicy, tenantID)
-	var i GetTenantPolicyRow
-	err := row.Scan(&i.Policy, &i.Version)
 	return i, err
 }
 
@@ -178,6 +177,7 @@ const listTenantPoliciesForClient = `-- name: ListTenantPoliciesForClient :many
 SELECT t.slug, tp.policy AS tenant_policy, coalesce(ct.policy, '{}')::jsonb AS tenant_client_policy
 FROM tenant_policies tp
 JOIN tenants t ON t.id = tp.tenant_id
+JOIN tenant_client_enablements e ON e.tenant_id = tp.tenant_id AND e.client_id = $1 AND e.enabled
 LEFT JOIN client_policies ct ON ct.client_id = $1 AND ct.tenant_id = tp.tenant_id
 ORDER BY t.slug
 `
@@ -188,8 +188,9 @@ type ListTenantPoliciesForClientRow struct {
 	TenantClientPolicy []byte
 }
 
-// Platform scope: every Tenant's policy with the Client's row for it, to
-// check a Platform Client's row for every Tenant against each of them.
+// Platform scope: the policy of every Tenant that enabled the Client,
+// with the Client's row there, to check its row for every Tenant against
+// each of them.
 func (q *Queries) ListTenantPoliciesForClient(ctx context.Context, clientID uuid.UUID) ([]ListTenantPoliciesForClientRow, error) {
 	rows, err := q.db.Query(ctx, listTenantPoliciesForClient, clientID)
 	if err != nil {
