@@ -38,12 +38,21 @@ type Querier interface {
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
 	GetAuditChainHead(ctx context.Context, chainKey string) (GetAuditChainHeadRow, error)
 	GetClient(ctx context.Context, clientID string) (Client, error)
+	// tenant_id NULL: the Platform Client's row for every Tenant.
+	GetClientPolicyForUpdate(ctx context.Context, arg GetClientPolicyForUpdateParams) (GetClientPolicyForUpdateRow, error)
 	// The cheap lookup in front of the Redis cache.
 	GetClientVersion(ctx context.Context, clientID string) (int64, error)
 	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
 	GetPasswordCredential(ctx context.Context, accountID uuid.UUID) (PasswordCredential, error)
+	// The layers with their versions in one statement, so a cache entry is
+	// stored under the versions of exactly the content it holds.
+	GetPolicyLayers(ctx context.Context, arg GetPolicyLayersParams) (GetPolicyLayersRow, error)
+	// The cheap lookup in front of the effective-policy cache. Versions only
+	// grow (rows are never deleted while their Client and Tenant exist), so
+	// their sum changes whenever any layer does.
+	GetPolicyVersions(ctx context.Context, arg GetPolicyVersionsParams) (GetPolicyVersionsRow, error)
 	// The token with its Grant, Client and IAM Session, read only (lookup
 	// before the Client is bound).
 	GetRefreshToken(ctx context.Context, tokenHash []byte) (GetRefreshTokenRow, error)
@@ -52,6 +61,7 @@ type Querier interface {
 	GetSessionStatus(ctx context.Context, id uuid.UUID) (SessionStatus, error)
 	GetTenant(ctx context.Context, id uuid.UUID) (Tenant, error)
 	GetTenantBySlug(ctx context.Context, slug string) (Tenant, error)
+	GetTenantPolicyForUpdate(ctx context.Context, tenantID uuid.UUID) (GetTenantPolicyForUpdateRow, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
 	InsertClient(ctx context.Context, arg InsertClientParams) (Client, error)
@@ -77,6 +87,10 @@ type Querier interface {
 	// One page of a chain in sequence order, for verification.
 	ListAuditChain(ctx context.Context, arg ListAuditChainParams) ([]AuditEvent, error)
 	ListClientJWKs(ctx context.Context, clientID uuid.UUID) ([]ListClientJWKsRow, error)
+	// Every Client Policy that applies in a Tenant: its own rows and the rows
+	// for every Tenant of the Platform Clients it enabled, to re-check them
+	// when the Tenant Policy changes.
+	ListClientPoliciesInTenant(ctx context.Context, tenantID uuid.NullUUID) ([]ListClientPoliciesInTenantRow, error)
 	ListClientRedirectURIs(ctx context.Context, clientID uuid.UUID) ([]string, error)
 	// The Tenants an Account may sign in to with a Client (Active Tenant
 	// resolution, docs/03 §5): active Membership in an active Tenant, and the
@@ -94,6 +108,10 @@ type Querier interface {
 	// (docs/05 §3). Filtered by tenant_id explicitly, and by RLS in tenant
 	// scope. Keyset pagination by membership id (uuid v7: creation order).
 	ListTenantMembers(ctx context.Context, arg ListTenantMembersParams) ([]ListTenantMembersRow, error)
+	// Platform scope: the policy of every Tenant that enabled the Client,
+	// with the Client's row there, to check its row for every Tenant against
+	// each of them.
+	ListTenantPoliciesForClient(ctx context.Context, clientID uuid.UUID) ([]ListTenantPoliciesForClientRow, error)
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
@@ -138,6 +156,8 @@ type Querier interface {
 	TouchGrant(ctx context.Context, id uuid.UUID) error
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
+	UpdateTenantPolicy(ctx context.Context, arg UpdateTenantPolicyParams) (int32, error)
+	UpsertClientPolicy(ctx context.Context, arg UpsertClientPolicyParams) (int32, error)
 	// One Grant per (IAM Session, Client, Tenant): a new code exchange of the
 	// same session for the same Client renews it, also after the Client itself
 	// revoked it (RFC 7009): the user signed in to that Client again. Grants

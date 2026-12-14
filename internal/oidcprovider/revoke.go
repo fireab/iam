@@ -26,7 +26,8 @@ func (s *Storage) GetRefreshTokenInfo(ctx context.Context, clientID, rt string) 
 }
 
 // RevokeToken revokes a refresh token's whole Grant (its family). Access
-// tokens are self-contained JWTs valid for at most AccessTokenTTL; revoking
+// tokens are self-contained JWTs valid for at most 15 minutes (the
+// tokens.access_token_ttl hard limit, docs/06 §3); revoking
 // one is accepted and changes nothing (RFC 7009 §2.2 allows this), and
 // revoking its refresh token or ending the session stops renewal.
 func (s *Storage) RevokeToken(ctx context.Context, tokenOrID, _, clientID string) *oidc.Error {

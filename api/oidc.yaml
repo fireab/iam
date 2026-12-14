@@ -356,7 +356,9 @@ paths:
         or enabled for the Tenant; otherwise `invalid_grant`, and the refresh
         token is left as it was. A `tenant` parameter is ignored: a refresh
         never changes Tenant. Access tokens are JWTs
-        with `typ: at+jwt` (RFC 9068), 10 minutes, `aud` = client_id, and the
+        with `typ: at+jwt` (RFC 9068), lasting the effective policy's
+        `tokens.access_token_ttl` for the Tenant and Client (5–15 minutes,
+        10 by default; docs/06), `aud` = client_id, and the
         claims `scope`, `tenant_id` (always), `sid`, `auth_time`, `amr`,
         `acr`. ID tokens last 5 minutes and carry `tenant_id` and `tenant`
         (the Tenant's slug). No token is signed without a Tenant. A Client
@@ -489,7 +491,7 @@ paths:
         A refresh token of the authenticated Client revokes its whole Grant
         (the rotation family): audit `token.revoked`, webhook
         `grant.revoked`. Another Client's token, an unknown token and an
-        access token (self-contained, at most 10 minutes left) are answered
+        access token (self-contained, at most 15 minutes left) are answered
         200 and change nothing (RFC 7009 §2.2).
       x-status: implemented
       security:
@@ -1350,6 +1352,9 @@ components:
           const: Bearer
         expires_in:
           type: integer
+          description: >-
+            Seconds until the access token expires: the effective policy's
+            tokens.access_token_ttl (300–900).
         refresh_token:
           type: string
         id_token:

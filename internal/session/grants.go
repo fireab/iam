@@ -20,14 +20,32 @@ import (
 	"github.com/fireab/iam/internal/platform/redis"
 )
 
-// Grant and refresh token lifetimes (docs/06 defaults: refresh tokens 30 d
-// absolute, 7 d idle; policy-driven later). With offline_access a Grant
-// outlives the browser session's idle and absolute timeouts; revoking the
-// IAM Session ends it.
+// Default Grant and refresh token lifetimes (the platform defaults of
+// docs/06 §2: refresh tokens 30 d absolute, 7 d idle), used where a caller
+// passes no Lifetimes. With offline_access a Grant outlives the browser
+// session's idle and absolute timeouts; revoking the IAM Session ends it.
 const (
 	RefreshLifetime = 30 * 24 * time.Hour
 	RefreshIdle     = 7 * 24 * time.Hour
 )
+
+// Lifetimes are the refresh token lifetimes of the effective policy for the
+// Grant's Tenant and Client (tokens.refresh_token_lifetime and
+// tokens.refresh_token_idle). Zero values take the defaults above.
+type Lifetimes struct {
+	Refresh     time.Duration // a new family's absolute lifetime
+	RefreshIdle time.Duration // each token's idle window
+}
+
+func (l Lifetimes) orDefaults() Lifetimes {
+	if l.Refresh <= 0 {
+		l.Refresh = RefreshLifetime
+	}
+	if l.RefreshIdle <= 0 {
+		l.RefreshIdle = RefreshIdle
+	}
+	return l
+}
 
 // reuseLeeway is how long after its use a refresh token presented again is
 // refused without revoking anything: two tabs or a client retry refreshing
@@ -55,6 +73,7 @@ type GrantInput struct {
 	TenantID  uuid.UUID
 	Scopes    []string
 	Actor     audit.Actor // the request's IP and user agent
+	Lifetimes Lifetimes   // from the effective policy
 }
 
 // Authorize creates (or renews) the Grant for a code exchange and, when
@@ -64,6 +83,7 @@ type GrantInput struct {
 // session that is no longer active, is refused: ErrGrantRevoked.
 func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) (string, error) {
 	now := s.now()
+	lt := in.Lifetimes.orDefaults()
 	var token string
 	err := s.pool.InTenantTx(ctx, in.TenantID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
@@ -77,7 +97,7 @@ func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) 
 		}
 		row, err := q.UpsertGrant(ctx, dbgen.UpsertGrantParams{
 			ID: uuid.Must(uuid.NewV7()), SessionID: in.SessionID, AccountID: in.AccountID,
-			ClientID: in.ClientID, TenantID: in.TenantID, Scopes: in.Scopes, ExpiresAt: ts(now.Add(RefreshLifetime)),
+			ClientID: in.ClientID, TenantID: in.TenantID, Scopes: in.Scopes, ExpiresAt: ts(now.Add(lt.Refresh)),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrGrantRevoked
@@ -86,7 +106,7 @@ func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) 
 			return fmt.Errorf("session: upsert grant: %w", err)
 		}
 		if withRefresh {
-			if token, err = s.insertRefresh(ctx, q, row.ID, in.TenantID, nil, now.Add(RefreshLifetime)); err != nil {
+			if token, err = s.insertRefresh(ctx, q, row.ID, in.TenantID, nil, now.Add(lt.Refresh), lt.RefreshIdle); err != nil {
 				return err
 			}
 		}
@@ -155,8 +175,12 @@ type RotateCheck func(ctx context.Context, tx pgx.Tx, info RefreshInfo) (bool, e
 // (same absolute end, fresh idle window), and the Grant is touched. A token
 // used more than reuseLeeway ago is a replay: the Grant, all its tokens and
 // the IAM Session are revoked (committed) and ErrRefreshReuse returned.
-// Then check, if set, re-checks the Grant's Tenant (ErrNotEligible).
-func (s *Store) Rotate(ctx context.Context, token string, actor audit.Actor, check RotateCheck) (string, error) {
+// Then check, if set, re-checks the Grant's Tenant (ErrNotEligible). The
+// new token's idle window comes from lifetimes, the effective policy now;
+// the family keeps the absolute end it was issued with, so a policy change
+// never ends a session early (docs/06 §5).
+func (s *Store) Rotate(ctx context.Context, token string, actor audit.Actor, check RotateCheck, lifetimes Lifetimes) (string, error) {
+	lt := lifetimes.orDefaults()
 	tenantID, ok := parseRefresh(token)
 	if !ok {
 		return "", ErrInvalidRefresh
@@ -203,7 +227,7 @@ func (s *Store) Rotate(ctx context.Context, token string, actor audit.Actor, che
 		if err := q.MarkRefreshTokenUsed(ctx, r.ID); err != nil {
 			return fmt.Errorf("session: mark refresh token used: %w", err)
 		}
-		if next, err = s.insertRefresh(ctx, q, r.GrantID, r.TenantID, &r.ID, r.ExpiresAt.Time); err != nil {
+		if next, err = s.insertRefresh(ctx, q, r.GrantID, r.TenantID, &r.ID, r.ExpiresAt.Time, lt.RefreshIdle); err != nil {
 			return err
 		}
 		if err := q.TouchGrant(ctx, r.GrantID); err != nil {
@@ -282,9 +306,9 @@ func revokeForReuse(ctx context.Context, tx pgx.Tx, q *dbgen.Queries, r refreshR
 }
 
 // insertRefresh stores a new refresh token of a Grant and returns its value.
-func (s *Store) insertRefresh(ctx context.Context, q *dbgen.Queries, grantID, tenantID uuid.UUID, parent *uuid.UUID, familyEnd time.Time) (string, error) {
+func (s *Store) insertRefresh(ctx context.Context, q *dbgen.Queries, grantID, tenantID uuid.UUID, parent *uuid.UUID, familyEnd time.Time, idle time.Duration) (string, error) {
 	token := newRefresh(tenantID)
-	idleEnd := s.now().Add(RefreshIdle)
+	idleEnd := s.now().Add(idle)
 	if familyEnd.Before(idleEnd) {
 		idleEnd = familyEnd
 	}

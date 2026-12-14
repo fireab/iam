@@ -177,7 +177,7 @@ func TestActiveTenantPlatformClient(t *testing.T) {
 	}
 	// The code exchange; refreshes of this Grant never change the
 	// last-used Tenant, only logins do. B is the last one chosen.
-	if _, err := w.storage.authorize(ctx, ar, false); err != nil {
+	if _, _, err := w.storage.authorize(ctx, ar, false); err != nil {
 		t.Fatal(err)
 	}
 	_, next = w.login(t, nil)
@@ -225,7 +225,7 @@ func TestActiveTenantPlatformClient(t *testing.T) {
 	_, next = w.login(t, nil) // resolves A
 	ar = w.redeem(t, next)
 	w.exec(t, `UPDATE memberships SET status = 'suspended' WHERE tenant_id = $1 AND account_id = $2`, w.tenant.ID, w.account)
-	if _, err := w.storage.authorize(ctx, ar, false); err == nil {
+	if _, _, err := w.storage.authorize(ctx, ar, false); err == nil {
 		t.Fatal("grant created after the membership was suspended")
 	}
 	// No eligible Tenant left at all.
