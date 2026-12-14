@@ -20,9 +20,29 @@ type SessionClaims struct {
 	ACR        string
 }
 
-// ACRPassword is the acr of a password-only login (docs/03 §7: single
-// factor), the only level a login reaches until second factors (M4).
-const ACRPassword = "urn:iam:acr:pwd" // #nosec G101 -- an ACR identifier, not a credential
+// The acr values (docs/03 §7), weakest first: a single factor, any second
+// factor, a phishing-resistant one (passkey).
+const (
+	ACRPassword          = "urn:iam:acr:pwd" // #nosec G101 -- an ACR identifier, not a credential
+	ACRMFA               = "urn:iam:acr:mfa"
+	ACRPhishingResistant = "urn:iam:acr:phr"
+)
+
+// ACRFor returns the acr an IAM Session's amr values reach: a passkey
+// (hwk, swk) is phishing-resistant; a TOTP (otp), SMS code (sms) or
+// recovery code (rc) is a second factor; anything else is a single factor.
+func ACRFor(amr []string) string {
+	acr := ACRPassword
+	for _, m := range amr {
+		switch m {
+		case "hwk", "swk":
+			return ACRPhishingResistant
+		case "otp", "sms", "rc", "mfa":
+			acr = ACRMFA
+		}
+	}
+	return acr
+}
 
 // ErrNoTenant is returned for claims without a Tenant: every access token
 // carries tenant_id (docs/03 §7, ADR 0003), so none is signed without one.

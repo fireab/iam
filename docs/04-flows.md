@@ -256,6 +256,17 @@ At Grant creation, count the distinct active IAM Sessions holding Grants for *(A
 - **Passkey:** WebAuthn `navigator.credentials.create` with `rp.id = iam.example.com` and `userVerification = preferred` → store the credential ID, public key and sign count.
 - **SMS (only if the Tenant enabled it):** verify the phone → mark it usable as a factor (`amr: sms`, never `phr`).
 
+Details (decided in 123ru7v3chm, `internal/mfa`):
+
+- TOTP is RFC 6238 with HMAC-SHA1, 6 digits and 30 s steps (what authenticator apps read from the `otpauth://` URI), and a 160-bit seed. The seed is sealed with the master key; the AAD binds it to its credential and Account, so a copied ciphertext does not open.
+- An enrollment stays unconfirmed (never used to verify) until a code from the app confirms it, within 15 minutes. Starting a new one drops the old unconfirmed one.
+- A code is accepted from the current step or one step either side. Its step becomes `last_used_step`, and only a newer step is accepted after it, so a code works once even when two requests race.
+- Recovery codes are issued once, on the Account's first confirmed factor (shown once, as `XXXXX-XXXXX`). Each works once, and the number left is returned. Case, dashes and spaces are ignored.
+- Wrong TOTP and recovery codes share one per-Account limit (the failed-password policy in docs/08 §5: back-off from the 5th failure in 15 minutes, a 15-minute lock from the 10th). A success clears it.
+- Audit events (on the Account's chain): `mfa.enrolled` and `mfa.removed` (also webhooks), `mfa.verified` and `mfa.recovery_code.used` (success and failure).
+- A verified factor is recorded on the IAM Session (`session.Store.AddFactor`). The amr gains `otp` or `rc`, and acr is raised to what the amr values reach (`urn:iam:acr:mfa`; a passkey will give `phr`). `auth_time` stays the time of the primary login.
+- The login screens that prompt for a code or force enrollment come with the Step-up engine (123ru7v3chj). Managing factors in the account portal is M6.
+
 ---
 
 ## F14. Platform Admin direct membership assignment

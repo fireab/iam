@@ -551,6 +551,15 @@ type PasswordCredential struct {
 	SetAt       pgtype.Timestamptz
 }
 
+type RecoveryCode struct {
+	ID         uuid.UUID
+	AccountID  uuid.UUID
+	CodeHash   []byte
+	KeyVersion int32
+	UsedAt     pgtype.Timestamptz
+	CreatedAt  pgtype.Timestamptz
+}
+
 type RefreshToken struct {
 	ID            uuid.UUID
 	GrantID       uuid.UUID
@@ -601,6 +610,17 @@ type TenantPolicy struct {
 	Policy    []byte
 	UpdatedBy uuid.NullUUID
 	UpdatedAt pgtype.Timestamptz
+}
+
+type TotpCredential struct {
+	ID           uuid.UUID
+	AccountID    uuid.UUID
+	SecretEnc    []byte
+	KeyVersion   int32
+	Label        pgtype.Text
+	LastUsedStep pgtype.Int8
+	ConfirmedAt  pgtype.Timestamptz
+	CreatedAt    pgtype.Timestamptz
 }
 
 type UsedClientAssertion struct {

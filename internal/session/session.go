@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +21,7 @@ import (
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 	"github.com/fireab/iam/internal/platform/redis"
+	"github.com/fireab/iam/internal/token"
 )
 
 // ErrNotFound is returned for an unknown, revoked or expired session.
@@ -105,6 +107,40 @@ func (s *Store) Cache(ctx context.Context, token string, sess Session) {
 	if err != nil {
 		slog.DebugContext(ctx, "session cache write failed", "err", err)
 	}
+}
+
+// AddFactor records a factor verified in the session of a cookie token
+// (Step-up, docs/06 §4): the amr method is added once and acr raised to
+// what the amr values now reach (token.ACRFor). auth_time stays: it is the
+// time of the primary authentication. The cache entry is replaced.
+func (s *Store) AddFactor(ctx context.Context, sessionToken, method string) (Session, error) {
+	cur, err := s.Lookup(ctx, sessionToken)
+	if err != nil {
+		return Session{}, err
+	}
+	amr := cur.AMR
+	if !slices.Contains(amr, method) {
+		amr = append(slices.Clone(amr), method)
+	}
+	var sess Session
+	err = s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		row, err := dbgen.New(tx).AddSessionFactor(ctx, dbgen.AddSessionFactorParams{
+			Method: method, Acr: token.ACRFor(amr), TokenHash: tokenHash(sessionToken),
+		})
+		if err != nil {
+			return err
+		}
+		sess = fromRow(row)
+		return nil
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Session{}, ErrNotFound
+	}
+	if err != nil {
+		return Session{}, fmt.Errorf("session: add factor: %w", err)
+	}
+	s.Cache(ctx, sessionToken, sess)
+	return sess, nil
 }
 
 // Lookup returns the active session for a cookie token, or ErrNotFound.

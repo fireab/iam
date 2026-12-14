@@ -29,6 +29,10 @@ const (
 	// PurposeRateLimitIdentifier keys the Identifier pseudonyms of
 	// failed-login counters.
 	PurposeRateLimitIdentifier KeyPurpose = "ratelimit-identifier"
+	// PurposeRecoveryCode keys the HMAC of MFA recovery codes. They live
+	// long, so each stores the master key version it was hashed under
+	// (DeriveKeyAt).
+	PurposeRecoveryCode KeyPurpose = "recovery-code"
 )
 
 // DeriveKey returns a 32-byte key for purpose, derived with HKDF-SHA256 from
@@ -36,12 +40,19 @@ const (
 // code hashes) where it is acceptable that rotating the master key changes
 // the key: anything derived before the rotation stops matching.
 func (k *Keyring) DeriveKey(purpose KeyPurpose) ([]byte, error) {
+	return k.DeriveKeyAt(purpose, k.current)
+}
+
+// DeriveKeyAt derives purpose's key from master key version, for long-lived
+// values that record the version they were made with and must still match
+// after a rotation (as long as that version stays in the keyring).
+func (k *Keyring) DeriveKeyAt(purpose KeyPurpose, version int) ([]byte, error) {
 	if purpose == "" {
 		return nil, errors.New("crypto: derive: purpose is required")
 	}
-	prk, ok := k.prks[k.current]
+	prk, ok := k.prks[version]
 	if !ok {
-		return nil, errors.New("crypto: derive: no current master key")
+		return nil, fmt.Errorf("crypto: derive: no master key version %d", version)
 	}
 	key, err := hkdf.Expand(sha256.New, prk, "iam/"+string(purpose), KeySize)
 	if err != nil {
