@@ -11,14 +11,12 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
+	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/token"
 )
-
-// AccessTokenTTL is the access token lifetime (docs/03 §7: 5–15 min, set by
-// policy later).
-const AccessTokenTTL = 10 * time.Minute
 
 // refreshRequest is a validated refresh token, handed back by zitadel/oidc
 // to CreateAccessAndRefreshTokens.
@@ -58,10 +56,11 @@ func (s *Storage) CreateAccessToken(ctx context.Context, req op.TokenRequest) (s
 	if !ok {
 		return "", time.Time{}, oidc.ErrUnsupportedGrantType()
 	}
-	if _, err := s.authorize(ctx, ar, false); err != nil {
+	_, ttl, err := s.authorize(ctx, ar, false)
+	if err != nil {
 		return "", time.Time{}, err
 	}
-	return newTokenID(), time.Now().Add(AccessTokenTTL), nil
+	return newTokenID(), time.Now().Add(ttl), nil
 }
 
 // CreateAccessAndRefreshTokens handles a code exchange with offline_access
@@ -69,21 +68,27 @@ func (s *Storage) CreateAccessToken(ctx context.Context, req op.TokenRequest) (s
 func (s *Storage) CreateAccessAndRefreshTokens(ctx context.Context, req op.TokenRequest, current string) (string, string, time.Time, error) {
 	switch r := req.(type) {
 	case *authRequest:
-		refresh, err := s.authorize(ctx, r, true)
+		refresh, ttl, err := s.authorize(ctx, r, true)
 		if err != nil {
 			return "", "", time.Time{}, err
 		}
-		return newTokenID(), refresh, time.Now().Add(AccessTokenTTL), nil
+		return newTokenID(), refresh, time.Now().Add(ttl), nil
 	case *refreshRequest:
-		check, err := s.refreshCheck(ctx, r)
+		c, err := s.registry.Get(ctx, r.info.ClientID)
 		if err != nil {
-			return "", "", time.Time{}, err
+			return "", "", time.Time{}, serverError(ctx, "get client", err)
 		}
-		next, err := s.sessions.Rotate(ctx, current, requestActor(ctx), check)
+		// The policy in force now: a change since the last refresh applies
+		// here (docs/06 §5).
+		p, err := s.policies.Effective(ctx, r.info.TenantID, c.ID)
+		if err != nil {
+			return "", "", time.Time{}, serverError(ctx, "effective policy", err)
+		}
+		next, err := s.sessions.Rotate(ctx, current, requestActor(ctx), refreshCheck(r, c), lifetimes(p))
 		if err != nil {
 			return "", "", time.Time{}, refreshError(ctx, err)
 		}
-		return newTokenID(), next, time.Now().Add(AccessTokenTTL), nil
+		return newTokenID(), next, time.Now().Add(p.Tokens.AccessTokenTTL.D()), nil
 	default:
 		return "", "", time.Time{}, oidc.ErrUnsupportedGrantType()
 	}
@@ -105,11 +110,7 @@ func (s *Storage) TokenRequestByRefreshToken(ctx context.Context, rt string) (op
 // inside the rotation, after replay detection (a replayed token still
 // revokes everything) and before the token is marked used (a refusal
 // changes nothing). It records the Tenant's slug for the ID token.
-func (s *Storage) refreshCheck(ctx context.Context, r *refreshRequest) (session.RotateCheck, error) {
-	c, err := s.registry.Get(ctx, r.info.ClientID)
-	if err != nil {
-		return nil, serverError(ctx, "get client", err)
-	}
+func refreshCheck(r *refreshRequest, c clients.Client) session.RotateCheck {
 	return func(ctx context.Context, tx pgx.Tx, info session.RefreshInfo) (bool, error) {
 		t, err := findEligible(ctx, tx, info.AccountID, c.ID, info.TenantID, c.OwnerTenantID)
 		if errors.Is(err, errNotEligible) {
@@ -120,41 +121,51 @@ func (s *Storage) refreshCheck(ctx context.Context, r *refreshRequest) (session.
 		}
 		r.tenantSlug = t.Slug
 		return true, nil
-	}, nil
+	}
+}
+
+// lifetimes are the refresh token lifetimes of an effective policy.
+func lifetimes(p policy.Policy) session.Lifetimes {
+	return session.Lifetimes{Refresh: p.Tokens.RefreshTokenLifetime.D(), RefreshIdle: p.Tokens.RefreshTokenIdle.D()}
 }
 
 // authorize records the Grant of a code exchange in the request's Active
-// Tenant and returns the first refresh token when withRefresh is set.
-func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bool) (string, error) {
+// Tenant and returns the first refresh token when withRefresh is set, and
+// the access token lifetime of the effective policy.
+func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bool) (string, time.Duration, error) {
 	c, err := s.registry.Get(ctx, ar.ClientID)
 	if err != nil {
-		return "", serverError(ctx, "get client", err)
+		return "", 0, serverError(ctx, "get client", err)
 	}
 	accountID, err := identity.ParseSubject(ar.Subject)
 	if err != nil || ar.SessionID == uuid.Nil || ar.TenantID == uuid.Nil {
-		return "", serverError(ctx, "auth request subject", errors.New("auth request has no account, session or tenant"))
+		return "", 0, serverError(ctx, "auth request subject", errors.New("auth request has no account, session or tenant"))
 	}
 	// Resolved at the login, up to ten minutes ago: a Membership suspended
 	// or the Client disabled for the Tenant since then ends here.
 	t, err := s.eligibleTenant(ctx, accountID, c.ID, ar.TenantID, c.OwnerTenantID)
 	if errors.Is(err, errNotEligible) {
-		return "", oidc.ErrInvalidGrant().WithDescription(notEligibleText)
+		return "", 0, oidc.ErrInvalidGrant().WithDescription(notEligibleText)
 	}
 	if err != nil {
-		return "", serverError(ctx, "check tenant", err)
+		return "", 0, serverError(ctx, "check tenant", err)
 	}
 	ar.tenantSlug = t.Slug
+	p, err := s.policies.Effective(ctx, ar.TenantID, c.ID)
+	if err != nil {
+		return "", 0, serverError(ctx, "effective policy", err)
+	}
 	refresh, err := s.sessions.Authorize(ctx, session.GrantInput{
 		SessionID: ar.SessionID, AccountID: accountID, ClientID: c.ID, ClientRef: c.ClientID,
-		TenantID: ar.TenantID, Scopes: ar.Scopes, Actor: requestActor(ctx),
+		TenantID: ar.TenantID, Scopes: ar.Scopes, Actor: requestActor(ctx), Lifetimes: lifetimes(p),
 	}, withRefresh)
 	if errors.Is(err, session.ErrGrantRevoked) {
-		return "", oidc.ErrInvalidGrant().WithDescription("the session was revoked; sign in again")
+		return "", 0, oidc.ErrInvalidGrant().WithDescription("the session was revoked; sign in again")
 	}
 	if err != nil {
-		return "", serverError(ctx, "authorize grant", err)
+		return "", 0, serverError(ctx, "authorize grant", err)
 	}
-	return refresh, nil
+	return refresh, p.Tokens.AccessTokenTTL.D(), nil
 }
 
 // refreshError maps the session module's refresh errors to invalid_grant.

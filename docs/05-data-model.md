@@ -349,13 +349,19 @@ CREATE TABLE membership_roles (
 );
 
 -- Client Policy: per client, optionally per tenant (for Platform Clients)
-CREATE TABLE client_policies (
+CREATE TABLE client_policies (                -- 00015, 123ru7v3chh
   client_id  uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-  tenant_id  uuid REFERENCES tenants(id) ON DELETE CASCADE,
-  version    int NOT NULL DEFAULT 1,
-  policy     jsonb NOT NULL,
+  tenant_id  uuid REFERENCES tenants(id) ON DELETE CASCADE,  -- NULL: every Tenant (Platform Clients only)
+  version    int NOT NULL DEFAULT 1,          -- only grows: rows are cleared, never deleted
+  policy     jsonb NOT NULL DEFAULT '{}',     -- schema in 06-policy.md; validated in app
+  updated_by uuid,
+  updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE NULLS NOT DISTINCT (client_id, tenant_id)
 );
+-- RLS: tenant_isolation as everywhere, plus a SELECT-only policy letting a
+-- Tenant's scope read the rows without a Tenant (written in platform scope
+-- only). Trigger client_policies_guard: a Tenant Client's rows name its
+-- own Tenant.
 
 CREATE TYPE claim_source AS ENUM ('profile','attribute','roles','permissions','static');
 

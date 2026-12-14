@@ -90,7 +90,7 @@ func TestEveryTenantTableHasRowLevelSecurity(t *testing.T) {
 	other.Close()
 	// The guard must actually look at the tables it exists for.
 	for _, want := range []string{"tenants", "memberships", "tenant_policies", "tenant_client_enablements",
-		"grants", "refresh_tokens", "outbox_events", "audit_events", "audit_events_default"} {
+		"grants", "refresh_tokens", "outbox_events", "audit_events", "audit_events_default", "client_policies"} {
 		if !seen[want] {
 			t.Errorf("guard did not check %s", want)
 		}

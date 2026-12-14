@@ -14,6 +14,7 @@ import (
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/redis"
+	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
 	"github.com/fireab/iam/internal/token"
@@ -60,6 +61,7 @@ type Storage struct {
 	jwks     *token.JWKSCache
 	pool     *db.Pool
 	rdb      *redis.Client
+	policies *policy.Resolver
 }
 
 // StorageDeps are the modules the adapter delegates to.
@@ -81,6 +83,7 @@ func NewStorage(d StorageDeps) *Storage {
 	return &Storage{
 		registry: d.Registry, auth: d.Auth, requests: newAuthRequests(d.Redis), signer: d.Signer,
 		sessions: d.Sessions, jwks: d.JWKS, pool: d.Pool, rdb: d.Redis,
+		policies: policy.NewResolver(d.Pool, d.Redis),
 	}
 }
 

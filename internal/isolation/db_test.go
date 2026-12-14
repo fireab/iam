@@ -41,6 +41,11 @@ type tableCase struct {
 	// noOwnInsert: the positive control cannot run (a tenant-scoped
 	// transaction never creates a Tenant).
 	noOwnInsert bool
+	// shared is the SQL condition of the table's platform-wide rows, if it
+	// has any: readable in every Tenant's scope, never writable there.
+	shared string
+	// insertShared returns a statement adding a platform-wide row.
+	insertShared func(w world) (string, []any)
 }
 
 func hash32(id uuid.UUID) []byte {
@@ -95,6 +100,16 @@ var cases = map[string]tableCase{
 	"outbox_events": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
 		return `INSERT INTO outbox_events (id, tenant_id, type, payload) VALUES ($1, $2, 'test.event', '{}')`, []any{uuid.New(), t.id}
 	}},
+	"client_policies": {column: "tenant_id", shared: "tenant_id IS NULL",
+		insert: func(t tenantRows) (string, []any) {
+			// One row per Client and Tenant: replace it (still t's row).
+			return `INSERT INTO client_policies (client_id, tenant_id) VALUES ($1, $2)
+				ON CONFLICT ON CONSTRAINT client_policies_client_tenant DO UPDATE SET version = client_policies.version + 1`, []any{t.client, t.id}
+		},
+		insertShared: func(w world) (string, []any) {
+			return `INSERT INTO client_policies (client_id, tenant_id) VALUES ($1, NULL)
+				ON CONFLICT ON CONSTRAINT client_policies_client_tenant DO UPDATE SET version = client_policies.version + 1`, []any{w.platform}
+		}},
 	"audit_events": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
 		id := uuid.New()
 		return `INSERT INTO audit_events (id, occurred_at, chain_key, seq, tenant_id, actor_type, action, result, prev_hash, hash)
@@ -142,8 +157,13 @@ func newWorld(t *testing.T) world {
 		exec(`INSERT INTO grants (id, session_id, account_id, client_id, tenant_id, scopes, expires_at)
 			VALUES ($1, $2, $3, $4, $5, '{openid}', now() + interval '1d')`, uuid.New(), bothSession, w.both, w.platform, r.id)
 	}
-	// One more row of each Tenant in every table, through the cases.
+	// One more row of each Tenant in every table, through the cases, and
+	// the platform-wide rows of the tables that have them.
 	for name, c := range cases {
+		if c.insertShared != nil {
+			sql, args := c.insertShared(w)
+			exec(sql, args...)
+		}
 		if name == "tenants" {
 			continue // the Tenants themselves are above
 		}
@@ -234,7 +254,12 @@ func TestTenantCannotTouchAnotherTenantsRows(t *testing.T) {
 				if n := count(t, tx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s = $1`, tbl, col), w.b.id); n != 0 {
 					t.Errorf("A sees %d of B's rows", n)
 				}
-				if n := count(t, tx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s IS DISTINCT FROM $1`, tbl, col), w.a.id); n != 0 {
+				notShared := "true"
+				if c.shared != "" {
+					notShared = "NOT (" + c.shared + ")"
+					checkSharedRows(t, tx, w, tbl, c)
+				}
+				if n := count(t, tx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s IS DISTINCT FROM $1 AND %s`, tbl, col, notShared), w.a.id); n != 0 {
 					t.Errorf("A sees %d rows that are not A's", n)
 				}
 				if n := count(t, tx, fmt.Sprintf(`SELECT count(*) FROM %s`, tbl)); n == 0 {
@@ -278,6 +303,30 @@ func TestTenantCannotTouchAnotherTenantsRows(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// checkSharedRows: a table's platform-wide rows are readable in A's scope
+// (the case would prove nothing otherwise) but cannot be updated, deleted
+// or added there.
+func checkSharedRows(t *testing.T, tx pgx.Tx, w world, tbl string, c tableCase) {
+	t.Helper()
+	if n := count(t, tx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s`, tbl, c.shared)); n == 0 {
+		t.Error("A sees no platform-wide rows: the shared check proves nothing")
+	}
+	for what, sql := range map[string]string{
+		"update": fmt.Sprintf(`UPDATE %s SET %s = %s WHERE %s`, tbl, c.column, c.column, c.shared),
+		"delete": fmt.Sprintf(`DELETE FROM %s WHERE %s`, tbl, c.shared),
+	} {
+		if n, err := try(t, tx, sql); err == nil && n != 0 {
+			t.Errorf("%s of platform-wide rows affected %d", what, n)
+		} else if err != nil && !refused(err) {
+			t.Errorf("%s of platform-wide rows: unexpected error %v", what, err)
+		}
+	}
+	sql, args := c.insertShared(w)
+	if _, err := try(t, tx, sql, args...); !refused(err) {
+		t.Errorf("A adding a platform-wide row: err = %v, want insufficient_privilege", err)
 	}
 }
 

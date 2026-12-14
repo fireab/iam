@@ -454,6 +454,15 @@ type ClientJwk struct {
 	Jwk      []byte
 }
 
+type ClientPolicy struct {
+	ClientID  uuid.UUID
+	TenantID  uuid.NullUUID
+	Version   int32
+	Policy    []byte
+	UpdatedBy uuid.NullUUID
+	UpdatedAt pgtype.Timestamptz
+}
+
 type ClientRedirectUri struct {
 	ClientID uuid.UUID
 	Uri      string

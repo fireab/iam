@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://iam/schemas/client-policy.v1.json",
+  "title": "Client Policy, version 1",
+  "description": "docs/06-policy.md §1–§2: the Tenant Policy's shape without branding and identifiers.required. Every setting may only be stricter than the policy above it; a looser one is refused at save time.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1,
+      "description": "Schema version of this document."
+    },
+    "identifiers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowed_for_login": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "email",
+              "phone"
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Identifiers that may be used to sign in. Combining: intersection.",
+          "minItems": 1
+        }
+      }
+    },
+    "password": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_length": {
+          "type": "integer",
+          "minimum": 8,
+          "maximum": 128,
+          "description": "Minimum password length (platform minimum 8). Combining: maximum."
+        },
+        "check_breached": {
+          "const": true,
+          "description": "Always true (platform hard limit)."
+        }
+      }
+    },
+    "mfa": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required": {
+          "enum": [
+            "none",
+            "any",
+            "phishing_resistant"
+          ],
+          "description": "Second factor required. Combining: the stronger level."
+        },
+        "allowed_factors": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "totp",
+              "passkey",
+              "sms"
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Factors that may be used. Combining: intersection."
+        },
+        "remember_device_days": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 90,
+          "description": "Days a device may skip MFA (0: never). Combining: minimum."
+        }
+      }
+    },
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "idle_timeout": {
+          "type": "string",
+          "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+          "description": "IAM Session idle timeout. Combining: minimum.",
+          "minDuration": "1m",
+          "maxDuration": "24h"
+        },
+        "absolute_lifetime": {
+          "type": "string",
+          "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+          "description": "IAM Session absolute lifetime. Combining: minimum.",
+          "minDuration": "5m",
+          "maxDuration": "720h"
+        },
+        "max_active": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Active sessions per Account (null: no limit). Combining: minimum."
+        },
+        "on_limit": {
+          "enum": [
+            "evict_oldest",
+            "deny_new"
+          ],
+          "description": "What happens at max_active (F11). Combining: deny_new wins."
+        }
+      }
+    },
+    "tokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "access_token_ttl": {
+          "type": "string",
+          "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+          "description": "Access token lifetime (platform hard limit 5-15 min). Combining: minimum.",
+          "minDuration": "5m",
+          "maxDuration": "15m"
+        },
+        "refresh_token_lifetime": {
+          "type": "string",
+          "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+          "description": "Refresh token family absolute lifetime. Combining: minimum.",
+          "minDuration": "1h",
+          "maxDuration": "8760h"
+        },
+        "refresh_token_idle": {
+          "type": "string",
+          "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+          "description": "Refresh token idle window. Combining: minimum.",
+          "minDuration": "1h",
+          "maxDuration": "8760h"
+        }
+      }
+    },
+    "reauth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_age": {
+          "description": "Maximum age of the last authentication (null: no limit). Combining: minimum.",
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+              "minDuration": "1m",
+              "maxDuration": "720h"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "onboarding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowed_methods": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "email_link",
+              "sms_code"
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Ways to onboard users. Combining: intersection.",
+          "minItems": 1
+        },
+        "default_method": {
+          "enum": [
+            "email_link",
+            "sms_code"
+          ],
+          "description": "Must be one of allowed_methods."
+        },
+        "link_ttl": {
+          "type": "string",
+          "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+          "description": "Lifetime of an onboarding link. Combining: minimum.",
+          "minDuration": "15m",
+          "maxDuration": "168h"
+        },
+        "resend_limit_per_day": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10,
+          "description": "Resends per user per day. Combining: minimum."
+        }
+      }
+    }
+  }
+}
