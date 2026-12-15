@@ -85,6 +85,7 @@ func (l *Login) stepUpState(w http.ResponseWriter, r *http.Request, id string, w
 		l.toClient(base, st.Next.URL)
 		return stepUpView{}, false
 	case st.Next != nil:
+		extendCookie(base.w, base.r, *st.Next)
 		l.redirect(base, st.Next.URL)
 		return stepUpView{}, false
 	case want != "" && st.Step.Kind != want:

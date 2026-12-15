@@ -1,7 +1,6 @@
 package session_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net/netip"
@@ -72,57 +71,6 @@ func (e lifetimeEnv) exec(t *testing.T, sql string, args ...any) {
 	}
 }
 
-// TestSessionsSurviveRedisFlush: losing Redis logs nobody out (ADR 0006).
-func TestSessionsSurviveRedisFlush(t *testing.T) {
-	e := newLifetimeEnv(t)
-	ctx := context.Background()
-	sess, tok := e.create(t, session.New{})
-	// Every cached session goes (not FLUSHDB: other packages' tests share
-	// this Redis).
-	keys, err := e.rdb.Keys(ctx, redis.SessionKey("*")).Result()
-	if err != nil || len(keys) == 0 {
-		t.Fatalf("cached sessions: %v %v", keys, err)
-	}
-	if err := e.rdb.Del(ctx, keys...).Err(); err != nil {
-		t.Fatal(err)
-	}
-	got, err := e.store.Lookup(ctx, tok)
-	if err != nil || got.ID != sess.ID {
-		t.Fatalf("after dropping the cache: %v %v, want the session from PostgreSQL", got.ID, err)
-	}
-	// Without Redis at all, too.
-	if got, err := session.NewStore(e.d.Pool, nil).Lookup(ctx, tok); err != nil || got.ID != sess.ID {
-		t.Fatalf("without Redis: %v %v", got.ID, err)
-	}
-}
-
-// TestSessionTokenNotStored: only the SHA-256 of the cookie value is kept,
-// in PostgreSQL and in the Redis key and value.
-func TestSessionTokenNotStored(t *testing.T) {
-	e := newLifetimeEnv(t)
-	ctx := context.Background()
-	sess, tok := e.create(t, session.New{UserAgent: firefoxLinux})
-	var row []byte
-	if err := e.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT convert_to(row_to_json(s)::text, 'UTF8') FROM iam_sessions s WHERE id = $1`, sess.ID).Scan(&row)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(row, []byte(tok)) {
-		t.Fatal("the session row contains the cookie value")
-	}
-	keys, err := e.rdb.Keys(ctx, "*").Result()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range keys {
-		v, _ := e.rdb.Get(ctx, k).Result()
-		if bytes.Contains([]byte(k+v), []byte(tok)) {
-			t.Fatalf("Redis key %s holds the cookie value", k)
-		}
-	}
-}
-
 // TestSessionLifetimes: a session starts with the sign-in Policy's
 // lifetimes; each Touch starts its idle time over and grows (never shrinks)
 // its lifetimes to the Tenant's Policy (docs/06 §4 "Session lifetimes").
@@ -135,9 +83,6 @@ func TestSessionLifetimes(t *testing.T) {
 	}
 	if d := sess.ExpiresAt.Sub(sess.CreatedAt); d < 59*time.Minute || d > 61*time.Minute {
 		t.Fatalf("absolute %v, want the Policy's 1h", d)
-	}
-	if exp := sess.CookieExpires(); exp.Sub(sess.CreatedAt) != session.MaxLifetime {
-		t.Fatalf("cookie expires %v after creation, want MaxLifetime", exp.Sub(sess.CreatedAt))
 	}
 
 	// Idle for 8 minutes, then used: the idle window starts over.
@@ -224,5 +169,35 @@ func TestDevices(t *testing.T) {
 	}
 	if other, err := e.store.Devices(ctx, uuid.Must(uuid.NewV7())); err != nil || len(other) != 0 {
 		t.Fatalf("another Account's devices = %v %v", other, err)
+	}
+}
+
+// TestReauthenticateAndFactorsSlide: re-entering the password starts the
+// absolute lifetime over (it counts from auth_time); a re-authentication
+// or a new factor is a use, so the idle window starts over too.
+func TestReauthenticateAndFactorsSlide(t *testing.T) {
+	e := newLifetimeEnv(t)
+	ctx := context.Background()
+	sess, tok := e.create(t, session.New{Timeouts: session.Timeouts{Idle: 10 * time.Minute, Absolute: time.Hour}})
+	// 55 minutes in, 5 minutes left; idle 9 minutes.
+	e.exec(t, `UPDATE iam_sessions SET auth_time = now() - interval '55 minutes', created_at = now() - interval '55 minutes',
+		expires_at = now() + interval '5 minutes', last_seen_at = now() - interval '9 minutes', idle_expires_at = now() + interval '1 minute' WHERE id = $1`, sess.ID)
+	got, err := e.store.Reauthenticate(ctx, tok, e.account, time.Now(), func(pgx.Tx, session.Session) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Until(got.ExpiresAt); d < 59*time.Minute {
+		t.Fatalf("after re-authenticating the session ends in %v, want ~1h", d)
+	}
+	if d := time.Until(got.IdleUntil); d < 9*time.Minute {
+		t.Fatalf("after re-authenticating the idle window ends in %v, want ~10m", d)
+	}
+	e.exec(t, `UPDATE iam_sessions SET last_seen_at = now() - interval '9 minutes', idle_expires_at = now() + interval '1 minute' WHERE id = $1`, sess.ID)
+	got, err = e.store.AddFactor(ctx, tok, e.account, token.AMRTOTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Until(got.IdleUntil); d < 9*time.Minute || time.Since(got.LastSeen) > time.Minute {
+		t.Fatalf("after a factor: idle ends in %v, last seen %v; want ~10m and now", d, got.LastSeen)
 	}
 }

@@ -111,11 +111,11 @@ func Evaluate(in Input) (Step, bool) {
 	// (docs/06 §4 "Session lifetimes"): the IAM Session may be valid for a looser Tenant and
 	// still too old or too idle for this one. Signing in again (here,
 	// re-entering the password) starts both over.
-	if s := p.Session; s != nil && in.AuthTime.Before(in.RequestStart) {
-		if s.AbsoluteLifetime != nil && in.Now.Sub(in.AuthTime) > s.AbsoluteLifetime.D() {
+	if idle, absolute := p.Session.Lifetimes(); in.AuthTime.Before(in.RequestStart) {
+		if absolute > 0 && in.Now.Sub(in.AuthTime) > absolute {
 			return Step{Kind: Reauthenticate, Supported: true}, true
 		}
-		if s.IdleTimeout != nil && in.LastSeen.Before(in.RequestStart) && in.Now.Sub(in.LastSeen) > s.IdleTimeout.D() {
+		if idle > 0 && in.LastSeen.Before(in.RequestStart) && in.Now.Sub(in.LastSeen) > idle {
 			return Step{Kind: Reauthenticate, Supported: true}, true
 		}
 	}

@@ -14,10 +14,11 @@ import (
 )
 
 // Touch records that the session entered a Tenant whose effective Policy
-// has the lifetimes lt (docs/06 §4 "Session lifetimes"): it was used now, so its idle window
-// starts over, and the window and absolute end grow to lt where it is
-// looser than what the session has (never shrink: the session may still
-// serve a looser Tenant). The Tenant's own limits are checked by the
+// has the lifetimes lt (docs/06 §4 "Session lifetimes"): it was used now,
+// so its idle window starts over, and the window and the absolute lifetime
+// (counted from auth_time) grow to lt where it is looser than what the
+// session has (never shrink: the session may still serve a looser
+// Tenant). The Tenant's own limits are checked by the
 // Step-up engine before. ErrNotFound if the session is no longer active.
 // The cache entry is dropped.
 func (s *Store) Touch(ctx context.Context, id uuid.UUID, lt Timeouts) (Session, error) {
@@ -26,7 +27,7 @@ func (s *Store) Touch(ctx context.Context, id uuid.UUID, lt Timeouts) (Session, 
 	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		var err error
 		row, err = dbgen.New(tx).TouchSession(ctx, dbgen.TouchSessionParams{
-			ID: id, IdleTimeoutS: seconds(lt.Idle), AbsoluteS: seconds(lt.Absolute),
+			ID: id, IdleTimeoutS: lt.idleSeconds(), AbsoluteS: lt.absoluteSeconds(),
 		})
 		return err
 	})

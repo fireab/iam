@@ -121,6 +121,21 @@ type Duration time.Duration
 // D returns d as a time.Duration.
 func (d Duration) D() time.Duration { return time.Duration(d) }
 
+// Lifetimes are session.idle_timeout and session.absolute_lifetime; zero
+// where unset (an effective policy sets both).
+func (s *Session) Lifetimes() (idle, absolute time.Duration) {
+	if s == nil {
+		return 0, 0
+	}
+	if s.IdleTimeout != nil {
+		idle = s.IdleTimeout.D()
+	}
+	if s.AbsoluteLifetime != nil {
+		absolute = s.AbsoluteLifetime.D()
+	}
+	return idle, absolute
+}
+
 func (d Duration) String() string {
 	v := time.Duration(d)
 	switch {

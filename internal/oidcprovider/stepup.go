@@ -17,7 +17,6 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
-	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/stepup"
 )
@@ -57,7 +56,7 @@ type StepUp struct {
 // changed since the login UI's cached copy); a new login's session row is
 // written only after this, so its decision uses the request's own
 // authentication, which the row will copy.
-func (p *Provider) tenantSet(ctx context.Context, id string, tenantID uuid.UUID) (Next, error) {
+func (p *Provider) tenantSet(ctx context.Context, id string, tenantID uuid.UUID, newSession bool) (Next, error) {
 	if err := p.storage.requests.setTenant(ctx, id, tenantID); err != nil {
 		return Next{}, loginGone(err)
 	}
@@ -67,10 +66,14 @@ func (p *Provider) tenantSet(ctx context.Context, id string, tenantID uuid.UUID)
 	}
 	auth, err := p.storage.sessions.Get(ctx, ar.SessionID)
 	switch {
-	case errors.Is(err, session.ErrNotFound):
+	case errors.Is(err, session.ErrNotFound) && newSession:
 		// A new login: its session row is created once the login UI has
 		// the Next (with the lifetimes to create it with).
 		auth = session.Session{ID: ar.SessionID, AuthTime: ar.AuthTime, LastSeen: ar.AuthTime, AMR: ar.AMR, ACR: ar.ACR}
+	case errors.Is(err, session.ErrNotFound):
+		// A reused session that ended meanwhile (logout, revocation,
+		// expiry): the login cannot go on with it.
+		return Next{}, ErrLoginRequestNotFound
 	case err != nil:
 		return Next{}, err
 	}
@@ -149,6 +152,7 @@ func (p *Provider) nextFor(ctx context.Context, ar *authRequest, accountID uuid.
 		// the checks: touching first would hide the idle time from the
 		// Step-up page's re-evaluation. A new login has no row yet; it is
 		// created with Next.SessionTimeouts.
+		var expires time.Time
 		if !sess.CreatedAt.IsZero() {
 			touched, err := p.storage.sessions.Touch(ctx, sess.ID, d.timeouts)
 			if errors.Is(err, session.ErrNotFound) {
@@ -157,14 +161,14 @@ func (p *Provider) nextFor(ctx context.Context, ar *authRequest, accountID uuid.
 			if err != nil {
 				return Next{}, err
 			}
-			sess = touched
+			sess, expires = touched, touched.ExpiresAt
 		}
 		if err := p.storage.requests.steppedUp(ctx, ar.ID, sess); err != nil {
 			return Next{}, loginGone(err)
 		}
 		return Next{
 			Step: NextCallback, URL: op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), ar.ID),
-			SessionTimeouts: d.timeouts,
+			SessionTimeouts: d.timeouts, SessionExpires: expires,
 		}, nil
 	}
 	promptNone := slices.Contains(ar.Prompt, oidc.PromptNone)
@@ -177,7 +181,10 @@ func (p *Provider) nextFor(ctx context.Context, ar *authRequest, accountID uuid.
 	case !step.Supported:
 		return p.endRequest(ctx, ar.ID, string(oidc.AccessDenied), stepUpDeniedText)
 	}
-	return Next{Step: NextStepUp, URL: p.issuer + StepUpPath + "?authRequest=" + url.QueryEscape(ar.ID)}, nil
+	return Next{
+		Step: NextStepUp, URL: p.issuer + StepUpPath + "?authRequest=" + url.QueryEscape(ar.ID),
+		SessionTimeouts: d.timeouts,
+	}, nil
 }
 
 // evaluate gathers the Step-up inputs (docs/06 §4) for the request and the
@@ -232,21 +239,8 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 		return decision{}, fmt.Errorf("oidcprovider: step-up inputs: %w", err)
 	}
 	step, need := stepup.Evaluate(in)
-	return decision{step: step, need: need, timeouts: sessionTimeouts(pol)}, nil
-}
-
-// sessionTimeouts are an effective Policy's session lifetimes.
-func sessionTimeouts(pol policy.Policy) session.Timeouts {
-	var lt session.Timeouts
-	if s := pol.Session; s != nil {
-		if s.IdleTimeout != nil {
-			lt.Idle = s.IdleTimeout.D()
-		}
-		if s.AbsoluteLifetime != nil {
-			lt.Absolute = s.AbsoluteLifetime.D()
-		}
-	}
-	return lt
+	idle, absolute := pol.Session.Lifetimes()
+	return decision{step: step, need: need, timeouts: session.Timeouts{Idle: idle, Absolute: absolute}}, nil
 }
 
 // recordStepUp audits a Step-up the session needs, or one refused, on the

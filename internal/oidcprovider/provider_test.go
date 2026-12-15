@@ -180,7 +180,7 @@ func TestAuthorizeLoginCallbackCode(t *testing.T) {
 
 	// 2. The login UI completes the request and redirects to the callback.
 	accountID := identity.Subject(o.account)
-	next, err := o.provider.CompleteLogin(ctx, id, Login{Subject: accountID, SessionID: uuid.New(), AuthTime: time.Now(), AMR: []string{"pwd"}})
+	next, err := o.provider.CompleteLogin(ctx, id, Login{Subject: accountID, SessionID: uuid.New(), AuthTime: time.Now(), AMR: []string{"pwd"}, NewSession: true})
 	if err != nil {
 		t.Fatal(err)
 	}

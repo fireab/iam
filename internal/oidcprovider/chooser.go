@@ -127,7 +127,7 @@ func (p *Provider) ChooseTenant(ctx context.Context, id string, sessionID, tenan
 	if !ok {
 		return Next{}, ErrTenantNotEligible
 	}
-	next, err := p.tenantSet(ctx, ar.ID, tenantID)
+	next, err := p.tenantSet(ctx, ar.ID, tenantID, false)
 	if err != nil {
 		return Next{}, err
 	}

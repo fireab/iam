@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -66,8 +67,13 @@ type Next struct {
 	Step NextStep
 	URL  string // for NextCallback, NextClient and NextStepUp
 	// SessionTimeouts are the effective Policy's session lifetimes, for
-	// NextCallback: a new login creates its IAM Session with them.
+	// NextCallback and NextStepUp: a new login creates its IAM Session
+	// with them.
 	SessionTimeouts session.Timeouts
+	// SessionExpires is the IAM Session's absolute end after it entered
+	// the Tenant (NextCallback of a session that already existed), when
+	// it may have grown: the login UI extends the cookie to it.
+	SessionExpires time.Time
 }
 
 // CompleteLogin records a finished login on the AuthRequest, then resolves
@@ -81,7 +87,7 @@ func (p *Provider) CompleteLogin(ctx context.Context, authRequestID string, l Lo
 	res, err := p.storage.resolveTenant(ctx, ar, l.Actor)
 	var next Next
 	if err == nil && res.Outcome == tenancy.Resolved {
-		if next, err = p.tenantSet(ctx, ar.ID, res.Tenant.ID); errors.Is(err, ErrLoginRequestNotFound) {
+		if next, err = p.tenantSet(ctx, ar.ID, res.Tenant.ID, l.NewSession); errors.Is(err, ErrLoginRequestNotFound) {
 			return Next{}, err
 		}
 	}

@@ -54,7 +54,7 @@ REST/JSON at `https://iam.example.com/api/v1`. The contract-first spec is `api/o
 
 ## 5. Account (self-service) endpoints
 
-Used by the account portal (session cookie + CSRF token): `/api/v1/me`, `/me/identifiers`, `/me/credentials/*`, `/me/sessions`, `/me/memberships`, `/me/invitations/{inv}:accept|decline`, `/me/activity`, `/me:delete`.
+Used by the account portal (session cookie + CSRF token): `/api/v1/me`, `/me/identifiers`, `/me/credentials/*`, `/me/sessions`, `/me/memberships`, `/me/invitations/{inv}:accept|decline`, `/me/activity`, `/me:delete`. `/me/sessions` returns `session.Store.Devices` (label, user agent, IP, last use per active IAM Session; built in 123ru7v3chv, the endpoint comes with M5).
 
 ## 6. Example
 

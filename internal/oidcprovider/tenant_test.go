@@ -245,7 +245,7 @@ func TestActiveTenantTenantClient(t *testing.T) {
 			}
 		}))
 		next, err := w.provider.CompleteLogin(ctx, loc.Query().Get("authRequest"), Login{
-			Subject: identity.Subject(w.account), SessionID: uuid.New(), AuthTime: time.Now(),
+			Subject: identity.Subject(w.account), SessionID: uuid.New(), AuthTime: time.Now(), NewSession: true,
 		})
 		if err != nil {
 			t.Fatal(err)

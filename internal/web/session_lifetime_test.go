@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/fireab/iam/internal/platform/redis"
+	"github.com/fireab/iam/internal/session"
 )
 
 // sessionRow is the browser's IAM Session as stored.
@@ -93,14 +96,62 @@ func TestSessionLifetimesFromPolicy(t *testing.T) {
 		t.Fatalf("after re-authenticating: last seen %v, want now", r.lastSeen)
 	}
 
-	// Each Client + Tenant login is one Grant per session, however often.
-	var grants int
+	// Losing the Redis cache logs nobody out: the next authorize reuses
+	// the session from PostgreSQL, without a form.
+	keys, err := se.rdb.Keys(context.Background(), redis.SessionKey("*")).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) > 0 {
+		if err := se.rdb.Del(context.Background(), keys...).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reuse := b.start(t, url.Values{"tenant": {"login"}})
+	r2 := b.do(t, "GET", "/login?authRequest="+url.QueryEscape(reuse), nil, nil)
+	if !isCallback(r2.header.Get("Location")) {
+		t.Fatalf("after dropping the cache: %d %s, want the callback", r2.status, r2.header.Get("Location"))
+	}
+	se.claimsAt(t, b, r2.header.Get("Location"))
+
+	// Entering a Tenant with a looser absolute lifetime grows the session,
+	// and the cookie with it.
+	se.setPolicy(t, se.login.ID, `{"session": {"idle_timeout": "10m", "absolute_lifetime": "24h"}}`)
+	grow := b.start(t, url.Values{"tenant": {"login"}})
+	r3 := b.do(t, "GET", "/login?authRequest="+url.QueryEscape(grow), nil, nil)
+	if !isCallback(r3.header.Get("Location")) {
+		t.Fatalf("looser Policy: %d %s", r3.status, r3.header.Get("Location"))
+	}
+	se.claimsAt(t, b, r3.header.Get("Location"))
+	cookie := cookieNamed(r3.header, session.CookieName)
+	row := se.sessionRow(t)
+	if cookie == nil || cookie.Expires.Sub(row.expires).Abs() > 2*time.Second || row.expires.Sub(row.createdAt) < 23*time.Hour {
+		t.Fatalf("cookie %v, session expires %v (created %v); want the cookie extended to the grown session", cookie, row.expires, row.createdAt)
+	}
+
+	// Each Client + Tenant login is one Grant per session, however often;
+	// another browser (another IAM Session) gets its own.
+	other := se.browser(t)
+	_, loc = se.enter(t, other, "login", nil)
+	se.claimsAt(t, other, loc)
+	var grants, sessions, maxPerSession int
 	if err := se.d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error {
-		return tx.QueryRow(context.Background(), `SELECT count(*) FROM grants WHERE account_id = $1 AND tenant_id = $2`, se.acct.ID, se.login.ID).Scan(&grants)
+		return tx.QueryRow(context.Background(), `SELECT count(*), count(DISTINCT session_id), max(n) FROM (
+			SELECT session_id, count(*) OVER (PARTITION BY session_id, client_id, tenant_id) AS n
+			FROM grants WHERE account_id = $1 AND tenant_id = $2) g`, se.acct.ID, se.login.ID).Scan(&grants, &sessions, &maxPerSession)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if grants != 1 {
-		t.Fatalf("grants for the Login Tenant = %d, want 1", grants)
+	if grants != 2 || sessions != 2 || maxPerSession != 1 {
+		t.Fatalf("grants for the Login Tenant: %d in %d sessions, at most %d per session; want one per session", grants, sessions, maxPerSession)
 	}
+}
+
+func cookieNamed(h http.Header, name string) *http.Cookie {
+	for _, c := range (&http.Response{Header: h}).Cookies() {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
 }

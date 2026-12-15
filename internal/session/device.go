@@ -12,7 +12,7 @@ const maxUserAgent = 512
 func DeviceLabel(userAgent string) string {
 	ua := strings.ToLower(userAgent)
 	browser := firstMatch(ua, []match{
-		{"edg/", "Edge"}, {"opr/", "Opera"}, {"firefox/", "Firefox"}, {"fxios/", "Firefox"},
+		{"edg/", "Edge"}, {"edgios/", "Edge"}, {"edga/", "Edge"}, {"opr/", "Opera"}, {"firefox/", "Firefox"}, {"fxios/", "Firefox"},
 		{"crios/", "Chrome"}, {"chrome/", "Chrome"}, {"chromium/", "Chromium"}, {"safari/", "Safari"},
 	})
 	system := firstMatch(ua, []match{
@@ -38,6 +38,12 @@ func firstMatch(s string, ms []match) string {
 		}
 	}
 	return ""
+}
+
+// cleanUserAgent is the User-Agent as stored: valid UTF-8 (a header may
+// carry any byte, a text column may not) and at most maxUserAgent bytes.
+func cleanUserAgent(ua string) string {
+	return truncate(strings.ToValidUTF8(ua, "\uFFFD"), maxUserAgent)
 }
 
 // truncate cuts s to at most n bytes, on a rune boundary.

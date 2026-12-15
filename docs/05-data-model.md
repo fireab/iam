@@ -402,10 +402,11 @@ CREATE TABLE iam_sessions (
   user_agent      text,
   ip              inet,
   device_label    text,                       -- "Firefox on Linux", from the User-Agent
-  last_seen_at    timestamptz NOT NULL DEFAULT now(),  -- last entry into a Tenant
+  last_seen_at    timestamptz NOT NULL DEFAULT now(),  -- last use: entering a Tenant, a factor, a re-authentication
   idle_timeout_s  integer NOT NULL DEFAULT 1800,       -- sliding idle window: the loosest Policy served (docs/06 §4)
-  idle_expires_at timestamptz NOT NULL,       -- now + idle_timeout_s at each use
-  expires_at      timestamptz NOT NULL,       -- only grows (loosest absolute_lifetime served)
+  absolute_s      integer NOT NULL DEFAULT 43200,      -- absolute lifetime from auth_time: the loosest Policy served
+  idle_expires_at timestamptz NOT NULL,       -- now + idle_timeout_s at each use, never past expires_at
+  expires_at      timestamptz NOT NULL,       -- auth_time + absolute_s; only grows
   revoked_at      timestamptz,
   revoked_reason  text,
   created_at      timestamptz NOT NULL DEFAULT now()

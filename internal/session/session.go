@@ -29,14 +29,21 @@ var ErrNotFound = errors.New("session: not found or expired")
 
 // Default lifetimes (docs/06: session.idle_timeout 30m, absolute 12h),
 // used until the session enters a Tenant: then the effective Policy's apply
-// (Touch). MaxLifetime is the longest absolute lifetime a Policy may set
-// (docs/06 §5 bounds); the cookie lasts that long, so a session that grows
-// to a looser Policy keeps its cookie. The row decides validity.
+// (Touch). The bounds are a Policy's (docs/06 §5) and the row's CHECKs.
 const (
 	IdleTimeout      = 30 * time.Minute
 	AbsoluteLifetime = 12 * time.Hour
+	MinIdle          = time.Minute
+	MaxIdle          = 24 * time.Hour
+	MinLifetime      = 5 * time.Minute
 	MaxLifetime      = 30 * 24 * time.Hour
 )
+
+// lookupCacheTTL bounds how long Lookup caches a session it read from
+// PostgreSQL. A revocation deletes the cache entry, but a Lookup that read
+// the row just before can write it back afterwards: it is then believed
+// for at most this long.
+const lookupCacheTTL = time.Minute
 
 // Timeouts are an effective Policy's session.idle_timeout and
 // session.absolute_lifetime. Zero fields mean the defaults.
@@ -65,13 +72,9 @@ type Session struct {
 	ACR       string    `json:"acr"`
 	IdleUntil time.Time `json:"idle_until"`
 	ExpiresAt time.Time `json:"expires_at"`
-	LastSeen  time.Time `json:"last_seen"`  // when it last entered a Tenant (or changed factors)
+	LastSeen  time.Time `json:"last_seen"`  // its last use: entering a Tenant, a factor, a re-authentication
 	CreatedAt time.Time `json:"created_at"` // the sign-in that created it
 }
-
-// CookieExpires is when the session's cookie should expire: MaxLifetime
-// after the session began, see MaxLifetime.
-func (s Session) CookieExpires() time.Time { return s.CreatedAt.Add(MaxLifetime) }
 
 // New describes a session to create after a successful login.
 type New struct {
@@ -117,9 +120,10 @@ func (s *Store) Create(ctx context.Context, tx pgx.Tx, in New) (Session, string,
 	row, err := dbgen.New(tx).InsertSession(ctx, dbgen.InsertSessionParams{
 		ID: in.ID, TokenHash: tokenHash(token), AccountID: in.AccountID,
 		AuthTime: ts(in.AuthTime), Amr: in.AMR, Acr: in.ACR,
-		UserAgent: pgtype.Text{String: truncate(in.UserAgent, maxUserAgent), Valid: in.UserAgent != ""}, Ip: in.IP,
+		UserAgent: pgtype.Text{String: cleanUserAgent(in.UserAgent), Valid: in.UserAgent != ""}, Ip: in.IP,
 		DeviceLabel:  pgtype.Text{String: label, Valid: label != ""},
-		IdleTimeoutS: seconds(lt.Idle), IdleExpiresAt: ts(now.Add(min(lt.Idle, lt.Absolute))), ExpiresAt: ts(now.Add(lt.Absolute)),
+		IdleTimeoutS: lt.idleSeconds(), AbsoluteS: lt.absoluteSeconds(),
+		IdleExpiresAt: ts(now.Add(min(lt.Idle, lt.Absolute))), ExpiresAt: ts(in.AuthTime.Add(lt.Absolute)),
 	})
 	if err != nil {
 		return Session{}, "", fmt.Errorf("session: insert: %w", err)
@@ -148,12 +152,16 @@ func (s *Store) uncacheHash(ctx context.Context, hash []byte) {
 // Cache stores the session in Redis until its idle expiry. Best effort:
 // without the cache, Lookup reads PostgreSQL.
 func (s *Store) Cache(ctx context.Context, token string, sess Session) {
-	if s.rdb == nil {
+	s.cacheFor(ctx, token, sess, min(sess.IdleUntil.Sub(s.now()), sess.ExpiresAt.Sub(s.now())))
+}
+
+func (s *Store) cacheFor(ctx context.Context, token string, sess Session, ttl time.Duration) {
+	if s.rdb == nil || ttl <= 0 {
 		return
 	}
 	b, err := json.Marshal(sess)
 	if err == nil {
-		err = s.rdb.Set(ctx, cacheKey(token), b, min(sess.IdleUntil.Sub(s.now()), sess.ExpiresAt.Sub(s.now()))).Err()
+		err = s.rdb.Set(ctx, cacheKey(token), b, ttl).Err()
 	}
 	if err != nil {
 		slog.DebugContext(ctx, "session cache write failed", "err", err)
@@ -252,8 +260,9 @@ func (s *Store) Reauthenticate(ctx context.Context, sessionToken string, account
 }
 
 // Lookup returns the active session for a cookie token, or ErrNotFound.
-// It trusts the Redis copy until the idle expiry, so revoking a session
-// (M3) must delete its ses: key as well as mark the row.
+// It reads through the Redis cache: a copy it finds is trusted until the
+// idle expiry, so revoking a session must delete its ses: key as well as
+// mark the row; a row it reads is cached for lookupCacheTTL at most.
 func (s *Store) Lookup(ctx context.Context, token string) (Session, error) {
 	if token == "" {
 		return Session{}, ErrNotFound
@@ -281,6 +290,7 @@ func (s *Store) Lookup(ctx context.Context, token string) (Session, error) {
 	if err != nil {
 		return Session{}, fmt.Errorf("session: lookup: %w", err)
 	}
+	s.cacheFor(ctx, token, sess, min(lookupCacheTTL, sess.IdleUntil.Sub(s.now()), sess.ExpiresAt.Sub(s.now())))
 	return sess, nil
 }
 
@@ -291,10 +301,15 @@ func tokenHash(token string) []byte {
 
 func cacheKey(token string) string { return redis.SessionKey(hex.EncodeToString(tokenHash(token))) }
 
-// seconds converts a Policy duration (bounded by policy validation) to the
-// row's seconds, clamped to the column's range.
-func seconds(d time.Duration) int32 {
-	return int32(min(max(d, time.Minute), MaxLifetime) / time.Second) // #nosec G115 -- clamped to 30 days
+// idleSeconds and absoluteSeconds are the row's idle_timeout_s and
+// absolute_s, clamped to the columns' ranges (the Policy bounds, which
+// policy validation already enforces).
+func (l Timeouts) idleSeconds() int32 {
+	return int32(min(max(l.Idle, MinIdle), MaxIdle) / time.Second) // #nosec G115 -- at most 86400
+}
+
+func (l Timeouts) absoluteSeconds() int32 {
+	return int32(min(max(l.Absolute, MinLifetime), MaxLifetime) / time.Second) // #nosec G115 -- at most 30 days
 }
 
 func ts(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
