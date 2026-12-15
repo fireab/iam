@@ -113,6 +113,7 @@ func (l *Login) tenantSubmit(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		l.chooserError(w, r, err)
 	default:
+		extendCookie(w, r, next)
 		l.redirect(view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: id}, lc: l.localizer(r, nil)}, next.URL)
 	}
 }

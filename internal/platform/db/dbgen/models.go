@@ -509,6 +509,8 @@ type IamSession struct {
 	RevokedAt           pgtype.Timestamptz
 	RevokedReason       pgtype.Text
 	CreatedAt           pgtype.Timestamptz
+	IdleTimeoutS        int32
+	AbsoluteS           int32
 }
 
 type LastUsedTenant struct {

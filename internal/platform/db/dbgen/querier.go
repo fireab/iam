@@ -95,6 +95,9 @@ type Querier interface {
 	ListAccountIdentifiers(ctx context.Context, accountID uuid.UUID) ([]AccountIdentifier, error)
 	// An Account's Tenants (account scope; for the tenant chooser in F4).
 	ListAccountMemberships(ctx context.Context, accountID uuid.UUID) ([]ListAccountMembershipsRow, error)
+	// The device list (GET /me/sessions, docs/07): the Account's active
+	// sessions, most recently used first.
+	ListAccountSessions(ctx context.Context, accountID uuid.UUID) ([]IamSession, error)
 	ListActiveClientSecretHashes(ctx context.Context, clientID uuid.UUID) ([][]byte, error)
 	// One page of a chain in sequence order, for verification.
 	ListAuditChain(ctx context.Context, arg ListAuditChainParams) ([]AuditEvent, error)
@@ -149,8 +152,10 @@ type Querier interface {
 	PurgeProcessedOutbox(ctx context.Context, arg PurgeProcessedOutboxParams) (int64, error)
 	// The margin covers clock differences between app servers and the database.
 	PurgeUsedClientAssertions(ctx context.Context) (int64, error)
-	// A fresh primary authentication (Step-up rule 1): auth_time moves on. The
-	// factors stay: the session's other Grants keep the level they reached.
+	// A fresh primary authentication (Step-up rule 1): auth_time moves on, and
+	// with it the absolute end (counted from auth_time); the idle window starts
+	// over. The factors stay: the session's other Grants keep the level they
+	// reached.
 	ReauthenticateSession(ctx context.Context, arg ReauthenticateSessionParams) (IamSession, error)
 	RecordJobRun(ctx context.Context, name string) error
 	// Replaces the hash with one made under new parameters, only if the
@@ -175,10 +180,15 @@ type Querier interface {
 	SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantParams) error
 	// Only a verified Identifier can become primary.
 	SetPrimaryIdentifier(ctx context.Context, arg SetPrimaryIdentifierParams) (int64, error)
-	// Records the session's factors (Step-up, docs/06 §4). auth_time is the
-	// primary authentication's and stays.
+	// Records the session's factors (Step-up, docs/06 section 4). auth_time is the
+	// primary authentication's and stays. A use: the idle window starts over.
 	SetSessionFactors(ctx context.Context, arg SetSessionFactorsParams) (IamSession, error)
 	TouchGrant(ctx context.Context, id uuid.UUID) error
+	// The session entered a Tenant (the Step-up passed): it was used now, so
+	// its idle window starts over. The window and the absolute end grow to the
+	// Tenant's Policy if it is looser than what the row has, and never shrink:
+	// the session may still serve a looser Tenant (docs/06 section 4 "Session lifetimes").
+	TouchSession(ctx context.Context, arg TouchSessionParams) (IamSession, error)
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
 	UpdateTenantPolicy(ctx context.Context, arg UpdateTenantPolicyParams) (int32, error)

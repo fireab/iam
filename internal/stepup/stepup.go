@@ -60,6 +60,9 @@ type Input struct {
 
 	// The IAM Session.
 	AuthTime time.Time
+	// LastSeen is when the session last entered a Tenant (or changed its
+	// factors), before this request: the start of its idle time.
+	LastSeen time.Time
 	AMR      []string
 	// LoginKind is the Identifier kind the session signed in with.
 	LoginKind string
@@ -103,6 +106,18 @@ func Evaluate(in Input) (Step, bool) {
 	}
 	if maxAge != nil && in.AuthTime.Before(in.RequestStart) && in.Now.Sub(in.AuthTime) > *maxAge {
 		return Step{Kind: Reauthenticate, Supported: true}, true
+	}
+	// The session must also be within this Tenant's own session lifetimes
+	// (docs/06 §4 "Session lifetimes"): the IAM Session may be valid for a looser Tenant and
+	// still too old or too idle for this one. Signing in again (here,
+	// re-entering the password) starts both over.
+	if idle, absolute := p.Session.Lifetimes(); in.AuthTime.Before(in.RequestStart) {
+		if absolute > 0 && in.Now.Sub(in.AuthTime) > absolute {
+			return Step{Kind: Reauthenticate, Supported: true}, true
+		}
+		if idle > 0 && in.LastSeen.Before(in.RequestStart) && in.Now.Sub(in.LastSeen) > idle {
+			return Step{Kind: Reauthenticate, Supported: true}, true
+		}
 	}
 
 	// 2 and 3. Second factor, as strong as the Policy or the Client's

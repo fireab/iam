@@ -912,8 +912,10 @@ paths:
         order of docs/06 §4:
 
         1. `reauthenticate`: the session's `auth_time` is older than
-           `reauth.max_age` or the request's `max_age` (an authentication
-           done since the request began always counts as fresh); enter the
+           `reauth.max_age`, the request's `max_age` or the Tenant's
+           `session.absolute_lifetime`, or the session has been idle longer
+           than the Tenant's `session.idle_timeout` (an authentication done
+           since the request began always counts as fresh); enter the
            password again (`/login/stepup/password`).
         2. `mfa_prompt`: the Policy (or `acr_values=urn:iam:acr:mfa`)
            requires a second factor and the session has none; enter a TOTP

@@ -149,6 +149,10 @@ type Login struct {
 	ACR       string
 	// Actor is who signed in (IP, user agent) for the audit records.
 	Actor audit.Actor
+	// NewSession: the login signed in afresh, and its IAM Session is
+	// created only after CompleteLogin returns. Otherwise it reuses one
+	// that must still be active.
+	NewSession bool
 }
 
 // authRequests stores AuthRequests and authorization codes in Redis.

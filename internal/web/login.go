@@ -461,7 +461,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 	sessionID := uuid.Must(uuid.NewV7())
 	next, err := l.cfg.Requests.CompleteLogin(ctx, v.ar.ID, oidcprovider.Login{
 		Subject: identity.Subject(accountID), SessionID: sessionID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
-		Actor: actor,
+		Actor: actor, NewSession: true,
 	})
 	if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
 		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
@@ -483,7 +483,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 		var err error
 		sess, cookieValue, err = l.cfg.Sessions.Create(ctx, tx, session.New{
 			ID: sessionID, AccountID: accountID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
-			UserAgent: actor.UserAgent, IP: actor.IP,
+			UserAgent: actor.UserAgent, IP: actor.IP, Timeouts: next.SessionTimeouts,
 		})
 		if err != nil {
 			return err
@@ -528,9 +528,9 @@ func (l *Login) reuseSession(v view) bool {
 		}
 		return false
 	}
-	// max_age beyond the absolute session lifetime cannot be exceeded; the
+	// max_age beyond the longest session lifetime cannot be exceeded; the
 	// bound also keeps the conversion below in range.
-	if maxAge := v.ar.MaxAge; maxAge != nil && *maxAge < uint(session.AbsoluteLifetime/time.Second) &&
+	if maxAge := v.ar.MaxAge; maxAge != nil && *maxAge < uint(session.MaxLifetime/time.Second) &&
 		time.Since(sess.AuthTime) > time.Duration(*maxAge)*time.Second { // #nosec G115 -- bounded above
 		return false
 	}
@@ -578,11 +578,25 @@ func (l *Login) reuseSession(v view) bool {
 // continueLogin sends the browser on once the login is recorded and the
 // IAM Session exists: to the provider callback, or to the tenant chooser.
 func (l *Login) continueLogin(v view, next oidcprovider.Next) {
+	extendCookie(v.w, v.r, next)
 	if next.Step == oidcprovider.NextChooseTenant {
 		l.redirect(v, l.origin+tenantPath+"?authRequest="+url.QueryEscape(v.ar.ID))
 		return
 	}
 	l.redirect(v, next.URL)
+}
+
+// extendCookie moves the session cookie's expiry to the IAM Session's
+// absolute end when entering a Tenant may have grown it (docs/06 §4
+// "Session lifetimes"): the cookie never outlives the row by more than a
+// looser Policy allows, and never expires before it.
+func extendCookie(w http.ResponseWriter, r *http.Request, next oidcprovider.Next) {
+	if next.SessionExpires.IsZero() {
+		return
+	}
+	if c, err := r.Cookie(session.CookieName); err == nil && c.Value != "" {
+		http.SetCookie(w, session.Cookie(c.Value, next.SessionExpires))
+	}
 }
 
 // toClient sends the browser back to the Client with an OAuth error. The
