@@ -14,7 +14,7 @@ var now = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 // base is a password session that satisfies the defaults.
 func base() stepup.Input {
 	return stepup.Input{
-		Now: now, Policy: policy.Defaults(), AuthTime: now.Add(-time.Minute), AMR: []string{token.AMRPassword},
+		Now: now, Policy: policy.Defaults(), AuthTime: now.Add(-time.Minute), LastSeen: now.Add(-time.Minute), AMR: []string{token.AMRPassword},
 		LoginKind: "email", VerifiedKinds: []string{"email"}, PasswordLength: 19, ActiveSessions: -1,
 		RequestStart: now.Add(-10 * time.Second), // the session is older: reused
 	}
@@ -68,6 +68,26 @@ func TestEvaluate(t *testing.T) {
 		{"1: max_age=0 asks a reused session again", with(func(in *stepup.Input) {
 			in.MaxAge = ptr(time.Duration(0))
 		}), &stepup.Step{Kind: stepup.Reauthenticate, Supported: true}},
+
+		{"1: older than this Tenant's session.absolute_lifetime", with(func(in *stepup.Input) {
+			in.Policy.Session.AbsoluteLifetime = dur(time.Hour)
+			in.AuthTime = now.Add(-2 * time.Hour)
+			in.LastSeen = now.Add(-time.Minute)
+		}), &stepup.Step{Kind: stepup.Reauthenticate, Supported: true}},
+		{"1: idle longer than this Tenant's session.idle_timeout", with(func(in *stepup.Input) {
+			in.Policy.Session.IdleTimeout = dur(10 * time.Minute)
+			in.LastSeen = now.Add(-11 * time.Minute)
+		}), &stepup.Step{Kind: stepup.Reauthenticate, Supported: true}},
+		{"1: within this Tenant's session lifetimes", with(func(in *stepup.Input) {
+			in.Policy.Session.IdleTimeout = dur(10 * time.Minute)
+			in.LastSeen = now.Add(-9 * time.Minute)
+		}), nil},
+		{"1: a sign-in in this request meets the session lifetimes", with(func(in *stepup.Input) {
+			in.Policy.Session.AbsoluteLifetime = dur(5 * time.Minute)
+			in.Policy.Session.IdleTimeout = dur(time.Minute)
+			in.AuthTime = now.Add(-5 * time.Second)
+			in.LastSeen = now.Add(-5 * time.Second)
+		}), nil},
 
 		// Rule 2.
 		{"2: mfa any, TOTP enrolled: prompt", with(func(in *stepup.Input) {
@@ -171,3 +191,5 @@ func TestEvaluate(t *testing.T) {
 		})
 	}
 }
+
+func dur(d time.Duration) *policy.Duration { v := policy.Duration(d); return &v }

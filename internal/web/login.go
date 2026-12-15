@@ -483,7 +483,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 		var err error
 		sess, cookieValue, err = l.cfg.Sessions.Create(ctx, tx, session.New{
 			ID: sessionID, AccountID: accountID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
-			UserAgent: actor.UserAgent, IP: actor.IP,
+			UserAgent: actor.UserAgent, IP: actor.IP, Timeouts: next.SessionTimeouts,
 		})
 		if err != nil {
 			return err
@@ -507,7 +507,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 		return
 	}
 	l.cfg.Sessions.Cache(ctx, cookieValue, sess)
-	http.SetCookie(v.w, session.Cookie(cookieValue, sess.ExpiresAt))
+	http.SetCookie(v.w, session.Cookie(cookieValue, sess.CookieExpires()))
 	l.continueLogin(v, next)
 }
 
@@ -528,9 +528,9 @@ func (l *Login) reuseSession(v view) bool {
 		}
 		return false
 	}
-	// max_age beyond the absolute session lifetime cannot be exceeded; the
+	// max_age beyond the longest session lifetime cannot be exceeded; the
 	// bound also keeps the conversion below in range.
-	if maxAge := v.ar.MaxAge; maxAge != nil && *maxAge < uint(session.AbsoluteLifetime/time.Second) &&
+	if maxAge := v.ar.MaxAge; maxAge != nil && *maxAge < uint(session.MaxLifetime/time.Second) &&
 		time.Since(sess.AuthTime) > time.Duration(*maxAge)*time.Second { // #nosec G115 -- bounded above
 		return false
 	}

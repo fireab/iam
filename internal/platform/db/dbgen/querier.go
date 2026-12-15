@@ -95,6 +95,9 @@ type Querier interface {
 	ListAccountIdentifiers(ctx context.Context, accountID uuid.UUID) ([]AccountIdentifier, error)
 	// An Account's Tenants (account scope; for the tenant chooser in F4).
 	ListAccountMemberships(ctx context.Context, accountID uuid.UUID) ([]ListAccountMembershipsRow, error)
+	// The device list (GET /me/sessions, docs/07): the Account's active
+	// sessions, most recently used first.
+	ListAccountSessions(ctx context.Context, accountID uuid.UUID) ([]IamSession, error)
 	ListActiveClientSecretHashes(ctx context.Context, clientID uuid.UUID) ([][]byte, error)
 	// One page of a chain in sequence order, for verification.
 	ListAuditChain(ctx context.Context, arg ListAuditChainParams) ([]AuditEvent, error)
@@ -179,6 +182,11 @@ type Querier interface {
 	// primary authentication's and stays.
 	SetSessionFactors(ctx context.Context, arg SetSessionFactorsParams) (IamSession, error)
 	TouchGrant(ctx context.Context, id uuid.UUID) error
+	// The session entered a Tenant (the Step-up passed): it was used now, so
+	// its idle window starts over. The window and the absolute end grow to the
+	// Tenant's Policy if it is looser than what the row has, and never shrink:
+	// the session may still serve a looser Tenant (docs/06 §4 "Session lifetimes").
+	TouchSession(ctx context.Context, arg TouchSessionParams) (IamSession, error)
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
 	UpdateTenantPolicy(ctx context.Context, arg UpdateTenantPolicyParams) (int32, error)

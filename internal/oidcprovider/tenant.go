@@ -13,6 +13,7 @@ import (
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
 )
 
@@ -64,6 +65,9 @@ const (
 type Next struct {
 	Step NextStep
 	URL  string // for NextCallback, NextClient and NextStepUp
+	// SessionTimeouts are the effective Policy's session lifetimes, for
+	// NextCallback: a new login creates its IAM Session with them.
+	SessionTimeouts session.Timeouts
 }
 
 // CompleteLogin records a finished login on the AuthRequest, then resolves

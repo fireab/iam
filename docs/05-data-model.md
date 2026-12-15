@@ -401,15 +401,16 @@ CREATE TABLE iam_sessions (
   verified_identifiers uuid[] NOT NULL DEFAULT '{}',   -- verified during this session (Step-up)
   user_agent      text,
   ip              inet,
-  device_label    text,
-  last_seen_at    timestamptz NOT NULL DEFAULT now(),
-  idle_expires_at timestamptz NOT NULL,
-  expires_at      timestamptz NOT NULL,
+  device_label    text,                       -- "Firefox on Linux", from the User-Agent
+  last_seen_at    timestamptz NOT NULL DEFAULT now(),  -- last entry into a Tenant
+  idle_timeout_s  integer NOT NULL DEFAULT 1800,       -- sliding idle window: the loosest Policy served (docs/06 §4)
+  idle_expires_at timestamptz NOT NULL,       -- now + idle_timeout_s at each use
+  expires_at      timestamptz NOT NULL,       -- only grows (loosest absolute_lifetime served)
   revoked_at      timestamptz,
   revoked_reason  text,
   created_at      timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX ON iam_sessions (account_id) WHERE status = 'active';
+CREATE INDEX ON iam_sessions (account_id, last_seen_at DESC) WHERE status = 'active';  -- device list
 
 CREATE TABLE grants (
   id           uuid PRIMARY KEY,

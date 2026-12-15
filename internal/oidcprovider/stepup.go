@@ -17,6 +17,7 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
+	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/stepup"
 )
@@ -67,7 +68,9 @@ func (p *Provider) tenantSet(ctx context.Context, id string, tenantID uuid.UUID)
 	auth, err := p.storage.sessions.Get(ctx, ar.SessionID)
 	switch {
 	case errors.Is(err, session.ErrNotFound):
-		auth = session.Session{ID: ar.SessionID, AuthTime: ar.AuthTime, AMR: ar.AMR, ACR: ar.ACR}
+		// A new login: its session row is created once the login UI has
+		// the Next (with the lifetimes to create it with).
+		auth = session.Session{ID: ar.SessionID, AuthTime: ar.AuthTime, LastSeen: ar.AuthTime, AMR: ar.AMR, ACR: ar.ACR}
 	case err != nil:
 		return Next{}, err
 	}
@@ -75,16 +78,16 @@ func (p *Provider) tenantSet(ctx context.Context, id string, tenantID uuid.UUID)
 	if err != nil {
 		return Next{}, fmt.Errorf("oidcprovider: auth request subject: %w", err)
 	}
-	step, need, err := p.evaluate(ctx, ar, accountID, auth)
+	d, err := p.evaluate(ctx, ar, accountID, auth)
 	if err != nil {
 		return Next{}, err
 	}
-	if need && step.Supported && !slices.Contains(ar.Prompt, oidc.PromptNone) {
+	if d.need && d.step.Supported && !slices.Contains(ar.Prompt, oidc.PromptNone) {
 		// Audited once per request, here; the Step-up page re-evaluates on
 		// every view and form without writing.
-		p.recordStepUp(ctx, ar, accountID, actionStepUpRequired, step)
+		p.recordStepUp(ctx, ar, accountID, actionStepUpRequired, d.step)
 	}
-	return p.nextFor(ctx, ar, accountID, auth, step, need)
+	return p.nextFor(ctx, ar, accountID, auth, d)
 }
 
 // StepUp re-evaluates a request waiting for its Step-up against the
@@ -110,12 +113,12 @@ func (p *Provider) StepUp(ctx context.Context, id string, sessionID uuid.UUID) (
 	if err != nil {
 		return StepUp{}, err
 	}
-	step, need, err := p.evaluate(ctx, ar, accountID, sess)
+	d, err := p.evaluate(ctx, ar, accountID, sess)
 	if err != nil {
 		return StepUp{}, err
 	}
-	out := StepUp{ID: ar.ID, ClientID: ar.ClientID, UILocales: ar.UILocales, AccountID: accountID, Step: step}
-	next, err := p.nextFor(ctx, ar, accountID, sess, step, need)
+	out := StepUp{ID: ar.ID, ClientID: ar.ClientID, UILocales: ar.UILocales, AccountID: accountID, Step: d.step}
+	next, err := p.nextFor(ctx, ar, accountID, sess, d)
 	if err != nil {
 		return StepUp{}, err
 	}
@@ -125,17 +128,44 @@ func (p *Provider) StepUp(ctx context.Context, id string, sessionID uuid.UUID) (
 	return out, nil
 }
 
+// decision is the Step-up result for a request, with the session
+// lifetimes of the effective Policy it was decided under.
+type decision struct {
+	step     stepup.Step
+	need     bool
+	timeouts session.Timeouts
+}
+
 // nextFor turns a Step-up decision into where the browser goes: the
 // callback when nothing is needed (recording the session's authentication
-// on the request), the Step-up page for a step the IAM can run, else the
-// Client with an error (audited as login.step_up_denied; the request ends,
-// so once).
-func (p *Provider) nextFor(ctx context.Context, ar *authRequest, accountID uuid.UUID, sess session.Session, step stepup.Step, need bool) (Next, error) {
-	if !need {
+// on the request and that the session was used in this Tenant), the
+// Step-up page for a step the IAM can run, else the Client with an error
+// (audited as login.step_up_denied; the request ends, so once).
+func (p *Provider) nextFor(ctx context.Context, ar *authRequest, accountID uuid.UUID, sess session.Session, d decision) (Next, error) {
+	step := d.step
+	if !d.need {
+		// The session entered the Tenant: its idle time starts over and its
+		// lifetimes grow to this Policy's (docs/06 §4 "Session lifetimes"). Only now, after
+		// the checks: touching first would hide the idle time from the
+		// Step-up page's re-evaluation. A new login has no row yet; it is
+		// created with Next.SessionTimeouts.
+		if !sess.CreatedAt.IsZero() {
+			touched, err := p.storage.sessions.Touch(ctx, sess.ID, d.timeouts)
+			if errors.Is(err, session.ErrNotFound) {
+				return Next{}, ErrLoginRequestNotFound // ended meanwhile (logout, revocation)
+			}
+			if err != nil {
+				return Next{}, err
+			}
+			sess = touched
+		}
 		if err := p.storage.requests.steppedUp(ctx, ar.ID, sess); err != nil {
 			return Next{}, loginGone(err)
 		}
-		return Next{Step: NextCallback, URL: op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), ar.ID)}, nil
+		return Next{
+			Step: NextCallback, URL: op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), ar.ID),
+			SessionTimeouts: d.timeouts,
+		}, nil
 	}
 	promptNone := slices.Contains(ar.Prompt, oidc.PromptNone)
 	if !step.Supported || promptNone {
@@ -152,24 +182,24 @@ func (p *Provider) nextFor(ctx context.Context, ar *authRequest, accountID uuid.
 
 // evaluate gathers the Step-up inputs (docs/06 §4) for the request and the
 // session's authentication, and decides.
-func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid.UUID, sess session.Session) (stepup.Step, bool, error) {
+func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid.UUID, sess session.Session) (decision, error) {
 	c, err := p.storage.registry.Get(ctx, ar.ClientID)
 	if err != nil {
-		return stepup.Step{}, false, fmt.Errorf("oidcprovider: get client: %w", err)
+		return decision{}, fmt.Errorf("oidcprovider: get client: %w", err)
 	}
 	pol, err := p.storage.policies.Effective(ctx, ar.TenantID, c.ID)
 	if err != nil {
-		return stepup.Step{}, false, fmt.Errorf("oidcprovider: effective policy: %w", err)
+		return decision{}, fmt.Errorf("oidcprovider: effective policy: %w", err)
 	}
 	in := stepup.Input{
-		Now: time.Now(), Policy: pol, AuthTime: sess.AuthTime, AMR: sess.AMR,
+		Now: time.Now(), Policy: pol, AuthTime: sess.AuthTime, LastSeen: sess.LastSeen, AMR: sess.AMR,
 		LoginKind: string(identity.KindEmail), // the only Identifier that signs in so far
 		ACRValues: ar.ACRValues, RequestStart: ar.CreatedAt,
 		// Session limits (rule 7) are enforced at Grant creation by their
 		// own ticket (123ru7v3chx); the decision is in stepup.Evaluate.
 		ActiveSessions: -1,
 	}
-	if ar.MaxAge != nil && *ar.MaxAge < uint(session.AbsoluteLifetime/time.Second) {
+	if ar.MaxAge != nil && *ar.MaxAge < uint(session.MaxLifetime/time.Second) {
 		d := time.Duration(*ar.MaxAge) * time.Second // #nosec G115 -- bounded above
 		in.MaxAge = &d
 	}
@@ -199,10 +229,24 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 		return nil
 	})
 	if err != nil {
-		return stepup.Step{}, false, fmt.Errorf("oidcprovider: step-up inputs: %w", err)
+		return decision{}, fmt.Errorf("oidcprovider: step-up inputs: %w", err)
 	}
 	step, need := stepup.Evaluate(in)
-	return step, need, nil
+	return decision{step: step, need: need, timeouts: sessionTimeouts(pol)}, nil
+}
+
+// sessionTimeouts are an effective Policy's session lifetimes.
+func sessionTimeouts(pol policy.Policy) session.Timeouts {
+	var lt session.Timeouts
+	if s := pol.Session; s != nil {
+		if s.IdleTimeout != nil {
+			lt.Idle = s.IdleTimeout.D()
+		}
+		if s.AbsoluteLifetime != nil {
+			lt.Absolute = s.AbsoluteLifetime.D()
+		}
+	}
+	return lt
 }
 
 // recordStepUp audits a Step-up the session needs, or one refused, on the

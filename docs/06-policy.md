@@ -99,6 +99,16 @@ All the results are recorded on the IAM Session (`amr`, `acr`, `auth_time`, `ver
 - **Audit.** These events go on the Tenant's chain, both best effort: `login.step_up_required`, written once per request when the first decision is made (the Step-up page re-evaluates on every view without writing), and `login.step_up_denied`. A re-authentication is audited as `login.reauthenticated` on the Account's chain, in the same transaction as the session update. Factor events come from `internal/mfa`, and a password change is `credential.changed`.
 - **Not in this ticket.** `verified_in_session` is not written yet, because no Identifier is verified during a Step-up (rules 4 and 5 are refused). The pages are plain HTML forms like the rest of the login UI, which uses no htmx yet. After the Step-up the flow continues at the code callback, because Consent does not exist yet.
 
+### Session lifetimes (decided in 123ru7v3chv)
+
+An IAM Session is one browser's sign-in, shared by every Tenant the Account enters there, but `session.idle_timeout` and `session.absolute_lifetime` are set per Tenant (and Client). So:
+
+- **Each Tenant's own limits** are checked by the Step-up engine when the session enters that Tenant, next to rule 1: a session whose `auth_time` is older than the Tenant's `absolute_lifetime`, or that has not been used for longer than its `idle_timeout`, must sign in again there (re-enter the password, which starts both over). A sign-in during the same request always counts. "Used" means the session last entered a Tenant (or changed its factors), in any Tenant: idle time belongs to the browser, not to one Tenant.
+- **The session row** is valid as long as the loosest Policy it has served allows. A new sign-in creates it with the effective Policy's lifetimes, or the defaults (30 min idle, 12 h absolute) when the Tenant is chosen afterwards. Each time the session enters a Tenant (after the Step-up passed), `last_seen_at` becomes now, the idle window (`idle_timeout_s`, `idle_expires_at`) starts over, and the window and `expires_at` grow to that Tenant's Policy if it is looser. They never shrink, and the idle window never runs past `expires_at`. An idle or expired row is gone for every Tenant: the next sign-in creates a new session.
+- **The cookie** expires 30 days (the longest absolute lifetime a Policy may set) after the sign-in, so a session that grows keeps it; the row alone decides whether it is valid.
+- **Refresh tokens** keep their own lifetimes (`tokens.*`, §5 Details); with `offline_access` they outlive the browser session (docs/04 F5). Refreshing does not touch the IAM Session.
+- **Device list.** `session.Store.Devices` lists an Account's active sessions with their device label (browser and system, guessed from the User-Agent), user agent, IP, and last use, most recent first, read from PostgreSQL. It is what `GET /api/v1/me/sessions` (docs/07) returns once the Management API exists (M5): the endpoint itself is not in this ticket.
+
 ## 5. Caching and changes
 
 - The effective policy for each *(tenant, client)* is cached in Redis with key `pol:{tenant}:{client}:{policy_version}`, and the cached entry is dropped whenever the policy version is bumped.
