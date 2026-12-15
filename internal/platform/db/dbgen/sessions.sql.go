@@ -52,6 +52,36 @@ func (q *Queries) EndSessions(ctx context.Context, arg EndSessionsParams) ([]End
 	return items, nil
 }
 
+const getActiveSession = `-- name: GetActiveSession :one
+SELECT id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at FROM iam_sessions
+WHERE id = $1 AND status = 'active' AND idle_expires_at > now() AND expires_at > now()
+`
+
+func (q *Queries) GetActiveSession(ctx context.Context, id uuid.UUID) (IamSession, error) {
+	row := q.db.QueryRow(ctx, getActiveSession, id)
+	var i IamSession
+	err := row.Scan(
+		&i.ID,
+		&i.TokenHash,
+		&i.AccountID,
+		&i.Status,
+		&i.AuthTime,
+		&i.Amr,
+		&i.Acr,
+		&i.VerifiedIdentifiers,
+		&i.UserAgent,
+		&i.Ip,
+		&i.DeviceLabel,
+		&i.LastSeenAt,
+		&i.IdleExpiresAt,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.RevokedReason,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getActiveSessionByTokenHash = `-- name: GetActiveSessionByTokenHash :one
 SELECT id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at FROM iam_sessions
 WHERE token_hash = $1 AND status = 'active'
@@ -165,6 +195,54 @@ type LockActiveSessionOfAccountParams struct {
 // apply one after the other, each on the other's amr.
 func (q *Queries) LockActiveSessionOfAccount(ctx context.Context, arg LockActiveSessionOfAccountParams) (IamSession, error) {
 	row := q.db.QueryRow(ctx, lockActiveSessionOfAccount, arg.TokenHash, arg.AccountID)
+	var i IamSession
+	err := row.Scan(
+		&i.ID,
+		&i.TokenHash,
+		&i.AccountID,
+		&i.Status,
+		&i.AuthTime,
+		&i.Amr,
+		&i.Acr,
+		&i.VerifiedIdentifiers,
+		&i.UserAgent,
+		&i.Ip,
+		&i.DeviceLabel,
+		&i.LastSeenAt,
+		&i.IdleExpiresAt,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.RevokedReason,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const reauthenticateSession = `-- name: ReauthenticateSession :one
+UPDATE iam_sessions SET auth_time = $1, amr = $2, acr = $3, last_seen_at = now()
+WHERE token_hash = $4 AND account_id = $5 AND status = 'active'
+  AND idle_expires_at > now() AND expires_at > now()
+RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at
+`
+
+type ReauthenticateSessionParams struct {
+	AuthTime  pgtype.Timestamptz
+	Amr       []string
+	Acr       string
+	TokenHash []byte
+	AccountID uuid.UUID
+}
+
+// A fresh primary authentication (Step-up rule 1): auth_time moves to now
+// and the factors start over from the password.
+func (q *Queries) ReauthenticateSession(ctx context.Context, arg ReauthenticateSessionParams) (IamSession, error) {
+	row := q.db.QueryRow(ctx, reauthenticateSession,
+		arg.AuthTime,
+		arg.Amr,
+		arg.Acr,
+		arg.TokenHash,
+		arg.AccountID,
+	)
 	var i IamSession
 	err := row.Scan(
 		&i.ID,

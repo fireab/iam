@@ -79,6 +79,19 @@ func TestAuthRequestLifecycle(t *testing.T) {
 	if err := s.setTenant(ctx, ar.ID, uuid.New()); !errors.Is(err, errAlreadyCompleted) {
 		t.Fatalf("tenant set twice: %v", err)
 	}
+	// Tenant resolved, but no code until the session meets its Policy.
+	if err := s.saveCode(ctx, ar.ID, "code-0"); !errors.Is(err, errNotDone) {
+		t.Fatalf("code before step-up: %v", err)
+	}
+	if err := s.steppedUp(ctx, ar.ID, uuid.New(), time.Now(), []string{"pwd"}, "urn:iam:acr:pwd"); !errors.Is(err, errNotDone) {
+		t.Fatalf("step-up of another session: %v", err)
+	}
+	if err := s.steppedUp(ctx, ar.ID, login.SessionID, time.Now(), []string{"pwd", "otp"}, "urn:iam:acr:mfa"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.steppedUp(ctx, ar.ID, login.SessionID, time.Now(), nil, ""); !errors.Is(err, errAlreadyCompleted) {
+		t.Fatalf("step-up recorded twice: %v", err)
+	}
 	if _, err := s.abandon(ctx, ar.ID, (*authRequest).Done); !errors.Is(err, errAlreadyCompleted) {
 		t.Fatalf("abandon a request with its tenant: %v", err)
 	}
@@ -106,7 +119,7 @@ func TestAuthRequestLifecycle(t *testing.T) {
 
 	// The code works once.
 	byCode, err := s.byCode(ctx, "code-1")
-	if err != nil || byCode.Subject != "acc-1" || byCode.ClientID != "sample-spa" || byCode.TenantID != tenantID {
+	if err != nil || byCode.Subject != "acc-1" || byCode.ClientID != "sample-spa" || byCode.TenantID != tenantID || byCode.ACR != "urn:iam:acr:mfa" {
 		t.Fatalf("by code = %+v, %v", byCode, err)
 	}
 	if _, err := s.byCode(ctx, "code-1"); !errors.Is(err, errCodeNotFound) {
@@ -131,10 +144,14 @@ func TestCodeNeverExtendsTheRequest(t *testing.T) {
 	ar, _ := s.create(ctx, sampleRequest(), "", "")
 	// Ten seconds left of the request's ten minutes.
 	rdb.Expire(ctx, redis.AuthRequestKey(ar.ID), 10*time.Second)
-	if _, err := s.complete(ctx, ar.ID, Login{SessionID: uuid.New(), Subject: "acc-1"}); err != nil {
+	sid := uuid.New()
+	if _, err := s.complete(ctx, ar.ID, Login{SessionID: sid, Subject: "acc-1"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.setTenant(ctx, ar.ID, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.steppedUp(ctx, ar.ID, sid, time.Now(), []string{"pwd"}, "urn:iam:acr:pwd"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.saveCode(ctx, ar.ID, "late-code"); err != nil {
@@ -161,8 +178,10 @@ func TestAuthRequestAndCodeExpire(t *testing.T) {
 	}
 
 	ar2, _ := s.create(ctx, sampleRequest(), "", "")
-	_, _ = s.complete(ctx, ar2.ID, Login{SessionID: uuid.New(), Subject: "acc-1"})
+	sid := uuid.New()
+	_, _ = s.complete(ctx, ar2.ID, Login{SessionID: sid, Subject: "acc-1"})
 	_ = s.setTenant(ctx, ar2.ID, uuid.New())
+	_ = s.steppedUp(ctx, ar2.ID, sid, time.Now(), []string{"pwd"}, "urn:iam:acr:pwd")
 	if err := s.saveCode(ctx, ar2.ID, "code-x"); err != nil {
 		t.Fatal(err)
 	}

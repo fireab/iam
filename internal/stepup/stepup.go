@@ -1,0 +1,205 @@
+// Package stepup decides what extra authentication or enrollment an IAM
+// Session needs before it may enter a Tenant with a Client (docs/06 §4,
+// docs/04 F2, ADR 0002): a Tenant's Policy is enforced as a Step-up when the
+// Account enters, never by changing its Credentials. Evaluate is a pure
+// function of the effective Policy, the session and the Account's factors;
+// the provider gathers the inputs and the login UI runs the step.
+package stepup
+
+import (
+	"slices"
+	"time"
+
+	"github.com/fireab/iam/internal/policy"
+	"github.com/fireab/iam/internal/token"
+)
+
+// Kind is the step the session needs next.
+type Kind string
+
+// The steps, in evaluation order (docs/06 §4).
+const (
+	// Reauthenticate: the primary authentication is too old (rule 1).
+	Reauthenticate Kind = "reauthenticate"
+	// MFAPrompt: enter a second factor the Account has (rule 2).
+	MFAPrompt Kind = "mfa_prompt"
+	// MFAEnroll: the Account has no allowed second factor; enroll one (rule 2).
+	MFAEnroll Kind = "mfa_enroll"
+	// Passkey: a phishing-resistant factor is required (rule 3).
+	Passkey Kind = "passkey"
+	// VerifyIdentifier: a required Identifier kind is not verified (rule 4).
+	VerifyIdentifier Kind = "verify_identifier"
+	// LoginIdentifier: the session signed in with an Identifier kind the
+	// Policy does not allow for login; verify an allowed one (rule 5).
+	LoginIdentifier Kind = "login_identifier"
+	// ChangePassword: the password is shorter than the minimum (rule 6).
+	ChangePassword Kind = "change_password"
+	// SessionLimit: too many active sessions (rule 7, F11).
+	SessionLimit Kind = "session_limit"
+)
+
+// Step is what the session must do next.
+type Step struct {
+	Kind Kind
+	// Supported is false for a step the IAM cannot run yet (passkeys, phone
+	// verification): the login is refused instead of prompted.
+	Supported bool
+	// IdentifierKind is the Identifier kind to verify (VerifyIdentifier),
+	// or an allowed one (LoginIdentifier).
+	IdentifierKind string
+	// MinLength is the required password length (ChangePassword).
+	MinLength int
+	// OnLimit is what happens at the session limit (SessionLimit).
+	OnLimit string
+}
+
+// Input is everything Evaluate looks at.
+type Input struct {
+	Now    time.Time
+	Policy policy.Policy // effective: every setting filled (policy.Defaults underneath)
+
+	// The IAM Session.
+	AuthTime time.Time
+	AMR      []string
+	// LoginKind is the Identifier kind the session signed in with.
+	LoginKind string
+
+	// The authorization request.
+	MaxAge    *time.Duration // max_age, if sent
+	ACRValues []string       // acr_values, if sent
+
+	// The Account.
+	HasTOTP        bool
+	VerifiedKinds  []string // Identifier kinds with a verified Identifier
+	PasswordLength int      // length at set time; 0: no password
+	// ActiveSessions is the number of active IAM Sessions holding Grants in
+	// the scope of session.max_active, this one included; -1 skips rule 7.
+	ActiveSessions int
+}
+
+// factorOf maps a second-factor amr value to the policy factor it is.
+var factorOf = map[string]string{
+	token.AMRTOTP: "totp", token.AMRSMS: "sms",
+	token.AMRHardwareKey: "passkey", token.AMRSoftwareKey: "passkey",
+}
+
+// Evaluate returns the first step the session still needs, in the order of
+// docs/06 §4, or false when it may enter. A step the session already did
+// (recorded in its amr and auth_time) is not asked again, so one Step-up
+// satisfies every Tenant with the same or weaker rules.
+func Evaluate(in Input) (Step, bool) {
+	p := in.Policy
+
+	// 1. The primary authentication must be recent enough.
+	maxAge := in.MaxAge
+	if p.Reauth != nil && p.Reauth.MaxAge != nil {
+		if d := p.Reauth.MaxAge.D(); maxAge == nil || d < *maxAge {
+			maxAge = &d
+		}
+	}
+	if maxAge != nil && in.Now.Sub(in.AuthTime) > *maxAge {
+		return Step{Kind: Reauthenticate, Supported: true}, true
+	}
+
+	// 2 and 3. Second factor, as strong as the Policy or the Client's
+	// acr_values ask (the stronger of the two).
+	level := policy.MFANone
+	if p.MFA != nil && p.MFA.Required != nil {
+		level = *p.MFA.Required
+	}
+	switch {
+	case slices.Contains(in.ACRValues, token.ACRPhishingResistant):
+		level = policy.MFAPhishingResistant
+	case slices.Contains(in.ACRValues, token.ACRMFA) && level == policy.MFANone:
+		level = policy.MFAAny
+	}
+	var allowed []string
+	if p.MFA != nil {
+		allowed = p.MFA.AllowedFactors
+	}
+	switch level {
+	case policy.MFAPhishingResistant:
+		if !hasFactor(in.AMR, allowed, "passkey") {
+			return Step{Kind: Passkey}, true // passkeys arrive in their own ticket
+		}
+	case policy.MFAAny:
+		if !hasSecondFactor(in.AMR, allowed) {
+			return mfaStep(in, allowed), true
+		}
+	}
+
+	// 4. Every required Identifier kind verified on the Account.
+	if p.Identifiers != nil {
+		for _, kind := range p.Identifiers.Required {
+			if !slices.Contains(in.VerifiedKinds, kind) {
+				// Not run yet: signing in already needs a verified email,
+				// and phone verification arrives with SMS.
+				return Step{Kind: VerifyIdentifier, IdentifierKind: kind}, true
+			}
+		}
+		// 5. Signed in with an Identifier kind allowed for login.
+		if in.LoginKind != "" && !slices.Contains(p.Identifiers.AllowedForLogin, in.LoginKind) {
+			kind := ""
+			if len(p.Identifiers.AllowedForLogin) > 0 {
+				kind = p.Identifiers.AllowedForLogin[0]
+			}
+			return Step{Kind: LoginIdentifier, IdentifierKind: kind}, true // only email signs in so far
+		}
+	}
+
+	// 6. A password set before the minimum grew.
+	if p.Password != nil && p.Password.MinLength != nil && in.PasswordLength > 0 && in.PasswordLength < *p.Password.MinLength {
+		return Step{Kind: ChangePassword, MinLength: *p.Password.MinLength, Supported: true}, true
+	}
+
+	// 7. Session limit (F11).
+	if p.Session != nil && p.Session.MaxActive != nil && in.ActiveSessions > *p.Session.MaxActive {
+		onLimit := policy.OnLimitEvictOldest
+		if p.Session.OnLimit != nil {
+			onLimit = *p.Session.OnLimit
+		}
+		return Step{Kind: SessionLimit, OnLimit: onLimit, Supported: true}, true
+	}
+	return Step{}, false
+}
+
+// mfaStep is rule 2's step: prompt for a factor the Account has, else
+// force enrollment. Only TOTP can be prompted for or enrolled so far.
+func mfaStep(in Input, allowed []string) Step {
+	totp := slices.Contains(allowed, "totp")
+	switch {
+	case totp && in.HasTOTP:
+		return Step{Kind: MFAPrompt, Supported: true}
+	case totp:
+		return Step{Kind: MFAEnroll, Supported: true}
+	default: // passkey or SMS only
+		return Step{Kind: MFAEnroll}
+	}
+}
+
+// hasSecondFactor reports whether the amr holds a second factor the Policy
+// allows. A recovery code stands in for the factor it backs up, so it
+// counts whatever factors are allowed.
+func hasSecondFactor(amr, allowed []string) bool {
+	if slices.Contains(amr, token.AMRRecoveryCode) {
+		return true
+	}
+	for _, m := range amr {
+		if f, ok := factorOf[m]; ok && slices.Contains(allowed, f) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasFactor(amr, allowed []string, factor string) bool {
+	if !slices.Contains(allowed, factor) {
+		return false
+	}
+	for _, m := range amr {
+		if factorOf[m] == factor {
+			return true
+		}
+	}
+	return false
+}

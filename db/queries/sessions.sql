@@ -32,3 +32,15 @@ FOR UPDATE;
 UPDATE iam_sessions SET amr = @amr, acr = @acr, last_seen_at = now()
 WHERE id = @id
 RETURNING *;
+
+-- name: GetActiveSession :one
+SELECT * FROM iam_sessions
+WHERE id = @id AND status = 'active' AND idle_expires_at > now() AND expires_at > now();
+
+-- name: ReauthenticateSession :one
+-- A fresh primary authentication (Step-up rule 1): auth_time moves to now
+-- and the factors start over from the password.
+UPDATE iam_sessions SET auth_time = @auth_time, amr = @amr, acr = @acr, last_seen_at = now()
+WHERE token_hash = @token_hash AND account_id = @account_id AND status = 'active'
+  AND idle_expires_at > now() AND expires_at > now()
+RETURNING *;

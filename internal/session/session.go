@@ -94,6 +94,19 @@ func (s *Store) Create(ctx context.Context, tx pgx.Tx, in New) (Session, string,
 	return fromRow(row), token, nil
 }
 
+// uncache drops a session's cache entry after its row changed; the next
+// Lookup reads the row. Rewriting it instead could race with another
+// change and leave the older state cached.
+func (s *Store) uncache(ctx context.Context, sessionToken string) {
+	if s.rdb == nil {
+		return
+	}
+	if err := s.rdb.Del(ctx, cacheKey(sessionToken)).Err(); err != nil {
+		// A stale entry lasts until its idle expiry at most.
+		slog.WarnContext(ctx, "session cache delete failed", "err", err)
+	}
+}
+
 // Cache stores the session in Redis until its idle expiry. Best effort:
 // without the cache, Lookup reads PostgreSQL.
 func (s *Store) Cache(ctx context.Context, token string, sess Session) {
@@ -150,12 +163,51 @@ func (s *Store) AddFactor(ctx context.Context, sessionToken string, accountID uu
 	if err != nil {
 		return Session{}, fmt.Errorf("session: add factor: %w", err)
 	}
-	if s.rdb != nil {
-		if err := s.rdb.Del(ctx, cacheKey(sessionToken)).Err(); err != nil {
-			// A stale entry only under-reports factors, until its idle expiry.
-			slog.WarnContext(ctx, "session cache delete failed", "err", err)
-		}
+	s.uncache(ctx, sessionToken)
+	return sess, nil
+}
+
+// Get returns the active session with this ID, read from PostgreSQL (the
+// provider knows sessions by ID, not by cookie token), or ErrNotFound.
+func (s *Store) Get(ctx context.Context, id uuid.UUID) (Session, error) {
+	var sess Session
+	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		row, err := dbgen.New(tx).GetActiveSession(ctx, id)
+		sess = fromRow(row)
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Session{}, ErrNotFound
 	}
+	if err != nil {
+		return Session{}, fmt.Errorf("session: get: %w", err)
+	}
+	return sess, nil
+}
+
+// Reauthenticate records a fresh password authentication of accountID in
+// the session of a cookie token (Step-up rule 1, docs/06 §4): auth_time
+// becomes at and the factors start over from the password, so a second
+// factor older than the re-authentication is asked again if the Policy
+// needs one. The caller must have checked the password. The cache entry is
+// dropped.
+func (s *Store) Reauthenticate(ctx context.Context, sessionToken string, accountID uuid.UUID, at time.Time) (Session, error) {
+	var sess Session
+	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		row, err := dbgen.New(tx).ReauthenticateSession(ctx, dbgen.ReauthenticateSessionParams{
+			AuthTime: ts(at), Amr: []string{token.AMRPassword}, Acr: token.ACRPassword,
+			TokenHash: tokenHash(sessionToken), AccountID: accountID,
+		})
+		sess = fromRow(row)
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Session{}, ErrNotFound
+	}
+	if err != nil {
+		return Session{}, fmt.Errorf("session: reauthenticate: %w", err)
+	}
+	s.uncache(ctx, sessionToken)
 	return sess, nil
 }
 

@@ -85,6 +85,18 @@ At each `/oauth/authorize` (and at a tenant switch), with *S* = the IAM Session 
 
 All the results are recorded on the IAM Session (`amr`, `acr`, `auth_time`, `verified_in_session`), so one Step-up satisfies every Tenant with the same or weaker rules.
 
+### Details (decided in 123ru7v3chj)
+
+- **Where.** `stepup.Evaluate` is a pure function of the effective policy, the session (`auth_time`, `amr`), the request (`max_age`, `acr_values`) and the Account's factors. The provider runs it each time an Active Tenant is set (login, tenant chooser, session reuse, tenant switch), before a code can be issued: an AuthRequest is `Done` only once its session meets the policy. A reused session is read from PostgreSQL, because its factors may have changed in another tab.
+- **Second factor.** A factor counts only if `mfa.allowed_factors` allows it (`otp` is TOTP, `sms` is SMS, `hwk`/`swk` are passkeys). A recovery code (`rc`) backs up the Account's factor, so it counts for `any` whatever factors are allowed, but never for `phishing_resistant`. With TOTP allowed, an Account that has TOTP is prompted for it; one without it must enroll (QR code, then a code from the app; the confirmed enrollment also counts as this session's factor). Forced enrollment is what the ticket asks for: an Account with only a password and no factor enrolls its first one at that point.
+- **`acr_values`.** These are honoured as a minimum: `urn:iam:acr:mfa` asks for `any` where the policy asks less, and `urn:iam:acr:phr` asks for `phishing_resistant`.
+- **Re-authentication (rule 1).** The tighter of `reauth.max_age` and the request's `max_age` applies. Re-entering the password moves `auth_time` to now and starts the factors over from `pwd`, so a second factor older than the re-authentication is asked again if needed.
+- **Steps the IAM cannot run yet are refused, not skipped.** These are a passkey (rule 3), and phone verification or a phone-only `allowed_for_login` (rules 4 and 5). The request ends with `access_denied`, audited as `login.step_up_denied`. A required email is never prompted, since signing in already needs a verified email. Passkeys and SMS arrive with their own tickets.
+- **Rule 7.** `Evaluate` includes the session-limit decision (`max_active`, `on_limit`), but the provider skips it for now: it is enforced at Grant creation by the session-limits ticket (123ru7v3chx), as F11 says.
+- **`prompt=none`.** Any needed step ends the request with `interaction_required`.
+- **Tokens.** When the Step-up is done, the session's `auth_time`, `amr` and `acr` are copied to the AuthRequest. The code exchange then issues them, and a refresh reads them from the session.
+- **Audit.** These events go on the Tenant's chain: `login.step_up_required` (best effort) and `login.step_up_denied`. A re-authentication is audited as `login.reauthenticated`. Factor events come from `internal/mfa`, and a password change is `credential.changed`.
+
 ## 5. Caching and changes
 
 - The effective policy for each *(tenant, client)* is cached in Redis with key `pol:{tenant}:{client}:{policy_version}`, and the cached entry is dropped whenever the policy version is bumped.

@@ -51,8 +51,8 @@ paths:
         `response_modes_supported` is `["query"]`, `grant_types_supported` is
         `authorization_code` and `refresh_token`, PKCE method `S256` only,
         no request objects, `claims_supported` listing every claim we issue,
-        `acr_values_supported` the levels a login can reach today
-        (`urn:iam:acr:pwd`).
+        `acr_values_supported` the levels a login can reach
+        (`urn:iam:acr:pwd`, `urn:iam:acr:mfa`, `urn:iam:acr:phr`).
         Revocation and end session are advertised; introspection (planned,
         opt-in per Client) is left out.
       x-status: implemented
@@ -82,7 +82,7 @@ paths:
                 subject_types_supported: [public]
                 request_parameter_supported: false
                 request_uri_parameter_supported: false
-                acr_values_supported: ["urn:iam:acr:pwd"]
+                acr_values_supported: ["urn:iam:acr:pwd", "urn:iam:acr:mfa", "urn:iam:acr:phr"]
   /.well-known/oauth-authorization-server:
     get:
       tags: [Discovery]
@@ -207,10 +207,15 @@ paths:
           example: en am
         - name: acr_values
           in: query
-          description: Requested assurance levels; advisory. M1 logins are `urn:iam:acr:pwd`, returned as `acr`.
+          description: |
+            Requested assurance levels, honoured as a minimum: `urn:iam:acr:mfa`
+            makes the Step-up require a second factor even where the Policy
+            does not, and `urn:iam:acr:phr` a passkey (refused with
+            `access_denied` until passkeys exist). The level reached is
+            returned as `acr`.
           schema:
             type: string
-          example: urn:iam:acr:pwd
+          example: urn:iam:acr:mfa
         - name: id_token_hint
           in: query
           description: An ID token we issued (it may be expired). Only an IAM Session of its subject may answer the request; with `prompt=none`, any other case is `login_required`.
@@ -891,6 +896,324 @@ paths:
           $ref: "#/components/responses/LoginTooManyRequests"
         "500":
           $ref: "#/components/responses/LoginErrorPage"
+  /login/stepup:
+    get:
+      tags: [Login UI]
+      operationId: loginStepUp
+      summary: Step-up (F2)
+      description: |
+        Shown when the IAM Session does not yet meet the effective Policy
+        of the Active Tenant and Client (docs/06 §4, docs/04 F2). The
+        login, the tenant chooser and session reuse send the browser here
+        instead of to the provider callback; no code is issued until the
+        Step-up is done. The page is the first step still needed, in the
+        order of docs/06 §4:
+
+        1. `reauthenticate`: the session's `auth_time` is older than
+           `reauth.max_age` or the request's `max_age`; enter the password
+           again (`/login/stepup/password`).
+        2. `mfa_prompt`: the Policy (or `acr_values=urn:iam:acr:mfa`)
+           requires a second factor and the session has none; enter a TOTP
+           code (`/login/stepup/totp`) or a recovery code
+           (`/login/stepup/recovery`).
+           `mfa_enroll`: the Account has no allowed second factor; scan
+           the QR code (inline SVG of the `otpauth://` URI, with the secret
+           for manual entry) and confirm with a code
+           (`/login/stepup/enroll`).
+        3. A phishing-resistant factor (passkey) is required: not available
+           yet, so the request ends with `access_denied`.
+        4-5. A required Identifier is not verified, or the login Identifier
+           kind is not allowed for login: not available yet (phone
+           verification comes with SMS), so the request ends with
+           `access_denied`.
+        6. `change_password`: the password is shorter than
+           `password.min_length`; choose a new one
+           (`/login/stepup/new-password`).
+
+        Each Step-up is recorded on the IAM Session (`amr`, `acr`,
+        `auth_time`), so it also satisfies every Tenant with the same or
+        weaker rules. With `prompt=none` any needed step ends the request
+        with `interaction_required`. Audited: `login.step_up_required`, or
+        `login.step_up_denied` when refused (Tenant's chain). When nothing
+        is left the browser continues at the provider callback, and the
+        tokens carry the session's `acr` and `amr`. Only the browser whose
+        IAM Session recorded the login can open the page; anything else
+        gets the "expired" page. A GET of the enrollment step starts a new
+        unconfirmed TOTP enrollment (replacing an earlier one).
+      x-status: implemented
+      security: []
+      parameters:
+        - name: authRequest
+          in: query
+          required: true
+          schema:
+            type: string
+          example: WJb8EfQWlprUH_qo0ADD4w
+      responses:
+        "200":
+          $ref: "#/components/responses/LoginPage"
+        "303":
+          $ref: "#/components/responses/StepUpNext"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/stepup/password:
+    post:
+      tags: [Login UI]
+      operationId: loginStepUpPassword
+      summary: "Step-up: re-authenticate"
+      description: |
+        Rule 1: checks the Account's password again (the same
+        per-Identifier back-off and lock as `/login/password`; a failure is
+        audited as `login.failed`). On success the session's `auth_time`
+        becomes now and its factors start over from `pwd` (a second factor
+        is asked again if the Policy needs one); audited as
+        `login.reauthenticated`.
+        Requires the CSRF token, a same-origin request and the IAM Session
+        that recorded the login. A post for a step that is no longer the one
+        needed (a stale or replayed form) changes nothing and redirects to
+        `/login/stepup`.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [authRequest, csrf, password]
+              properties:
+                authRequest:
+                  type: string
+                csrf:
+                  type: string
+                password:
+                  type: string
+                  format: password
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              password: "..."
+      responses:
+        "303":
+          $ref: "#/components/responses/StepUpNext"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/stepup/totp:
+    post:
+      tags: [Login UI]
+      operationId: loginStepUpTOTP
+      summary: "Step-up: TOTP code"
+      description: |
+        Rule 2: verifies a code from the Account's TOTP factor (±1 step;
+        each code works once). On success `otp` is added to the session's
+        `amr` and `acr` becomes `urn:iam:acr:mfa`. Wrong codes share a
+        per-Account back-off and lock with recovery codes (429 with
+        `Retry-After`).
+        Requires the CSRF token, a same-origin request and the IAM Session
+        that recorded the login. A post for a step that is no longer the one
+        needed (a stale or replayed form) changes nothing and redirects to
+        `/login/stepup`.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [authRequest, csrf, code]
+              properties:
+                authRequest:
+                  type: string
+                csrf:
+                  type: string
+                code:
+                  type: string
+                  pattern: "^[0-9 ]{6,8}$"
+                  description: The 6-digit code from the authenticator app.
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              code: "492039"
+      responses:
+        "303":
+          $ref: "#/components/responses/StepUpNext"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/stepup/recovery:
+    post:
+      tags: [Login UI]
+      operationId: loginStepUpRecovery
+      summary: "Step-up: recovery code"
+      description: |
+        Rule 2: spends one of the Account's recovery codes (each works
+        once; case, dashes and spaces are ignored). On success `rc` is
+        added to the session's `amr` and `acr` becomes `urn:iam:acr:mfa`.
+        Requires the CSRF token, a same-origin request and the IAM Session
+        that recorded the login. A post for a step that is no longer the one
+        needed (a stale or replayed form) changes nothing and redirects to
+        `/login/stepup`.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [authRequest, csrf, recovery_code]
+              properties:
+                authRequest:
+                  type: string
+                csrf:
+                  type: string
+                recovery_code:
+                  type: string
+                  example: ABCDE-FGHJK
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              recovery_code: ABCDE-FGHJK
+      responses:
+        "303":
+          $ref: "#/components/responses/StepUpNext"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/stepup/enroll:
+    post:
+      tags: [Login UI]
+      operationId: loginStepUpEnroll
+      summary: "Step-up: confirm TOTP enrollment"
+      description: |
+        Rule 2, forced enrollment: the first code from the app confirms the
+        new TOTP factor (audited and published as `mfa.enrolled`), and it
+        counts as the session's second factor. On the Account's first
+        factor the response is the page with the 10 recovery codes, shown
+        once (200), whose link continues to `/login/stepup`. A wrong code
+        shows the same QR code again (422); an expired enrollment shows a
+        new one.
+        Requires the CSRF token, a same-origin request and the IAM Session
+        that recorded the login. A post for a step that is no longer the one
+        needed (a stale or replayed form) changes nothing and redirects to
+        `/login/stepup`.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [authRequest, csrf, enrollment, code]
+              properties:
+                authRequest:
+                  type: string
+                csrf:
+                  type: string
+                enrollment:
+                  type: string
+                  format: uuid
+                code:
+                  type: string
+                  pattern: "^[0-9 ]{6,8}$"
+                  description: The 6-digit code from the authenticator app.
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              enrollment: 01937c4e-8b1a-7d2e-9f30-5a6b7c8d9e0f
+              code: "492039"
+      responses:
+        "200":
+          $ref: "#/components/responses/LoginPage"
+        "303":
+          $ref: "#/components/responses/StepUpNext"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/stepup/new-password:
+    post:
+      tags: [Login UI]
+      operationId: loginStepUpNewPassword
+      summary: "Step-up: change password"
+      description: |
+        Rule 6: sets a new password of at least the Policy's
+        `password.min_length` that is not in a breach list; both fields
+        must match. Audited and published as `credential.changed`.
+        Requires the CSRF token, a same-origin request and the IAM Session
+        that recorded the login. A post for a step that is no longer the one
+        needed (a stale or replayed form) changes nothing and redirects to
+        `/login/stepup`.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [authRequest, csrf, new_password, confirm_password]
+              properties:
+                authRequest:
+                  type: string
+                csrf:
+                  type: string
+                new_password:
+                  type: string
+                  format: password
+                confirm_password:
+                  type: string
+                  format: password
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              new_password: "..."
+              confirm_password: "..."
+      responses:
+        "303":
+          $ref: "#/components/responses/StepUpNext"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
   /login/logged-out:
     get:
       tags: [Login UI]
@@ -1126,6 +1449,25 @@ components:
           schema:
             type: string
           example: "Too many requests. Wait a moment and try again.\n"
+    StepUpNext:
+      description: |
+        Where the browser goes after a Step-up page or form: the next step
+        (`/login/stepup`), the provider callback when nothing is left, or
+        back to the Client with `error` and `state` when the step cannot be
+        run (`access_denied`) or `prompt=none` forbids it
+        (`interaction_required`).
+      headers:
+        Location:
+          schema:
+            type: string
+            format: uri
+          examples:
+            nextStep:
+              value: https://iam.example.com/login/stepup?authRequest=WJb8EfQWlprUH_qo0ADD4w
+            callback:
+              value: https://iam.example.com/oauth/authorize/callback?id=WJb8EfQWlprUH_qo0ADD4w
+            accessDenied:
+              value: http://localhost:3000/callback?error=access_denied&error_description=the+tenant%27s+policy+requires+a+sign-in+step+that+cannot+be+completed&state=xyz
     LoginTooManyRequests:
       description: |
         Too many sign-in posts from this address, or the Identifier is in

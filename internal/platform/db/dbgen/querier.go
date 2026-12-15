@@ -42,6 +42,7 @@ type Querier interface {
 	EndSessions(ctx context.Context, arg EndSessionsParams) ([]EndSessionsRow, error)
 	EnsureAuditPartitions(ctx context.Context, monthsAhead int32) error
 	GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
+	GetActiveSession(ctx context.Context, id uuid.UUID) (IamSession, error)
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash []byte) (IamSession, error)
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
 	GetAuditChainHead(ctx context.Context, chainKey string) (GetAuditChainHeadRow, error)
@@ -148,6 +149,9 @@ type Querier interface {
 	PurgeProcessedOutbox(ctx context.Context, arg PurgeProcessedOutboxParams) (int64, error)
 	// The margin covers clock differences between app servers and the database.
 	PurgeUsedClientAssertions(ctx context.Context) (int64, error)
+	// A fresh primary authentication (Step-up rule 1): auth_time moves to now
+	// and the factors start over from the password.
+	ReauthenticateSession(ctx context.Context, arg ReauthenticateSessionParams) (IamSession, error)
 	RecordJobRun(ctx context.Context, name string) error
 	// Replaces the hash with one made under new parameters, only if the
 	// password was not changed in between.

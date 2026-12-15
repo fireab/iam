@@ -181,7 +181,7 @@ func (p *Provider) discoveryConfig(ctx context.Context) *oidc.DiscoveryConfigura
 	d.ClaimsSupported = claimsSupported
 	// Only what a login can achieve today: password (docs/03 §7); mfa and
 	// phr arrive with the second factors (M4).
-	d.ACRValuesSupported = []string{token.ACRPassword}
+	d.ACRValuesSupported = []string{token.ACRPassword, token.ACRMFA, token.ACRPhishingResistant}
 	d.ResponseTypesSupported = []string{string(oidc.ResponseTypeCode)}
 	d.ResponseModesSupported = []string{string(oidc.ResponseModeQuery)}
 	d.GrantTypesSupported = []oidc.GrantType{oidc.GrantTypeCode, oidc.GrantTypeRefreshToken}

@@ -66,6 +66,10 @@ type authRequest struct {
 	// TenantID is the Active Tenant, set once resolved after the login
 	// (docs/03 §5); the Grant and the tokens belong to it.
 	TenantID uuid.UUID `json:"tenant_id,omitzero"`
+	// SteppedUp is set once the IAM Session meets the effective Policy of
+	// the Active Tenant and Client (Step-up, docs/06 §4). AuthTime, AMR and
+	// ACR are then the session's at that moment.
+	SteppedUp bool `json:"stepped_up,omitempty"`
 	// tenantSlug is set by the code exchange's eligibility check, for the
 	// ID token's tenant claim; it is not stored.
 	tenantSlug string
@@ -91,10 +95,16 @@ func (a *authRequest) GetSubject() string                 { return a.Subject }
 func (a *authRequest) GetResponseType() oidc.ResponseType { return a.ResponseType }
 func (a *authRequest) GetResponseMode() oidc.ResponseMode { return a.ResponseMode }
 
-// Done reports whether the callback may issue a code: the login finished
-// and the Active Tenant is resolved. Until then the library's callback
-// answers interaction_required.
-func (a *authRequest) Done() bool { return a.authenticated() && a.TenantID != uuid.Nil }
+// Done reports whether the callback may issue a code: the login finished,
+// the Active Tenant is resolved and the session met its Policy (Step-up).
+// Until then the library's callback answers interaction_required.
+func (a *authRequest) Done() bool { return a.authenticated() && a.TenantID != uuid.Nil && a.SteppedUp }
+
+// waitingForStepUp reports whether the request has its Active Tenant but
+// its session has not met the Policy yet.
+func (a *authRequest) waitingForStepUp() bool {
+	return a.authenticated() && a.TenantID != uuid.Nil && !a.SteppedUp
+}
 
 // authenticated reports whether a login was recorded (Complete). The
 // sign-in pages never offer such a request again, even while its Tenant is
@@ -224,6 +234,21 @@ func (s *authRequests) setTenant(ctx context.Context, id string, tenantID uuid.U
 			return 0, errAlreadyCompleted
 		}
 		ar.TenantID = tenantID
+		return remaining, nil
+	})
+}
+
+// steppedUp records that the request's IAM Session meets the Policy, with
+// the session's authentication at that moment (for the tokens), once.
+func (s *authRequests) steppedUp(ctx context.Context, id string, sessionID uuid.UUID, authTime time.Time, amr []string, acr string) error {
+	return s.update(ctx, id, func(ar *authRequest, remaining time.Duration) (time.Duration, error) {
+		switch {
+		case !ar.waitingForStepUp():
+			return 0, errAlreadyCompleted
+		case ar.SessionID != sessionID:
+			return 0, errNotDone
+		}
+		ar.SteppedUp, ar.AuthTime, ar.AMR, ar.ACR = true, authTime, amr, acr
 		return remaining, nil
 	})
 }

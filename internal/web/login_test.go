@@ -20,6 +20,7 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/config"
 	iamcrypto "github.com/fireab/iam/internal/platform/crypto"
@@ -159,6 +160,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 	csrfKey, _ := keyring.DeriveKey(iamcrypto.PurposeLoginCSRF)
 	login, err := web.NewLogin(web.LoginConfig{
 		Requests: provider, Pool: d.Pool, Passwords: passwords, Sessions: sessions,
+		MFA:    mfa.NewService(d.Pool, keyring, nil, "Central IAM"),
 		Issuer: srv.URL, CSRFKey: csrfKey,
 		Limits: func() web.LoginLimits {
 			if lim == nil {

@@ -9,7 +9,7 @@ body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding
   box-shadow: 0 1px 3px rgb(0 0 0 / .08), 0 8px 24px rgb(0 0 0 / .06); }
 h1 { font-size: 1.4rem; margin: 0 0 16px; }
 label { display: block; font-weight: 600; margin: 12px 0 6px; }
-input[type=email], input[type=password] { width: 100%; padding: 10px 12px; font: inherit; color: inherit;
+input[type=email], input[type=password], input[type=text] { width: 100%; padding: 10px 12px; font: inherit; color: inherit;
   background: transparent; border: 1px solid var(--muted); border-radius: 8px; }
 input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 button { width: 100%; margin-top: 18px; padding: 10px 12px; font: inherit; font-weight: 600; color: #fff;
@@ -19,3 +19,9 @@ button { width: 100%; margin-top: 18px; padding: 10px 12px; font: inherit; font-
 .alt { margin: 16px 0 0; text-align: center; }
 a { color: var(--accent); }
 .tenants button { margin-top: 10px; }
+.qr-box { display: flex; justify-content: center; margin: 12px 0; }
+.qr { width: 200px; height: 200px; }
+.secret, .codes code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.codes { columns: 2; padding-left: 1.2em; }
+.alt-factor { margin-top: 16px; }
+a.button { display: inline-block; padding: 10px 16px; border-radius: 8px; background: var(--accent); color: #fff; text-decoration: none; }

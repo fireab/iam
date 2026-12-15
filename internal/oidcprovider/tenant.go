@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
-	"github.com/zitadel/oidc/v3/pkg/op"
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/identity"
@@ -56,12 +55,15 @@ const (
 	// NextChooseTenant: the user picks the Active Tenant (tenant chooser,
 	// F4). The request waits, authenticated, for ChooseTenant.
 	NextChooseTenant
+	// NextStepUp: Next.URL is the Step-up page (StepUpPath, on the issuer):
+	// the IAM Session must meet the Tenant's Policy first (F2).
+	NextStepUp
 )
 
 // Next is the result of CompleteLogin.
 type Next struct {
 	Step NextStep
-	URL  string // for NextCallback and NextClient
+	URL  string // for NextCallback, NextClient and NextStepUp
 }
 
 // CompleteLogin records a finished login on the AuthRequest, then resolves
@@ -102,17 +104,6 @@ func (p *Provider) CompleteLogin(ctx context.Context, authRequestID string, l Lo
 		// suspended: it must not tell which Tenants exist.
 		return p.endRequest(ctx, ar.ID, string(oidc.AccessDenied), accessDeniedText)
 	}
-}
-
-// tenantSet records the Active Tenant on the request and returns the
-// callback. Every way of resolving the Tenant (CompleteLogin, ChooseTenant)
-// ends here: F2 Step-up for the Tenant's Policy (M3) hooks in at this point,
-// before a code can be issued.
-func (p *Provider) tenantSet(ctx context.Context, id string, tenantID uuid.UUID) (Next, error) {
-	if err := p.storage.requests.setTenant(ctx, id, tenantID); err != nil {
-		return Next{}, loginGone(err)
-	}
-	return Next{Step: NextCallback, URL: op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), id)}, nil
 }
 
 // endRequest discards an authenticated request that gets no code and sends

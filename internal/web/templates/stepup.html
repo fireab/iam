@@ -1,0 +1,65 @@
+{{define "content"}}
+<h1>{{.Title}}</h1>
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{if eq .Step "reauthenticate"}}
+<p>{{.T.reauth_intro}}</p>
+<p class="who">{{.Email}}</p>
+<form method="post" action="/login/stepup/password" novalidate>
+  <input type="hidden" name="authRequest" value="{{.AuthRequest}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="identifier" value="{{.Email}}" autocomplete="username">
+  <label for="password">{{.T.password_label}}</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+  <button type="submit">{{.T.continue}}</button>
+</form>
+{{else if eq .Step "mfa_prompt"}}
+<p>{{.T.mfa_intro}}</p>
+<form method="post" action="/login/stepup/totp" novalidate>
+  <input type="hidden" name="authRequest" value="{{.AuthRequest}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label for="code">{{.T.code_label}}</label>
+  <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required autofocus>
+  <button type="submit">{{.T.verify}}</button>
+</form>
+<details class="alt-factor">
+  <summary>{{.T.recovery_summary}}</summary>
+  <form method="post" action="/login/stepup/recovery" novalidate>
+    <input type="hidden" name="authRequest" value="{{.AuthRequest}}">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="recovery_code">{{.T.recovery_label}}</label>
+    <input id="recovery_code" name="recovery_code" type="text" autocomplete="off" maxlength="16" required>
+    <button type="submit">{{.T.verify}}</button>
+  </form>
+</details>
+{{else if eq .Step "mfa_enroll"}}
+<p>{{.T.enroll_intro}}</p>
+<div class="qr-box">{{.QR}}</div>
+<p class="manual">{{.T.enroll_manual}} <code class="secret">{{.Secret}}</code></p>
+<p class="alt"><a href="{{.OTPAuthURI}}">{{.T.enroll_open_app}}</a></p>
+<form method="post" action="/login/stepup/enroll" novalidate>
+  <input type="hidden" name="authRequest" value="{{.AuthRequest}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="enrollment" value="{{.Enrollment}}">
+  <label for="code">{{.T.code_label}}</label>
+  <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required autofocus>
+  <button type="submit">{{.T.verify}}</button>
+</form>
+{{else if eq .Step "recovery_codes"}}
+<p>{{.T.codes_intro}}</p>
+<ul class="codes">{{range .RecoveryCodes}}<li><code>{{.}}</code></li>{{end}}</ul>
+<p class="alt"><a class="button" href="{{.ContinueURL}}">{{.T.codes_continue}}</a></p>
+{{else if eq .Step "change_password"}}
+<p>{{.Intro}}</p>
+<p class="who">{{.Email}}</p>
+<form method="post" action="/login/stepup/new-password" novalidate>
+  <input type="hidden" name="authRequest" value="{{.AuthRequest}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="identifier" value="{{.Email}}" autocomplete="username">
+  <label for="new_password">{{.T.newpw_label}}</label>
+  <input id="new_password" name="new_password" type="password" autocomplete="new-password" required autofocus>
+  <label for="confirm_password">{{.T.newpw_confirm}}</label>
+  <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" required>
+  <button type="submit">{{.T.newpw_submit}}</button>
+</form>
+{{end}}
+{{end}}

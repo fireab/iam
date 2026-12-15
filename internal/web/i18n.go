@@ -41,7 +41,7 @@ func (l *Login) localizer(r *http.Request, uiLocales []string) *i18n.Localizer {
 }
 
 // texts are the template's strings: template name → message ID.
-var texts = map[string]string{
+var texts = map[string]string{ // #nosec G101 -- message IDs, not credentials
 	"lang":              "lang",
 	"title":             "login.title",
 	"identifier_label":  "login.identifier.label",
@@ -54,6 +54,26 @@ var texts = map[string]string{
 	"tenant_intro":      "login.tenant.intro",
 	"logged_out_title":  "logout.title",
 	"logged_out_body":   "logout.body",
+	"stepup_title":      "login.stepup.title",
+	"reauth_title":      "login.reauth.title",
+	"reauth_intro":      "login.reauth.intro",
+	"mfa_title":         "login.mfa.title",
+	"mfa_intro":         "login.mfa.intro",
+	"code_label":        "login.mfa.code_label",
+	"verify":            "login.mfa.verify",
+	"recovery_summary":  "login.mfa.recovery_summary",
+	"recovery_label":    "login.mfa.recovery_label",
+	"enroll_title":      "login.enroll.title",
+	"enroll_intro":      "login.enroll.intro",
+	"enroll_manual":     "login.enroll.manual",
+	"enroll_open_app":   "login.enroll.open_app",
+	"codes_title":       "login.codes.title",
+	"codes_intro":       "login.codes.intro",
+	"codes_continue":    "login.codes.continue",
+	"newpw_title":       "login.newpw.title",
+	"newpw_label":       "login.newpw.label",
+	"newpw_confirm":     "login.newpw.confirm",
+	"newpw_submit":      "login.newpw.submit",
 }
 
 // translate returns the template strings in the localizer's language.

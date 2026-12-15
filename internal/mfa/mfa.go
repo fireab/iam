@@ -122,6 +122,29 @@ func (s *Service) BeginTOTP(ctx context.Context, accountID uuid.UUID, accountNam
 	return Enrollment{ID: id, Secret: b32.EncodeToString(secret), URI: otpauthURI(s.issuer, accountName, secret)}, nil
 }
 
+// PendingTOTP returns an unconfirmed enrollment of the Account again (to
+// show the same QR code after a wrong code), or ErrNotFound once it is
+// confirmed, replaced or older than 15 minutes.
+func (s *Service) PendingTOTP(ctx context.Context, accountID, enrollmentID uuid.UUID, accountName string) (Enrollment, error) {
+	var out Enrollment
+	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		row, err := dbgen.New(tx).GetPendingTOTP(ctx, dbgen.GetPendingTOTPParams{ID: enrollmentID, AccountID: accountID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("mfa: get enrollment: %w", err)
+		}
+		secret, err := s.keys.Open(row.SecretEnc, int(row.KeyVersion), aad(row.ID, accountID))
+		if err != nil {
+			return fmt.Errorf("mfa: open seed: %w", err)
+		}
+		out = Enrollment{ID: row.ID, Secret: b32.EncodeToString(secret), URI: otpauthURI(s.issuer, accountName, secret)}
+		return nil
+	})
+	return out, err
+}
+
 // Confirmed is the result of a confirmed enrollment. RecoveryCodes is set
 // on the Account's first MFA enrollment only: shown once, never stored in
 // plain text.

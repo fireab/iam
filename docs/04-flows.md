@@ -88,6 +88,8 @@ sequenceDiagram
 
 The Step-up result lives on the **IAM Session**, so it also counts for Tenant B. Tenant B never forces anything on Alice.
 
+Pages (123ru7v3chj): the provider sends the browser to `/login/stepup` instead of to the callback. That page shows the first step still needed and posts to `/login/stepup/{password,totp,recovery,enroll,new-password}`. Each success comes back to `/login/stepup` until nothing is left, and then the browser continues at the callback. The rules and what is not supported yet are in docs/06 §4 "Details (decided in 123ru7v3chj)".
+
 ---
 
 ## F3. Silent SSO into a second app
