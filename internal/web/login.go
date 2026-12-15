@@ -160,7 +160,7 @@ func (l *Login) Handler() http.Handler {
 	mux.HandleFunc("POST "+stepUpTOTPPath, l.stepUpTOTP)
 	mux.HandleFunc("POST "+stepUpRecoveryPath, l.stepUpRecovery)
 	mux.HandleFunc("POST "+stepUpEnrollPath, l.stepUpEnroll)
-	mux.HandleFunc("POST "+stepUpNewPassword, l.stepUpNewPasswordSubmit)
+	mux.HandleFunc("POST "+stepUpNewPasswordPath, l.stepUpNewPasswordSubmit)
 	mux.HandleFunc("GET "+oidcprovider.LoggedOutPath, l.loggedOut)
 	mux.Handle("GET "+staticPrefix, l.static)
 	return mux

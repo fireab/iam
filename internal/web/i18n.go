@@ -71,6 +71,7 @@ var texts = map[string]string{ // #nosec G101 -- message IDs, not credentials
 	"codes_intro":       "login.codes.intro",
 	"codes_continue":    "login.codes.continue",
 	"newpw_title":       "login.newpw.title",
+	"newpw_current":     "login.newpw.current",
 	"newpw_label":       "login.newpw.label",
 	"newpw_confirm":     "login.newpw.confirm",
 	"newpw_submit":      "login.newpw.submit",

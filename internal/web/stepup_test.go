@@ -283,14 +283,21 @@ func TestStepUpPasswordAndReauth(t *testing.T) {
 		t.Fatalf("change password page = %d (from %s):\n%s", page.status, loc, page.body)
 	}
 	csrf := csrfOf(t, page.body)
-	if r := b.post(t, "/login/stepup/new-password", id, csrf, url.Values{"new_password": {"a new and longer passphrase"}, "confirm_password": {"different"}}); r.status != http.StatusUnprocessableEntity {
+	newPassword := "a new and longer passphrase"
+	change := func(current, next, confirm string) response {
+		return b.post(t, "/login/stepup/new-password", id, csrf, url.Values{"current_password": {current}, "new_password": {next}, "confirm_password": {confirm}})
+	}
+	if r := change(userPassword, newPassword, "different"); r.status != http.StatusUnprocessableEntity {
 		t.Fatalf("mismatched passwords = %d", r.status)
 	}
-	if r := b.post(t, "/login/stepup/new-password", id, csrf, url.Values{"new_password": {"short one here"}, "confirm_password": {"short one here"}}); r.status != http.StatusUnprocessableEntity {
+	if r := change(userPassword, "short one here", "short one here"); r.status != http.StatusUnprocessableEntity {
 		t.Fatalf("too short = %d", r.status)
 	}
-	newPassword := "a new and longer passphrase"
-	r := b.post(t, "/login/stepup/new-password", id, csrf, url.Values{"new_password": {newPassword}, "confirm_password": {newPassword}})
+	// A cookie alone cannot change the password.
+	if r := change("not my password", newPassword, newPassword); r.status != http.StatusUnprocessableEntity {
+		t.Fatalf("wrong current password = %d", r.status)
+	}
+	r := change(userPassword, newPassword, newPassword)
 	if next := b.do(t, "GET", stepUpURL(id), nil, nil); r.status != http.StatusSeeOther || !isCallback(next.header.Get("Location")) {
 		t.Fatalf("after the new password = %d, then %s", r.status, next.header.Get("Location"))
 	}
@@ -319,5 +326,65 @@ func TestStepUpPasswordAndReauth(t *testing.T) {
 	}
 	if at := se.claimsAt(t, b, next.header.Get("Location")); time.Since(time.Unix(int64(at["auth_time"].(float64)), 0)) > time.Minute {
 		t.Fatalf("auth_time after re-authenticating = %v", at["auth_time"])
+	}
+}
+
+// TestStepUpPromptLogin: prompt=login (max_age=0) asks for the password at
+// the sign-in page; the fresh login meets it, so there is no Step-up loop.
+// A short reauth.max_age is met the same way by a login in this request.
+func TestStepUpPromptLogin(t *testing.T) {
+	se := newStepUpEnv(t)
+	se.setPolicy(t, se.login.ID, `{"reauth": {"max_age": "1m"}}`)
+	b := se.browser(t)
+	if _, loc := se.enter(t, b, "login", nil); !isCallback(loc) {
+		t.Fatalf("first login: %s", loc)
+	}
+	for _, extra := range []url.Values{{"prompt": {"login"}}, {"max_age": {"0"}}} {
+		id := b.start(t, url.Values{"tenant": {"login"}, "prompt": extra["prompt"], "max_age": extra["max_age"]})
+		page := b.do(t, "GET", "/login?authRequest="+url.QueryEscape(id), nil, nil)
+		if page.status != http.StatusOK {
+			t.Fatalf("%v: sign-in page = %d, want the identifier form", extra, page.status)
+		}
+		pw := b.do(t, "POST", "/login/identifier", url.Values{"authRequest": {id}, "csrf": {csrfOf(t, page.body)}, "identifier": {userEmail}}, nil)
+		if done := b.submitPassword(t, id, pw, userEmail, userPassword); !isCallback(done.header.Get("Location")) {
+			t.Fatalf("%v: after the password = %d %s, want the callback", extra, done.status, done.header.Get("Location"))
+		}
+	}
+}
+
+// TestReauthKeepsFactors: re-authenticating for one Tenant moves auth_time
+// but keeps the session's second factor, so another Tenant's tokens keep
+// their level.
+func TestReauthKeepsFactors(t *testing.T) {
+	se := newStepUpEnv(t)
+	se.setPolicy(t, se.login.ID, `{"reauth": {"max_age": "15m"}}`)
+	b := se.browser(t)
+	id, _ := se.enter(t, b, "beta", nil)
+	page := b.do(t, "GET", stepUpURL(id), nil, nil)
+	secret, enrollment := match(t, secretRe, page.body), match(t, enrollmentRe, page.body)
+	b.post(t, "/login/stepup/enroll", id, csrfOf(t, page.body), url.Values{"enrollment": {enrollment}, "code": {totpAt(t, secret, 0)}})
+	if next := b.do(t, "GET", stepUpURL(id), nil, nil); !isCallback(next.header.Get("Location")) {
+		t.Fatalf("after enrollment: %s", next.header.Get("Location"))
+	}
+	ctx := context.Background()
+	if err := se.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE iam_sessions SET auth_time = now() - interval '1 hour' WHERE account_id = $1`, se.acct.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id, _ = se.enter(t, b, "login", nil)
+	page = b.do(t, "GET", stepUpURL(id), nil, nil)
+	b.post(t, "/login/stepup/password", id, csrfOf(t, page.body), url.Values{"password": {userPassword}})
+	next := b.do(t, "GET", stepUpURL(id), nil, nil)
+	if !isCallback(next.header.Get("Location")) {
+		t.Fatalf("after re-authenticating: %s", next.header.Get("Location"))
+	}
+	if at := se.claimsAt(t, b, next.header.Get("Location")); at["acr"] != token.ACRMFA || !slices.Contains(toStrings(at["amr"]), token.AMRTOTP) {
+		t.Fatalf("after re-authenticating: acr %v amr %v, want the factor kept", at["acr"], at["amr"])
+	}
+	// Beta still needs nothing.
+	if _, loc := se.enter(t, b, "beta", nil); !isCallback(loc) {
+		t.Fatalf("Beta after the re-authentication: %s", loc)
 	}
 }

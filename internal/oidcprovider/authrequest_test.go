@@ -12,6 +12,7 @@ import (
 
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/redis"
+	"github.com/fireab/iam/internal/session"
 )
 
 func testRedis(t *testing.T) *redis.Client {
@@ -83,13 +84,13 @@ func TestAuthRequestLifecycle(t *testing.T) {
 	if err := s.saveCode(ctx, ar.ID, "code-0"); !errors.Is(err, errNotDone) {
 		t.Fatalf("code before step-up: %v", err)
 	}
-	if err := s.steppedUp(ctx, ar.ID, uuid.New(), time.Now(), []string{"pwd"}, "urn:iam:acr:pwd"); !errors.Is(err, errNotDone) {
+	if err := s.steppedUp(ctx, ar.ID, session.Session{ID: uuid.New(), AuthTime: time.Now(), AMR: []string{"pwd"}, ACR: "urn:iam:acr:pwd"}); !errors.Is(err, errNotDone) {
 		t.Fatalf("step-up of another session: %v", err)
 	}
-	if err := s.steppedUp(ctx, ar.ID, login.SessionID, time.Now(), []string{"pwd", "otp"}, "urn:iam:acr:mfa"); err != nil {
+	if err := s.steppedUp(ctx, ar.ID, session.Session{ID: login.SessionID, AuthTime: time.Now(), AMR: []string{"pwd", "otp"}, ACR: "urn:iam:acr:mfa"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.steppedUp(ctx, ar.ID, login.SessionID, time.Now(), nil, ""); !errors.Is(err, errAlreadyCompleted) {
+	if err := s.steppedUp(ctx, ar.ID, session.Session{ID: login.SessionID}); !errors.Is(err, errAlreadyCompleted) {
 		t.Fatalf("step-up recorded twice: %v", err)
 	}
 	if _, err := s.abandon(ctx, ar.ID, (*authRequest).Done); !errors.Is(err, errAlreadyCompleted) {
@@ -151,7 +152,7 @@ func TestCodeNeverExtendsTheRequest(t *testing.T) {
 	if err := s.setTenant(ctx, ar.ID, uuid.New()); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.steppedUp(ctx, ar.ID, sid, time.Now(), []string{"pwd"}, "urn:iam:acr:pwd"); err != nil {
+	if err := s.steppedUp(ctx, ar.ID, session.Session{ID: sid, AuthTime: time.Now(), AMR: []string{"pwd"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.saveCode(ctx, ar.ID, "late-code"); err != nil {
@@ -181,7 +182,7 @@ func TestAuthRequestAndCodeExpire(t *testing.T) {
 	sid := uuid.New()
 	_, _ = s.complete(ctx, ar2.ID, Login{SessionID: sid, Subject: "acc-1"})
 	_ = s.setTenant(ctx, ar2.ID, uuid.New())
-	_ = s.steppedUp(ctx, ar2.ID, sid, time.Now(), []string{"pwd"}, "urn:iam:acr:pwd")
+	_ = s.steppedUp(ctx, ar2.ID, session.Session{ID: sid, AuthTime: time.Now(), AMR: []string{"pwd"}})
 	if err := s.saveCode(ctx, ar2.ID, "code-x"); err != nil {
 		t.Fatal(err)
 	}

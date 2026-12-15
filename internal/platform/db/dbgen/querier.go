@@ -149,8 +149,8 @@ type Querier interface {
 	PurgeProcessedOutbox(ctx context.Context, arg PurgeProcessedOutboxParams) (int64, error)
 	// The margin covers clock differences between app servers and the database.
 	PurgeUsedClientAssertions(ctx context.Context) (int64, error)
-	// A fresh primary authentication (Step-up rule 1): auth_time moves to now
-	// and the factors start over from the password.
+	// A fresh primary authentication (Step-up rule 1): auth_time moves on. The
+	// factors stay: the session's other Grants keep the level they reached.
 	ReauthenticateSession(ctx context.Context, arg ReauthenticateSessionParams) (IamSession, error)
 	RecordJobRun(ctx context.Context, name string) error
 	// Replaces the hash with one made under new parameters, only if the

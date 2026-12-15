@@ -26,12 +26,12 @@ import (
 // the IAM Session needs next; each form posts to its own path and, when it
 // succeeds, comes back to StepUpPath for the next step.
 const (
-	stepUpPath         = oidcprovider.StepUpPath
-	stepUpPasswordPath = "/login/stepup/password"     // #nosec G101 -- a URL path; rule 1: re-authenticate
-	stepUpTOTPPath     = "/login/stepup/totp"         // rule 2: TOTP code
-	stepUpRecoveryPath = "/login/stepup/recovery"     // rule 2: recovery code
-	stepUpEnrollPath   = "/login/stepup/enroll"       // rule 2: confirm a new TOTP
-	stepUpNewPassword  = "/login/stepup/new-password" // #nosec G101 -- a URL path; rule 6: change password
+	stepUpPath            = oidcprovider.StepUpPath
+	stepUpPasswordPath    = "/login/stepup/password"     // #nosec G101 -- a URL path; rule 1: re-authenticate
+	stepUpTOTPPath        = "/login/stepup/totp"         // rule 2: TOTP code
+	stepUpRecoveryPath    = "/login/stepup/recovery"     // rule 2: recovery code
+	stepUpEnrollPath      = "/login/stepup/enroll"       // rule 2: confirm a new TOTP
+	stepUpNewPasswordPath = "/login/stepup/new-password" // #nosec G101 -- a URL path; rule 6: change password
 )
 
 // actionReauthenticated audits a Step-up re-authentication (rule 1).
@@ -187,9 +187,9 @@ func (v stepUpView) actor() audit.Actor {
 	return audit.Actor{Type: audit.ActorAccount, ID: &v.st.AccountID, IP: clientIP(v.r), UserAgent: v.r.UserAgent()}
 }
 
-// next sends the browser back to the Step-up page for the next step (or on
+// toNextStep sends the browser back to the Step-up page for the next step (or on
 // to the callback, which that page decides).
-func (l *Login) next(v stepUpView) {
+func (l *Login) toNextStep(v stepUpView) {
 	l.redirect(view{w: v.w, r: v.r, ar: oidcprovider.LoginRequest{ID: v.st.ID}, lc: v.lc}, l.stepUpURL(v.st.ID))
 }
 
@@ -221,27 +221,24 @@ func (l *Login) stepUpPassword(w http.ResponseWriter, r *http.Request) {
 		l.serverError(w, r, v.lc, "verify password", err)
 		return
 	case !verified:
-		l.recordFailure(ctx, v.actor(), &v.st.AccountID, "", "bad_credentials")
+		l.recordFailure(ctx, v.actor(), &v.st.AccountID, v.st.ClientID, "bad_credentials")
 		l.showStep(v, "login.error.password", nil)
 		return
 	}
 	lim.Limiter.Succeeded(ctx, subject)
-	sess, err := l.cfg.Sessions.Reauthenticate(ctx, v.token, v.st.AccountID, time.Now())
-	if err != nil {
-		l.serverError(w, r, v.lc, "reauthenticate session", err)
-		return
-	}
-	if err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+	// Audited on the Account's own chain, like login.succeeded: the session
+	// is the Account's, shared by every Tenant.
+	if _, err := l.cfg.Sessions.Reauthenticate(ctx, v.token, v.st.AccountID, time.Now(), func(tx pgx.Tx, sess session.Session) error {
 		_, err := audit.AppendBy(ctx, tx, v.actor(), audit.Event{
 			Action: actionReauthenticated, TargetType: "session", TargetID: &sess.ID, SubjectAccountID: &v.st.AccountID,
-			Result: audit.Success,
+			Result: audit.Success, Details: map[string]any{"client_id": v.st.ClientID},
 		})
 		return err
 	}); err != nil {
-		l.serverError(w, r, v.lc, "audit reauthentication", err)
+		l.serverError(w, r, v.lc, "reauthenticate session", err)
 		return
 	}
-	l.next(v)
+	l.toNextStep(v)
 }
 
 // stepUpTOTP is rule 2 with a TOTP code.
@@ -274,7 +271,7 @@ func (l *Login) factorDone(v stepUpView, err error, method string) {
 		l.serverError(v.w, v.r, v.lc, "record factor", err)
 		return
 	}
-	l.next(v)
+	l.toNextStep(v)
 }
 
 // factorFailed answers a failed code: the limit page, or the step again
@@ -328,7 +325,7 @@ func (l *Login) stepUpEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(confirmed.RecoveryCodes) == 0 {
-		l.next(v)
+		l.toNextStep(v)
 		return
 	}
 	t := translate(v.lc)
@@ -337,21 +334,42 @@ func (l *Login) stepUpEnroll(w http.ResponseWriter, r *http.Request) {
 }
 
 // stepUpNewPasswordSubmit is rule 6: a new password that meets the
-// Policy's minimum length (and the breached-password check).
+// Policy's minimum length (and the breached-password check). The current
+// password is asked too: the session may be old, and a password change
+// must not be possible with a cookie alone. Wrong current passwords count
+// toward the sign-in back-off and lock.
 func (l *Login) stepUpNewPasswordSubmit(w http.ResponseWriter, r *http.Request) {
 	v, ok := l.postedStep(w, r, stepup.ChangePassword)
 	if !ok {
 		return
 	}
-	next := r.PostFormValue("new_password")
-	if next != r.PostFormValue("confirm_password") {
+	newPassword := r.PostFormValue("new_password")
+	if newPassword != r.PostFormValue("confirm_password") {
 		l.showStep(v, "login.error.password_mismatch", nil)
 		return
 	}
-	err := l.cfg.Passwords.Set(r.Context(), v.st.AccountID, next, v.st.Step.MinLength, v.actor())
+	ctx := r.Context()
+	email, err := l.primaryEmail(ctx, v.st.AccountID)
+	if err != nil {
+		l.serverError(w, r, v.lc, "step-up account", err)
+		return
+	}
+	lim := l.cfg.Limits
+	subject := l.pseudonym(email)
+	if d := lim.Limiter.Attempt(ctx, subject, lim.Failures); !d.Allowed {
+		l.tooMany(w, v.lc, d.RetryAfter)
+		return
+	}
+	err = l.cfg.Passwords.Change(ctx, v.st.AccountID, r.PostFormValue("current_password"), newPassword, v.st.Step.MinLength, v.actor())
+	if !errors.Is(err, identity.ErrWrongPassword) {
+		lim.Limiter.Succeeded(ctx, subject)
+	}
 	switch {
 	case err == nil:
-		l.next(v)
+		l.toNextStep(v)
+	case errors.Is(err, identity.ErrWrongPassword):
+		l.recordFailure(ctx, v.actor(), &v.st.AccountID, v.st.ClientID, "bad_credentials")
+		l.showStep(v, "login.error.password", nil)
 	case errors.Is(err, identity.ErrPasswordTooShort):
 		l.showStep(v, "login.error.password_short", nil)
 	case errors.Is(err, identity.ErrPasswordTooLong), errors.Is(err, identity.ErrPasswordInvalid):

@@ -219,30 +219,22 @@ func (q *Queries) LockActiveSessionOfAccount(ctx context.Context, arg LockActive
 }
 
 const reauthenticateSession = `-- name: ReauthenticateSession :one
-UPDATE iam_sessions SET auth_time = $1, amr = $2, acr = $3, last_seen_at = now()
-WHERE token_hash = $4 AND account_id = $5 AND status = 'active'
+UPDATE iam_sessions SET auth_time = $1, last_seen_at = now()
+WHERE token_hash = $2 AND account_id = $3 AND status = 'active'
   AND idle_expires_at > now() AND expires_at > now()
 RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at
 `
 
 type ReauthenticateSessionParams struct {
 	AuthTime  pgtype.Timestamptz
-	Amr       []string
-	Acr       string
 	TokenHash []byte
 	AccountID uuid.UUID
 }
 
-// A fresh primary authentication (Step-up rule 1): auth_time moves to now
-// and the factors start over from the password.
+// A fresh primary authentication (Step-up rule 1): auth_time moves on. The
+// factors stay: the session's other Grants keep the level they reached.
 func (q *Queries) ReauthenticateSession(ctx context.Context, arg ReauthenticateSessionParams) (IamSession, error) {
-	row := q.db.QueryRow(ctx, reauthenticateSession,
-		arg.AuthTime,
-		arg.Amr,
-		arg.Acr,
-		arg.TokenHash,
-		arg.AccountID,
-	)
+	row := q.db.QueryRow(ctx, reauthenticateSession, arg.AuthTime, arg.TokenHash, arg.AccountID)
 	var i IamSession
 	err := row.Scan(
 		&i.ID,

@@ -48,5 +48,6 @@
   "login.error.password_mismatch": "The two passwords are not the same.",
   "login.error.password_short": "The password is too short.",
   "login.error.password_invalid": "That password cannot be used. Choose another one.",
-  "login.error.password_breached": "That password has appeared in a data breach. Choose another one."
+  "login.error.password_breached": "That password has appeared in a data breach. Choose another one.",
+  "login.newpw.current": "Current password"
 }

@@ -48,5 +48,6 @@
   "login.error.password_mismatch": "ሁለቱ የይለፍ ቃሎች አንድ አይደሉም።",
   "login.error.password_short": "የይለፍ ቃሉ በጣም አጭር ነው።",
   "login.error.password_invalid": "ይህ የይለፍ ቃል መጠቀም አይቻልም። ሌላ ይምረጡ።",
-  "login.error.password_breached": "ይህ የይለፍ ቃል በመረጃ ጥሰት ውስጥ ታይቷል። ሌላ ይምረጡ።"
+  "login.error.password_breached": "ይህ የይለፍ ቃል በመረጃ ጥሰት ውስጥ ታይቷል። ሌላ ይምረጡ።",
+  "login.newpw.current": "የአሁኑ የይለፍ ቃል"
 }

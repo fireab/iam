@@ -17,6 +17,7 @@ import (
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/platform/redis"
+	"github.com/fireab/iam/internal/session"
 )
 
 // Errors of the authRequest store.
@@ -240,15 +241,15 @@ func (s *authRequests) setTenant(ctx context.Context, id string, tenantID uuid.U
 
 // steppedUp records that the request's IAM Session meets the Policy, with
 // the session's authentication at that moment (for the tokens), once.
-func (s *authRequests) steppedUp(ctx context.Context, id string, sessionID uuid.UUID, authTime time.Time, amr []string, acr string) error {
+func (s *authRequests) steppedUp(ctx context.Context, id string, sess session.Session) error {
 	return s.update(ctx, id, func(ar *authRequest, remaining time.Duration) (time.Duration, error) {
 		switch {
 		case !ar.waitingForStepUp():
 			return 0, errAlreadyCompleted
-		case ar.SessionID != sessionID:
+		case ar.SessionID != sess.ID:
 			return 0, errNotDone
 		}
-		ar.SteppedUp, ar.AuthTime, ar.AMR, ar.ACR = true, authTime, amr, acr
+		ar.SteppedUp, ar.AuthTime, ar.AMR, ar.ACR = true, sess.AuthTime, sess.AMR, sess.ACR
 		return remaining, nil
 	})
 }

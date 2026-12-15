@@ -187,19 +187,21 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID) (Session, error) {
 
 // Reauthenticate records a fresh password authentication of accountID in
 // the session of a cookie token (Step-up rule 1, docs/06 §4): auth_time
-// becomes at and the factors start over from the password, so a second
-// factor older than the re-authentication is asked again if the Policy
-// needs one. The caller must have checked the password. The cache entry is
-// dropped.
-func (s *Store) Reauthenticate(ctx context.Context, sessionToken string, accountID uuid.UUID, at time.Time) (Session, error) {
+// becomes at. The factors (amr, acr) stay, so the session's Grants in other
+// Tenants keep the level they reached. The caller must have checked the
+// password. record runs in the same transaction (the audit record). The
+// cache entry is dropped.
+func (s *Store) Reauthenticate(ctx context.Context, sessionToken string, accountID uuid.UUID, at time.Time, record func(pgx.Tx, Session) error) (Session, error) {
 	var sess Session
 	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		row, err := dbgen.New(tx).ReauthenticateSession(ctx, dbgen.ReauthenticateSessionParams{
-			AuthTime: ts(at), Amr: []string{token.AMRPassword}, Acr: token.ACRPassword,
-			TokenHash: tokenHash(sessionToken), AccountID: accountID,
+			AuthTime: ts(at), TokenHash: tokenHash(sessionToken), AccountID: accountID,
 		})
+		if err != nil {
+			return err
+		}
 		sess = fromRow(row)
-		return err
+		return record(tx, sess)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Session{}, ErrNotFound

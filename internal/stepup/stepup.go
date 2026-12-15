@@ -65,8 +65,12 @@ type Input struct {
 	LoginKind string
 
 	// The authorization request.
-	MaxAge    *time.Duration // max_age, if sent
+	MaxAge    *time.Duration // max_age, if sent (0 for prompt=login)
 	ACRValues []string       // acr_values, if sent
+	// RequestStart is when the authorization request began: an
+	// authentication done since then is fresh whatever the max age (else
+	// max_age=0 or a short max age could never be met).
+	RequestStart time.Time
 
 	// The Account.
 	HasTOTP        bool
@@ -97,7 +101,7 @@ func Evaluate(in Input) (Step, bool) {
 			maxAge = &d
 		}
 	}
-	if maxAge != nil && in.Now.Sub(in.AuthTime) > *maxAge {
+	if maxAge != nil && in.AuthTime.Before(in.RequestStart) && in.Now.Sub(in.AuthTime) > *maxAge {
 		return Step{Kind: Reauthenticate, Supported: true}, true
 	}
 
@@ -107,11 +111,8 @@ func Evaluate(in Input) (Step, bool) {
 	if p.MFA != nil && p.MFA.Required != nil {
 		level = *p.MFA.Required
 	}
-	switch {
-	case slices.Contains(in.ACRValues, token.ACRPhishingResistant):
-		level = policy.MFAPhishingResistant
-	case slices.Contains(in.ACRValues, token.ACRMFA) && level == policy.MFANone:
-		level = policy.MFAAny
+	if asked := acrLevel(in.ACRValues); mfaRank[asked] > mfaRank[level] {
+		level = asked
 	}
 	var allowed []string
 	if p.MFA != nil {
@@ -177,11 +178,33 @@ func mfaStep(in Input, allowed []string) Step {
 	}
 }
 
+var mfaRank = map[policy.MFALevel]int{policy.MFANone: 0, policy.MFAAny: 1, policy.MFAPhishingResistant: 2}
+
+// acrLevel is the second-factor level acr_values asks for. The values are
+// alternatives in order of preference (OIDC Core §3.1.2.1), so any of them
+// would do: the weakest one known is the minimum. Unknown values are
+// ignored.
+func acrLevel(values []string) policy.MFALevel {
+	byACR := map[string]policy.MFALevel{
+		token.ACRPassword: policy.MFANone, token.ACRMFA: policy.MFAAny, token.ACRPhishingResistant: policy.MFAPhishingResistant,
+	}
+	level, found := policy.MFAPhishingResistant, false
+	for _, v := range values {
+		if l, ok := byACR[v]; ok && (!found || mfaRank[l] < mfaRank[level]) {
+			level, found = l, true
+		}
+	}
+	if !found {
+		return policy.MFANone
+	}
+	return level
+}
+
 // hasSecondFactor reports whether the amr holds a second factor the Policy
-// allows. A recovery code stands in for the factor it backs up, so it
-// counts whatever factors are allowed.
+// allows. A recovery code backs up the Account's TOTP factor (the only one
+// with recovery codes so far), so it counts where TOTP is allowed.
 func hasSecondFactor(amr, allowed []string) bool {
-	if slices.Contains(amr, token.AMRRecoveryCode) {
+	if slices.Contains(amr, token.AMRRecoveryCode) && slices.Contains(allowed, "totp") {
 		return true
 	}
 	for _, m := range amr {

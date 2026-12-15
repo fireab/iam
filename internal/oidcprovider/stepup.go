@@ -40,6 +40,7 @@ const stepUpDeniedText = "the tenant's policy requires a sign-in step that canno
 // run), where the browser goes.
 type StepUp struct {
 	ID        string // the AuthRequest
+	ClientID  string
 	UILocales []string
 	AccountID uuid.UUID
 	Step      stepup.Step
@@ -70,11 +71,20 @@ func (p *Provider) tenantSet(ctx context.Context, id string, tenantID uuid.UUID)
 	case err != nil:
 		return Next{}, err
 	}
-	step, need, err := p.evaluate(ctx, ar, auth)
+	accountID, err := identity.ParseSubject(ar.Subject)
+	if err != nil {
+		return Next{}, fmt.Errorf("oidcprovider: auth request subject: %w", err)
+	}
+	step, need, err := p.evaluate(ctx, ar, accountID, auth)
 	if err != nil {
 		return Next{}, err
 	}
-	return p.decide(ctx, ar, auth, step, need)
+	if need && step.Supported && !slices.Contains(ar.Prompt, oidc.PromptNone) {
+		// Audited once per request, here; the Step-up page re-evaluates on
+		// every view and form without writing.
+		p.recordStepUp(ctx, ar, accountID, actionStepUpRequired, step)
+	}
+	return p.nextFor(ctx, ar, accountID, auth, step, need)
 }
 
 // StepUp re-evaluates a request waiting for its Step-up against the
@@ -100,12 +110,12 @@ func (p *Provider) StepUp(ctx context.Context, id string, sessionID uuid.UUID) (
 	if err != nil {
 		return StepUp{}, err
 	}
-	step, need, err := p.evaluate(ctx, ar, sess)
+	step, need, err := p.evaluate(ctx, ar, accountID, sess)
 	if err != nil {
 		return StepUp{}, err
 	}
-	out := StepUp{ID: ar.ID, UILocales: ar.UILocales, AccountID: accountID, Step: step}
-	next, err := p.decide(ctx, ar, sess, step, need)
+	out := StepUp{ID: ar.ID, ClientID: ar.ClientID, UILocales: ar.UILocales, AccountID: accountID, Step: step}
+	next, err := p.nextFor(ctx, ar, accountID, sess, step, need)
 	if err != nil {
 		return StepUp{}, err
 	}
@@ -115,24 +125,21 @@ func (p *Provider) StepUp(ctx context.Context, id string, sessionID uuid.UUID) (
 	return out, nil
 }
 
-// decide turns a Step-up decision into where the browser goes: the
+// nextFor turns a Step-up decision into where the browser goes: the
 // callback when nothing is needed (recording the session's authentication
 // on the request), the Step-up page for a step the IAM can run, else the
-// Client with an error (audited).
-func (p *Provider) decide(ctx context.Context, ar *authRequest, sess session.Session, step stepup.Step, need bool) (Next, error) {
+// Client with an error (audited as login.step_up_denied; the request ends,
+// so once).
+func (p *Provider) nextFor(ctx context.Context, ar *authRequest, accountID uuid.UUID, sess session.Session, step stepup.Step, need bool) (Next, error) {
 	if !need {
-		if err := p.storage.requests.steppedUp(ctx, ar.ID, sess.ID, sess.AuthTime, sess.AMR, sess.ACR); err != nil {
+		if err := p.storage.requests.steppedUp(ctx, ar.ID, sess); err != nil {
 			return Next{}, loginGone(err)
 		}
 		return Next{Step: NextCallback, URL: op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), ar.ID)}, nil
 	}
 	promptNone := slices.Contains(ar.Prompt, oidc.PromptNone)
-	action := actionStepUpRequired
 	if !step.Supported || promptNone {
-		action = actionStepUpDenied
-	}
-	if err := p.recordStepUp(ctx, ar, action, step); err != nil {
-		return Next{}, err
+		p.recordStepUp(ctx, ar, accountID, actionStepUpDenied, step)
 	}
 	switch {
 	case promptNone:
@@ -145,11 +152,7 @@ func (p *Provider) decide(ctx context.Context, ar *authRequest, sess session.Ses
 
 // evaluate gathers the Step-up inputs (docs/06 §4) for the request and the
 // session's authentication, and decides.
-func (p *Provider) evaluate(ctx context.Context, ar *authRequest, sess session.Session) (stepup.Step, bool, error) {
-	accountID, err := identity.ParseSubject(ar.Subject)
-	if err != nil {
-		return stepup.Step{}, false, fmt.Errorf("oidcprovider: auth request subject: %w", err)
-	}
+func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid.UUID, sess session.Session) (stepup.Step, bool, error) {
 	c, err := p.storage.registry.Get(ctx, ar.ClientID)
 	if err != nil {
 		return stepup.Step{}, false, fmt.Errorf("oidcprovider: get client: %w", err)
@@ -161,7 +164,7 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, sess session.S
 	in := stepup.Input{
 		Now: time.Now(), Policy: pol, AuthTime: sess.AuthTime, AMR: sess.AMR,
 		LoginKind: string(identity.KindEmail), // the only Identifier that signs in so far
-		ACRValues: ar.ACRValues,
+		ACRValues: ar.ACRValues, RequestStart: ar.CreatedAt,
 		// Session limits (rule 7) are enforced at Grant creation by their
 		// own ticket (123ru7v3chx); the decision is in stepup.Evaluate.
 		ActiveSessions: -1,
@@ -202,27 +205,22 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, sess session.S
 	return step, need, nil
 }
 
-// recordStepUp audits a Step-up the session needs (or is refused) on the
-// Tenant's chain. Best effort for the "required" record: losing it must
-// not block the login; a refusal is recorded before the request ends.
-func (p *Provider) recordStepUp(ctx context.Context, ar *authRequest, action string, step stepup.Step) error {
-	accountID, err := identity.ParseSubject(ar.Subject)
-	if err != nil {
-		return fmt.Errorf("oidcprovider: auth request subject: %w", err)
-	}
+// recordStepUp audits a Step-up the session needs, or one refused, on the
+// Tenant's chain. Best effort, like the other login audit records written
+// outside the login's own transaction: losing one must not block or
+// change the login's outcome.
+func (p *Provider) recordStepUp(ctx context.Context, ar *authRequest, accountID uuid.UUID, action string, step stepup.Step) {
 	tenantID := ar.TenantID
-	err = p.storage.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+	err := p.storage.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		_, err := audit.AppendBy(ctx, tx, audit.Actor{Type: audit.ActorAccount, ID: &accountID}, audit.Event{
 			Action: action, TenantID: &tenantID, TargetType: "session", TargetID: &ar.SessionID, SubjectAccountID: &accountID,
 			Result: resultOf(action), Details: map[string]any{"client_id": ar.ClientID, "step": string(step.Kind)},
 		})
 		return err
 	})
-	if err != nil && action == actionStepUpRequired {
-		slog.ErrorContext(ctx, "audit step-up", "err", err)
-		return nil
+	if err != nil {
+		slog.ErrorContext(ctx, "audit step-up", "action", action, "err", err)
 	}
-	return err
 }
 
 func resultOf(action string) audit.Result {

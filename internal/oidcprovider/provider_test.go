@@ -324,7 +324,7 @@ func TestDiscoveryAndJWKS(t *testing.T) {
 		if c, _ := json.Marshal(d["claims_supported"]); !strings.Contains(string(c), `"email_verified"`) || !strings.Contains(string(c), `"sid"`) {
 			t.Errorf("%s claims_supported = %s", p, c)
 		}
-		if a, _ := json.Marshal(d["acr_values_supported"]); string(a) != `["urn:iam:acr:pwd","urn:iam:acr:mfa","urn:iam:acr:phr"]` {
+		if a, _ := json.Marshal(d["acr_values_supported"]); string(a) != `["urn:iam:acr:pwd","urn:iam:acr:mfa"]` {
 			t.Errorf("%s acr_values_supported = %s", p, a)
 		}
 	}

@@ -16,6 +16,7 @@ func base() stepup.Input {
 	return stepup.Input{
 		Now: now, Policy: policy.Defaults(), AuthTime: now.Add(-time.Minute), AMR: []string{token.AMRPassword},
 		LoginKind: "email", VerifiedKinds: []string{"email"}, PasswordLength: 19, ActiveSessions: -1,
+		RequestStart: now.Add(-10 * time.Second), // the session is older: reused
 	}
 }
 
@@ -60,6 +61,14 @@ func TestEvaluate(t *testing.T) {
 			in.AuthTime = now.Add(-10 * time.Minute)
 		}), &stepup.Step{Kind: stepup.Reauthenticate, Supported: true}},
 
+		{"1: max_age=0 (prompt=login) met by a login in this request", with(func(in *stepup.Input) {
+			in.MaxAge = ptr(time.Duration(0))
+			in.AuthTime = now.Add(-5 * time.Second)
+		}), nil},
+		{"1: max_age=0 asks a reused session again", with(func(in *stepup.Input) {
+			in.MaxAge = ptr(time.Duration(0))
+		}), &stepup.Step{Kind: stepup.Reauthenticate, Supported: true}},
+
 		// Rule 2.
 		{"2: mfa any, TOTP enrolled: prompt", with(func(in *stepup.Input) {
 			mfa(policy.MFAAny)(in)
@@ -74,6 +83,16 @@ func TestEvaluate(t *testing.T) {
 		{"2: a recovery code satisfies it", with(func(in *stepup.Input) {
 			mfa(policy.MFAAny)(in)
 			in.AMR = []string{token.AMRPassword, token.AMRRecoveryCode}
+		}), nil},
+		{"2: a recovery code does not count when TOTP is not allowed", with(func(in *stepup.Input) {
+			mfa(policy.MFAAny, "passkey")(in)
+			in.AMR = []string{token.AMRPassword, token.AMRRecoveryCode}
+		}), &stepup.Step{Kind: stepup.MFAEnroll}},
+		{"2: acr_values are alternatives: the weakest listed is the minimum", with(func(in *stepup.Input) {
+			in.ACRValues = []string{token.ACRPhishingResistant, token.ACRPassword}
+		}), nil},
+		{"2: unknown acr_values are ignored", with(func(in *stepup.Input) {
+			in.ACRValues = []string{"urn:example:gold"}
 		}), nil},
 		{"2: otp does not count when TOTP is not allowed", with(func(in *stepup.Input) {
 			mfa(policy.MFAAny, "passkey")(in)
