@@ -114,8 +114,12 @@ func newTestOP(t *testing.T) *testOP {
 // active Membership.
 func newMember(ctx context.Context, tx pgx.Tx, email string, tenants ...uuid.UUID) (uuid.UUID, error) {
 	system := audit.Actor{Type: audit.ActorSystem}
-	acc, _, err := identity.CreateAccount(ctx, tx, identity.NewAccount{Email: email, Status: identity.StatusActive}, system)
+	acc, ident, err := identity.CreateAccount(ctx, tx, identity.NewAccount{Email: email, Status: identity.StatusActive}, system)
 	if err != nil {
+		return uuid.Nil, err
+	}
+	// Signing in needs a verified email (and the default Policy requires one).
+	if _, err := identity.MarkVerified(ctx, tx, ident.ID, system); err != nil {
 		return uuid.Nil, err
 	}
 	for _, t := range tenants {
@@ -320,7 +324,7 @@ func TestDiscoveryAndJWKS(t *testing.T) {
 		if c, _ := json.Marshal(d["claims_supported"]); !strings.Contains(string(c), `"email_verified"`) || !strings.Contains(string(c), `"sid"`) {
 			t.Errorf("%s claims_supported = %s", p, c)
 		}
-		if a, _ := json.Marshal(d["acr_values_supported"]); string(a) != `["urn:iam:acr:pwd"]` {
+		if a, _ := json.Marshal(d["acr_values_supported"]); string(a) != `["urn:iam:acr:pwd","urn:iam:acr:mfa"]` {
 			t.Errorf("%s acr_values_supported = %s", p, a)
 		}
 	}

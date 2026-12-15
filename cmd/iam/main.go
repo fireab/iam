@@ -24,6 +24,7 @@ import (
 	"github.com/fireab/iam/internal/buildinfo"
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/crypto"
@@ -98,6 +99,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 }
 
+// mfaIssuer is the name authenticator apps show next to TOTP entries.
+const mfaIssuer = "Central IAM"
+
 // readinessTimeout bounds one /health/ready call across all checks.
 const readinessTimeout = 2 * time.Second
 
@@ -147,8 +151,8 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		}
 		login, err := web.NewLogin(web.LoginConfig{
 			Requests: provider, Pool: infra.pool, Passwords: passwords,
-			Sessions: sessions,
-			Issuer:   strings.TrimSuffix(cfg.Issuer, "/"), CSRFKey: csrfKey,
+			Sessions: sessions, MFA: mfa.NewService(infra.pool, infra.keyring, limiter, mfaIssuer),
+			Issuer: strings.TrimSuffix(cfg.Issuer, "/"), CSRFKey: csrfKey,
 			Limits: loginLimits,
 		})
 		if err != nil {

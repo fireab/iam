@@ -27,6 +27,7 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/redis"
@@ -75,6 +76,7 @@ type Requests interface {
 	LoginRequired(ctx context.Context, id string) (string, error)
 	TenantChoices(ctx context.Context, id string, sessionID uuid.UUID, actor audit.Actor) (oidcprovider.TenantChoice, error)
 	ChooseTenant(ctx context.Context, id string, sessionID, tenantID uuid.UUID, actor audit.Actor) (oidcprovider.Next, error)
+	StepUp(ctx context.Context, id string, sessionID uuid.UUID) (oidcprovider.StepUp, error)
 }
 
 // LoginConfig wires the login UI.
@@ -83,6 +85,8 @@ type LoginConfig struct {
 	Pool      *db.Pool
 	Passwords *identity.Passwords
 	Sessions  *session.Store
+	// MFA verifies and enrolls second factors on the Step-up pages.
+	MFA *mfa.Service
 	// Issuer is IAM_ISSUER: its origin is the only one allowed to post the
 	// forms.
 	Issuer string
@@ -118,15 +122,15 @@ type Login struct {
 // NewLogin builds the login UI.
 func NewLogin(cfg LoginConfig) (*Login, error) {
 	u, err := url.Parse(cfg.Issuer)
-	if err != nil || u.Host == "" || len(cfg.CSRFKey) < 32 {
-		return nil, errors.New("web: login needs the issuer URL and a 32-byte CSRF key")
+	if err != nil || u.Host == "" || len(cfg.CSRFKey) < 32 || cfg.MFA == nil {
+		return nil, errors.New("web: login needs the issuer URL, a 32-byte CSRF key and the MFA service")
 	}
 	bundle, err := newBundle()
 	if err != nil {
 		return nil, err
 	}
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"identifier", "password", "tenant", "error", "logged_out"} {
+	for _, name := range []string{"identifier", "password", "tenant", "stepup", "error", "logged_out"} {
 		t, err := template.ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
@@ -151,6 +155,12 @@ func (l *Login) Handler() http.Handler {
 	mux.HandleFunc("POST "+passwordPostPath, l.passwordSubmit)
 	mux.HandleFunc("GET "+tenantPath, l.tenantPage)
 	mux.HandleFunc("POST "+tenantPath, l.tenantSubmit)
+	mux.HandleFunc("GET "+stepUpPath, l.stepUpPage)
+	mux.HandleFunc("POST "+stepUpPasswordPath, l.stepUpPassword)
+	mux.HandleFunc("POST "+stepUpTOTPPath, l.stepUpTOTP)
+	mux.HandleFunc("POST "+stepUpRecoveryPath, l.stepUpRecovery)
+	mux.HandleFunc("POST "+stepUpEnrollPath, l.stepUpEnroll)
+	mux.HandleFunc("POST "+stepUpNewPasswordPath, l.stepUpNewPasswordSubmit)
 	mux.HandleFunc("GET "+oidcprovider.LoggedOutPath, l.loggedOut)
 	mux.Handle("GET "+staticPrefix, l.static)
 	return mux
@@ -166,6 +176,15 @@ type page struct {
 	SigningInAs string
 	Error       string
 	Tenants     []tenantOption // tenant chooser
+	// Step-up pages (docs/04 F2).
+	Step          string        // stepup.Kind, or "recovery_codes"
+	Intro         string        // a localized line with data
+	QR            template.HTML // inline SVG of the otpauth URI
+	OTPAuthURI    template.URL
+	Secret        string // TOTP secret, for manual entry
+	Enrollment    string // TOTP enrollment ID
+	RecoveryCodes []string
+	ContinueURL   string
 }
 
 // view is one sign-in request being shown to one browser.

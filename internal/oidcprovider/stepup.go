@@ -1,0 +1,231 @@
+package oidcprovider
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/zitadel/oidc/v3/pkg/oidc"
+	"github.com/zitadel/oidc/v3/pkg/op"
+
+	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/platform/db/dbgen"
+	"github.com/fireab/iam/internal/session"
+	"github.com/fireab/iam/internal/stepup"
+)
+
+// StepUpPath is the login UI's Step-up page (docs/04 F2), with the
+// AuthRequest ID in the authRequest query parameter.
+const StepUpPath = "/login/stepup"
+
+// Audit actions of the Step-up (on the Tenant's chain).
+const (
+	actionStepUpRequired = "login.step_up_required"
+	actionStepUpDenied   = "login.step_up_denied"
+)
+
+// stepUpDeniedText describes a Step-up the IAM cannot run (passkey or phone
+// not available yet), or one prompt=none forbids.
+const stepUpDeniedText = "the tenant's policy requires a sign-in step that cannot be completed"
+
+// StepUp is the state of a request waiting for its Step-up: the step the
+// login UI shows next, or, once nothing is left (or the step cannot be
+// run), where the browser goes.
+type StepUp struct {
+	ID        string // the AuthRequest
+	ClientID  string
+	UILocales []string
+	AccountID uuid.UUID
+	Step      stepup.Step
+	// Next is set when the request is done with Step-up: the callback
+	// (NextCallback) or the Client with an error (NextClient).
+	Next *Next
+}
+
+// tenantSet records the Active Tenant on the request, then runs the Step-up
+// decision (docs/06 §4). Every way of resolving the Tenant (CompleteLogin,
+// ChooseTenant, a tenant switch) ends here, before a code can be issued.
+// A reused IAM Session is read from PostgreSQL (its factors may have
+// changed since the login UI's cached copy); a new login's session row is
+// written only after this, so its decision uses the request's own
+// authentication, which the row will copy.
+func (p *Provider) tenantSet(ctx context.Context, id string, tenantID uuid.UUID) (Next, error) {
+	if err := p.storage.requests.setTenant(ctx, id, tenantID); err != nil {
+		return Next{}, loginGone(err)
+	}
+	ar, err := p.storage.requests.get(ctx, id)
+	if err != nil {
+		return Next{}, loginGone(err)
+	}
+	auth, err := p.storage.sessions.Get(ctx, ar.SessionID)
+	switch {
+	case errors.Is(err, session.ErrNotFound):
+		auth = session.Session{ID: ar.SessionID, AuthTime: ar.AuthTime, AMR: ar.AMR, ACR: ar.ACR}
+	case err != nil:
+		return Next{}, err
+	}
+	accountID, err := identity.ParseSubject(ar.Subject)
+	if err != nil {
+		return Next{}, fmt.Errorf("oidcprovider: auth request subject: %w", err)
+	}
+	step, need, err := p.evaluate(ctx, ar, accountID, auth)
+	if err != nil {
+		return Next{}, err
+	}
+	if need && step.Supported && !slices.Contains(ar.Prompt, oidc.PromptNone) {
+		// Audited once per request, here; the Step-up page re-evaluates on
+		// every view and form without writing.
+		p.recordStepUp(ctx, ar, accountID, actionStepUpRequired, step)
+	}
+	return p.nextFor(ctx, ar, accountID, auth, step, need)
+}
+
+// StepUp re-evaluates a request waiting for its Step-up against the
+// browser's IAM Session (sessionID, the one the login was recorded with):
+// after each step the login UI calls it to learn the next one. A request
+// of another session, or not waiting, is ErrLoginRequestNotFound.
+func (p *Provider) StepUp(ctx context.Context, id string, sessionID uuid.UUID) (StepUp, error) {
+	ar, err := p.storage.requests.get(ctx, id)
+	if err != nil {
+		return StepUp{}, loginGone(err)
+	}
+	if !ar.waitingForStepUp() || sessionID == uuid.Nil || ar.SessionID != sessionID {
+		return StepUp{}, ErrLoginRequestNotFound
+	}
+	accountID, err := identity.ParseSubject(ar.Subject)
+	if err != nil {
+		return StepUp{}, fmt.Errorf("oidcprovider: auth request subject: %w", err)
+	}
+	sess, err := p.storage.sessions.Get(ctx, sessionID)
+	if errors.Is(err, session.ErrNotFound) {
+		return StepUp{}, ErrLoginRequestNotFound
+	}
+	if err != nil {
+		return StepUp{}, err
+	}
+	step, need, err := p.evaluate(ctx, ar, accountID, sess)
+	if err != nil {
+		return StepUp{}, err
+	}
+	out := StepUp{ID: ar.ID, ClientID: ar.ClientID, UILocales: ar.UILocales, AccountID: accountID, Step: step}
+	next, err := p.nextFor(ctx, ar, accountID, sess, step, need)
+	if err != nil {
+		return StepUp{}, err
+	}
+	if next.Step != NextStepUp {
+		out.Next = &next
+	}
+	return out, nil
+}
+
+// nextFor turns a Step-up decision into where the browser goes: the
+// callback when nothing is needed (recording the session's authentication
+// on the request), the Step-up page for a step the IAM can run, else the
+// Client with an error (audited as login.step_up_denied; the request ends,
+// so once).
+func (p *Provider) nextFor(ctx context.Context, ar *authRequest, accountID uuid.UUID, sess session.Session, step stepup.Step, need bool) (Next, error) {
+	if !need {
+		if err := p.storage.requests.steppedUp(ctx, ar.ID, sess); err != nil {
+			return Next{}, loginGone(err)
+		}
+		return Next{Step: NextCallback, URL: op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), ar.ID)}, nil
+	}
+	promptNone := slices.Contains(ar.Prompt, oidc.PromptNone)
+	if !step.Supported || promptNone {
+		p.recordStepUp(ctx, ar, accountID, actionStepUpDenied, step)
+	}
+	switch {
+	case promptNone:
+		return p.endRequest(ctx, ar.ID, string(oidc.InteractionRequired), "the user must complete a sign-in step")
+	case !step.Supported:
+		return p.endRequest(ctx, ar.ID, string(oidc.AccessDenied), stepUpDeniedText)
+	}
+	return Next{Step: NextStepUp, URL: p.issuer + StepUpPath + "?authRequest=" + url.QueryEscape(ar.ID)}, nil
+}
+
+// evaluate gathers the Step-up inputs (docs/06 §4) for the request and the
+// session's authentication, and decides.
+func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid.UUID, sess session.Session) (stepup.Step, bool, error) {
+	c, err := p.storage.registry.Get(ctx, ar.ClientID)
+	if err != nil {
+		return stepup.Step{}, false, fmt.Errorf("oidcprovider: get client: %w", err)
+	}
+	pol, err := p.storage.policies.Effective(ctx, ar.TenantID, c.ID)
+	if err != nil {
+		return stepup.Step{}, false, fmt.Errorf("oidcprovider: effective policy: %w", err)
+	}
+	in := stepup.Input{
+		Now: time.Now(), Policy: pol, AuthTime: sess.AuthTime, AMR: sess.AMR,
+		LoginKind: string(identity.KindEmail), // the only Identifier that signs in so far
+		ACRValues: ar.ACRValues, RequestStart: ar.CreatedAt,
+		// Session limits (rule 7) are enforced at Grant creation by their
+		// own ticket (123ru7v3chx); the decision is in stepup.Evaluate.
+		ActiveSessions: -1,
+	}
+	if ar.MaxAge != nil && *ar.MaxAge < uint(session.AbsoluteLifetime/time.Second) {
+		d := time.Duration(*ar.MaxAge) * time.Second // #nosec G115 -- bounded above
+		in.MaxAge = &d
+	}
+	err = p.storage.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		n, err := q.CountConfirmedTOTP(ctx, accountID)
+		if err != nil {
+			return err
+		}
+		in.HasTOTP = n > 0
+		cred, err := q.GetPasswordCredential(ctx, accountID)
+		switch {
+		case err == nil:
+			in.PasswordLength = int(cred.LengthAtSet)
+		case !errors.Is(err, pgx.ErrNoRows):
+			return err
+		}
+		idents, err := identity.ListIdentifiers(ctx, tx, accountID)
+		if err != nil {
+			return err
+		}
+		for _, i := range idents {
+			if i.Verified() && !slices.Contains(in.VerifiedKinds, string(i.Kind)) {
+				in.VerifiedKinds = append(in.VerifiedKinds, string(i.Kind))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return stepup.Step{}, false, fmt.Errorf("oidcprovider: step-up inputs: %w", err)
+	}
+	step, need := stepup.Evaluate(in)
+	return step, need, nil
+}
+
+// recordStepUp audits a Step-up the session needs, or one refused, on the
+// Tenant's chain. Best effort, like the other login audit records written
+// outside the login's own transaction: losing one must not block or
+// change the login's outcome.
+func (p *Provider) recordStepUp(ctx context.Context, ar *authRequest, accountID uuid.UUID, action string, step stepup.Step) {
+	tenantID := ar.TenantID
+	err := p.storage.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		_, err := audit.AppendBy(ctx, tx, audit.Actor{Type: audit.ActorAccount, ID: &accountID}, audit.Event{
+			Action: action, TenantID: &tenantID, TargetType: "session", TargetID: &ar.SessionID, SubjectAccountID: &accountID,
+			Result: resultOf(action), Details: map[string]any{"client_id": ar.ClientID, "step": string(step.Kind)},
+		})
+		return err
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "audit step-up", "action", action, "err", err)
+	}
+}
+
+func resultOf(action string) audit.Result {
+	if action == actionStepUpDenied {
+		return audit.Failure
+	}
+	return audit.Success
+}
