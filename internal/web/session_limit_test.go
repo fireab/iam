@@ -47,42 +47,45 @@ func (se stepUpEnv) auditCount(t *testing.T, action string) int {
 	return n
 }
 
-// TestSessionLimitEvictOldest (F11): with max_active = 1 and evict_oldest,
-// a second device's sign-in revokes the first device's Grants in that
-// Tenant, and only there.
+// TestSessionLimitEvictOldest (F11): lowering max_active to 1 leaves the
+// two running sessions alone; the next new device's sign-in then revokes
+// the older sessions' Grants in that Tenant until it fits, and only there.
+// A session only in another Tenant is not counted.
 func TestSessionLimitEvictOldest(t *testing.T) {
 	se := newStepUpEnv(t)
-	se.setPolicy(t, se.beta.ID, `{}`) // Beta: no rules, to hold a Grant elsewhere
-	a := se.browser(t)
+	se.setPolicy(t, se.beta.ID, `{}`) // Beta: no rules, to hold Grants elsewhere
+	a, b, c := se.browser(t), se.browser(t), se.browser(t)
+	for _, step := range []struct {
+		b      *browser
+		tenant string
+	}{{a, "login"}, {a, "beta"}, {b, "login"}, {c, "beta"}} {
+		_, loc := se.enter(t, step.b, step.tenant, nil)
+		se.claimsAt(t, step.b, loc)
+	}
+
+	// The limit arrives after two devices signed in: nothing changes until
+	// the next Grant creation, and a device entering again is not new.
+	se.setPolicy(t, se.login.ID, `{"session": {"max_active": 1, "on_limit": "evict_oldest"}}`)
 	_, loc := se.enter(t, a, "login", nil)
 	se.claimsAt(t, a, loc)
-	_, loc = se.enter(t, a, "beta", nil)
-	se.claimsAt(t, a, loc)
-
-	// The limit arrives after the first device signed in: nothing changes
-	// until the next Grant creation.
-	se.setPolicy(t, se.login.ID, `{"session": {"max_active": 1, "on_limit": "evict_oldest"}}`)
-	if got := se.grantStates(t, se.login.ID); got["active"] != 1 {
-		t.Fatalf("after lowering the limit: %v, want the first device's Grant still active", got)
+	if got := se.grantStates(t, se.login.ID); got["active"] != 2 {
+		t.Fatalf("after lowering the limit: %v, want both running sessions' Grants active", got)
 	}
-	// The same device entering again holds its Grant already: not new.
-	_, loc = se.enter(t, a, "login", nil)
-	se.claimsAt(t, a, loc)
 
-	b := se.browser(t)
-	_, loc = se.enter(t, b, "login", nil)
+	// c holds a Grant in Beta only: entering Login, it is new there.
+	_, loc = se.enter(t, c, "login", nil)
 	if !isCallback(loc) {
-		t.Fatalf("second device: %s, want the callback (evict_oldest needs no page)", loc)
+		t.Fatalf("new device: %s, want the callback (evict_oldest needs no page)", loc)
 	}
-	se.claimsAt(t, b, loc)
-	if got := se.grantStates(t, se.login.ID); got["active"] != 1 || got["revoked/session_limit"] != 1 {
-		t.Fatalf("Login Grants after the second device: %v, want 1 active and the first revoked for session_limit", got)
+	se.claimsAt(t, c, loc)
+	if got := se.grantStates(t, se.login.ID); got["active"] != 1 || got["revoked/session_limit"] != 2 {
+		t.Fatalf("Login Grants after the new device: %v, want 1 active and 2 revoked for session_limit", got)
 	}
-	if got := se.grantStates(t, se.beta.ID); got["active"] != 1 {
-		t.Fatalf("Beta Grants: %v, want the first device's Beta Grant untouched", got)
+	if got := se.grantStates(t, se.beta.ID); got["active"] != 2 {
+		t.Fatalf("Beta Grants: %v, want both untouched", got)
 	}
-	if n := se.auditCount(t, "session.limit_evicted"); n != 1 {
-		t.Fatalf("session.limit_evicted audited %d times, want 1", n)
+	if n := se.auditCount(t, "session.limit_evicted"); n != 2 {
+		t.Fatalf("session.limit_evicted audited %d times, want 2", n)
 	}
 }
 

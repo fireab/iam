@@ -79,9 +79,10 @@ type Input struct {
 	HasTOTP        bool
 	VerifiedKinds  []string // Identifier kinds with a verified Identifier
 	PasswordLength int      // length at set time; 0: no password
-	// ActiveSessions is the number of active IAM Sessions holding Grants in
-	// the scope of session.max_active, this one included; -1 skips rule 7.
-	ActiveSessions int
+	// OverSessionLimit: this session entering would put the Account above
+	// one of the Policy's session limits (the caller counts each limit in
+	// its own scope, F11).
+	OverSessionLimit bool
 }
 
 // factorOf maps a second-factor amr value to the policy factor it is.
@@ -171,8 +172,7 @@ func Evaluate(in Input) (Step, bool) {
 	// 7. Session limit (F11). Only deny_new stops the login: the user signs
 	// a device out on the Step-up page. evict_oldest needs no step: the
 	// oldest session's Grants are revoked when the new Grant is created.
-	if p.Session != nil && p.Session.MaxActive != nil && in.ActiveSessions > *p.Session.MaxActive &&
-		p.Session.OnLimit != nil && *p.Session.OnLimit == policy.OnLimitDenyNew {
+	if in.OverSessionLimit && p.Session != nil && p.Session.OnLimit != nil && *p.Session.OnLimit == policy.OnLimitDenyNew {
 		return Step{Kind: SessionLimit, OnLimit: policy.OnLimitDenyNew, Supported: true}, true
 	}
 	return Step{}, false

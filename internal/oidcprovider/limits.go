@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/google/uuid"
 
@@ -14,51 +13,65 @@ import (
 	"github.com/fireab/iam/internal/session"
 )
 
-// sessionLimit is the effective Policy's session limit for an Account
-// entering a Tenant with a Client, and its scope (F11): the Client in the
-// Tenant when the Client's own Policy sets session.max_active, else the
-// whole Tenant. Max 0: no limit.
-func (s *Storage) sessionLimit(ctx context.Context, pol policy.Policy, accountID, tenantID, clientID uuid.UUID) (session.Limit, session.Scope, error) {
-	sc := session.Scope{AccountID: accountID, TenantID: tenantID}
+// sessionLimits are the Policy's session limits for an Account entering a
+// Tenant with a Client (F11), each in its own scope: the Tenant layer's
+// max_active counts the Account's sessions across the Tenant, the Client
+// layers' (the stricter of the two) only those with this Client. on_limit
+// is the effective Policy's (deny_new wins over evict_oldest). None when
+// the effective Policy has no limit.
+func (s *Storage) sessionLimits(ctx context.Context, pol policy.Policy, accountID, tenantID, clientID uuid.UUID) ([]session.Limit, error) {
 	if pol.Session == nil || pol.Session.MaxActive == nil {
-		return session.Limit{}, sc, nil
+		return nil, nil
 	}
-	perClient, err := s.policies.ClientSetsSessionLimit(ctx, tenantID, clientID)
+	layers, err := s.policies.SessionLimits(ctx, tenantID, clientID)
 	if err != nil {
-		return session.Limit{}, sc, fmt.Errorf("oidcprovider: session limit scope: %w", err)
+		return nil, fmt.Errorf("oidcprovider: session limits: %w", err)
 	}
-	lim := session.Limit{Max: *pol.Session.MaxActive, OnLimit: policy.OnLimitEvictOldest, PerClient: perClient}
+	onLimit := policy.OnLimitEvictOldest
 	if pol.Session.OnLimit != nil {
-		lim.OnLimit = *pol.Session.OnLimit
+		onLimit = *pol.Session.OnLimit
 	}
-	if perClient {
-		sc.ClientID, sc.PerClient = clientID, true
+	var out []session.Limit
+	if layers.Tenant != nil {
+		out = append(out, session.Limit{Max: *layers.Tenant, OnLimit: onLimit,
+			Scope: session.Scope{AccountID: accountID, TenantID: tenantID}})
 	}
-	return lim, sc, nil
+	if layers.Client != nil {
+		out = append(out, session.Limit{Max: *layers.Client, OnLimit: onLimit,
+			Scope: session.Scope{AccountID: accountID, TenantID: tenantID, ClientID: clientID, PerClient: true}})
+	}
+	return out, nil
 }
 
-// activeSessions is the Step-up input for rule 7 (F11): how many of the
-// Account's sessions would hold Grants in the scope once this one enters,
-// or -1 when this session already holds one there (no new Grant counts),
-// and the other sessions in the scope, for the deny_new page.
-func (s *Storage) activeSessions(ctx context.Context, sc session.Scope, sessionID uuid.UUID) (int, []session.Device, error) {
-	devices, err := s.sessions.InScope(ctx, sc)
-	if err != nil {
-		return 0, nil, err
+// exceededLimit is the first of the limits that sessionID entering would
+// exceed, with the Account's other sessions in its scope (oldest first),
+// for the "too many active sessions" page. Nil when none is exceeded.
+func (s *Storage) exceededLimit(ctx context.Context, limits []session.Limit, sessionID uuid.UUID) (*session.Limit, []session.Device, error) {
+	for i := range limits {
+		others, err := s.sessions.InScope(ctx, limits[i].Scope)
+		if err != nil {
+			return nil, nil, err
+		}
+		if limits[i].Over(sessionID, others) {
+			return &limits[i], others, nil
+		}
 	}
-	if slices.ContainsFunc(devices, func(d session.Device) bool { return d.SessionID == sessionID }) {
-		return -1, nil, nil
-	}
-	return len(devices) + 1, devices, nil
+	return nil, nil, nil
 }
 
-// SignOutDevice ends another of the Account's sessions in the session
-// limit's scope, from the "too many active sessions" Step-up page (F11,
-// deny_new): its Grants in the scope are revoked. sessionID is the
+// denyNew reports whether the limits stop the login at Step-up rule 7
+// (deny_new); evict_oldest limits are applied at the code exchange.
+func denyNew(limits []session.Limit) bool {
+	return len(limits) > 0 && limits[0].OnLimit == policy.OnLimitDenyNew
+}
+
+// SignOutDevice ends another of the Account's sessions in the scope of the
+// session limit the login exceeds, from the "too many active sessions"
+// Step-up page (F11, deny_new): its Grants in that scope are revoked. sessionID is the
 // browser's IAM Session, which must be the request's. Then the login UI
 // re-evaluates the Step-up. ErrLoginRequestNotFound when the request is not
 // this browser's or not waiting; session.ErrNotFound when target holds no
-// Grant in the scope.
+// Grant in the scope, or no limit is exceeded any more.
 func (p *Provider) SignOutDevice(ctx context.Context, id string, sessionID, target uuid.UUID, by audit.Actor) error {
 	ar, err := p.storage.requests.get(ctx, id)
 	if err != nil {
@@ -85,9 +98,16 @@ func (p *Provider) SignOutDevice(ctx context.Context, id string, sessionID, targ
 	if err != nil {
 		return fmt.Errorf("oidcprovider: effective policy: %w", err)
 	}
-	_, sc, err := p.storage.sessionLimit(ctx, pol, accountID, ar.TenantID, c.ID)
+	limits, err := p.storage.sessionLimits(ctx, pol, accountID, ar.TenantID, c.ID)
 	if err != nil {
 		return err
 	}
-	return p.storage.sessions.SignOutInScope(ctx, sc, target, by)
+	lim, _, err := p.storage.exceededLimit(ctx, limits, sessionID)
+	if err != nil {
+		return err
+	}
+	if lim == nil {
+		return session.ErrNotFound
+	}
+	return p.storage.sessions.SignOutInScope(ctx, lim.Scope, target, by)
 }

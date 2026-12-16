@@ -15,7 +15,7 @@ var now = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 func base() stepup.Input {
 	return stepup.Input{
 		Now: now, Policy: policy.Defaults(), AuthTime: now.Add(-time.Minute), LastSeen: now.Add(-time.Minute), AMR: []string{token.AMRPassword},
-		LoginKind: "email", VerifiedKinds: []string{"email"}, PasswordLength: 19, ActiveSessions: -1,
+		LoginKind: "email", VerifiedKinds: []string{"email"}, PasswordLength: 19,
 		RequestStart: now.Add(-10 * time.Second), // the session is older: reused
 	}
 }
@@ -158,21 +158,16 @@ func TestEvaluate(t *testing.T) {
 		}), nil},
 
 		// Rule 7.
-		{"7: above max_active", with(func(in *stepup.Input) {
+		{"7: over the limit with deny_new", with(func(in *stepup.Input) {
 			in.Policy.Session.MaxActive, in.Policy.Session.OnLimit = ptr(2), ptr(policy.OnLimitDenyNew)
-			in.ActiveSessions = 3
+			in.OverSessionLimit = true
 		}), &stepup.Step{Kind: stepup.SessionLimit, OnLimit: policy.OnLimitDenyNew, Supported: true}},
-		{"7: above max_active with evict_oldest needs no step", with(func(in *stepup.Input) {
+		{"7: over the limit with evict_oldest needs no step", with(func(in *stepup.Input) {
 			in.Policy.Session.MaxActive, in.Policy.Session.OnLimit = ptr(1), ptr(policy.OnLimitEvictOldest)
-			in.ActiveSessions = 2
+			in.OverSessionLimit = true
 		}), nil},
-		{"7: this session already counted (-1)", with(func(in *stepup.Input) {
+		{"7: within the limit", with(func(in *stepup.Input) {
 			in.Policy.Session.MaxActive, in.Policy.Session.OnLimit = ptr(1), ptr(policy.OnLimitDenyNew)
-			in.ActiveSessions = -1
-		}), nil},
-		{"7: at max_active", with(func(in *stepup.Input) {
-			in.Policy.Session.MaxActive = ptr(2)
-			in.ActiveSessions = 2
 		}), nil},
 
 		// Order: the earliest unmet rule wins.

@@ -209,21 +209,22 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 		Now: time.Now(), Policy: pol, AuthTime: sess.AuthTime, LastSeen: sess.LastSeen, AMR: sess.AMR,
 		LoginKind: string(identity.KindEmail), // the only Identifier that signs in so far
 		ACRValues: ar.ACRValues, RequestStart: ar.CreatedAt,
-		ActiveSessions: -1,
 	}
 	// Rule 7 (F11): under deny_new the login stops before a code is issued
-	// if the Account already has session.max_active sessions in the scope.
-	// The code exchange enforces the limit again, atomically, and does the
-	// evict_oldest eviction.
-	_, sc, err := p.storage.sessionLimit(ctx, pol, accountID, ar.TenantID, c.ID)
+	// if the Account already fills a session limit. The code exchange
+	// enforces the limits again, atomically, and does the evict_oldest
+	// eviction, so under evict_oldest nothing is counted here.
+	limits, err := p.storage.sessionLimits(ctx, pol, accountID, ar.TenantID, c.ID)
 	if err != nil {
 		return decision{}, err
 	}
 	var devices []session.Device
-	if pol.Session != nil && pol.Session.MaxActive != nil {
-		if in.ActiveSessions, devices, err = p.storage.activeSessions(ctx, sc, sess.ID); err != nil {
+	if denyNew(limits) {
+		lim, others, err := p.storage.exceededLimit(ctx, limits, sess.ID)
+		if err != nil {
 			return decision{}, err
 		}
+		in.OverSessionLimit, devices = lim != nil, others
 	}
 	if ar.MaxAge != nil && *ar.MaxAge < uint(session.MaxLifetime/time.Second) {
 		d := time.Duration(*ar.MaxAge) * time.Second // #nosec G115 -- bounded above

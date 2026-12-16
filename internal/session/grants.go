@@ -74,7 +74,7 @@ type GrantInput struct {
 	Scopes    []string
 	Actor     audit.Actor // the request's IP and user agent
 	Lifetimes Lifetimes   // from the effective policy
-	Limit     Limit       // session.max_active of the effective policy (F11)
+	Limits    []Limit     // the Policy's session limits (F11)
 }
 
 // Authorize creates (or renews) the Grant for a code exchange and, when
@@ -98,8 +98,7 @@ func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) 
 		if err != nil {
 			return fmt.Errorf("session: session status: %w", err)
 		}
-		sc := Scope{AccountID: in.AccountID, TenantID: in.TenantID, ClientID: in.ClientID, PerClient: in.Limit.PerClient}
-		switch err := enforceLimit(ctx, tx, q, sc, in.SessionID, in.Limit, in.Actor); {
+		switch err := enforceLimits(ctx, tx, q, in.AccountID, in.TenantID, in.SessionID, in.Limits, in.Actor); {
 		case errors.Is(err, ErrSessionLimit):
 			denied = true
 			return nil // commit the refusal's audit record, nothing else

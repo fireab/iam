@@ -161,13 +161,13 @@ func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bo
 	if err != nil {
 		return "", 0, serverError(ctx, "effective policy", err)
 	}
-	lim, _, err := s.sessionLimit(ctx, p, accountID, ar.TenantID, c.ID)
+	limits, err := s.sessionLimits(ctx, p, accountID, ar.TenantID, c.ID)
 	if err != nil {
 		return "", 0, serverError(ctx, "session limit", err)
 	}
 	refresh, err := s.sessions.Authorize(ctx, session.GrantInput{
 		SessionID: ar.SessionID, AccountID: accountID, ClientID: c.ID, ClientRef: c.ClientID,
-		TenantID: ar.TenantID, Scopes: ar.Scopes, Actor: requestActor(ctx), Lifetimes: lifetimes(p), Limit: lim,
+		TenantID: ar.TenantID, Scopes: ar.Scopes, Actor: requestActor(ctx), Lifetimes: lifetimes(p), Limits: limits,
 	}, withRefresh)
 	switch {
 	case errors.Is(err, session.ErrGrantRevoked):

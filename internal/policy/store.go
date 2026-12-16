@@ -375,12 +375,21 @@ func (r *Resolver) Effective(ctx context.Context, tenantID, clientID uuid.UUID) 
 	return out, err
 }
 
-// ClientSetsSessionLimit reports whether the Client's own Policy, for every
-// Tenant or for this one, sets session.max_active: then the limit counts
-// the Account's sessions with this Client, not in the whole Tenant (F11).
-// Not cached: it is read only when a limit applies.
-func (r *Resolver) ClientSetsSessionLimit(ctx context.Context, tenantID, clientID uuid.UUID) (bool, error) {
-	var sets bool
+// SessionLimits are the session.max_active values of a Tenant and a Client
+// in it, by layer (F11). Tenant counts the Account's sessions across the
+// Tenant; Client, the stricter of the Client's own layers (for every Tenant
+// and for this one), counts only the sessions with that Client. Nil: the
+// layer sets no limit.
+type SessionLimits struct {
+	Tenant *int
+	Client *int
+}
+
+// SessionLimits reads each layer's session.max_active, which the effective
+// Policy combines into one value but which count in different scopes.
+// Not cached: it is read only when the effective Policy has a limit.
+func (r *Resolver) SessionLimits(ctx context.Context, tenantID, clientID uuid.UUID) (SessionLimits, error) {
+	var out SessionLimits
 	err := r.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		layers, err := dbgen.New(tx).GetPolicyLayers(ctx, dbgen.GetPolicyLayersParams{ClientID: clientID, TenantID: tenantID})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -389,18 +398,23 @@ func (r *Resolver) ClientSetsSessionLimit(ctx context.Context, tenantID, clientI
 		if err != nil {
 			return fmt.Errorf("policy: get layers: %w", err)
 		}
-		for i, raw := range [][]byte{layers.ClientPolicy, layers.TenantClientPolicy} {
+		for i, raw := range [][]byte{layers.TenantPolicy, layers.ClientPolicy, layers.TenantClientPolicy} {
 			p, err := Decode(raw)
 			if err != nil {
-				return fmt.Errorf("policy: stored client layer %d: %w", i, err)
+				return fmt.Errorf("policy: stored layer %d: %w", i, err)
 			}
-			if p.Session != nil && p.Session.MaxActive != nil {
-				sets = true
+			if p.Session == nil || p.Session.MaxActive == nil {
+				continue
+			}
+			if i == 0 {
+				out.Tenant = p.Session.MaxActive
+			} else if out.Client == nil || *p.Session.MaxActive < *out.Client {
+				out.Client = p.Session.MaxActive
 			}
 		}
 		return nil
 	})
-	return sets, err
+	return out, err
 }
 
 func cacheKey(tenantID, clientID uuid.UUID, versions ...int32) string {

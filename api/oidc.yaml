@@ -936,11 +936,12 @@ paths:
            one (`/login/stepup/new-password`).
         7. `session_limit`: the Policy sets `session.max_active` with
            `on_limit: deny_new`, and the Account already has that many other
-           active IAM Sessions holding Grants in the scope (the Tenant, or
-           the Client in it when the Client Policy sets its own limit). The
+           active IAM Sessions holding Grants in a limit's scope (the Tenant
+           Policy's limit counts in the Tenant, the Client Policy's for that
+           Client only; both apply). The
            page lists them (device label, IP, last use) with a button to sign
            one out of the scope (`/login/stepup/sign-out`). Under
-           `evict_oldest` there is no page: the oldest session's Grants in
+           `evict_oldest` there is no page: the oldest sessions' Grants in
            the scope are revoked when the code is exchanged (F11).
 
         Each Step-up is recorded on the IAM Session (`amr`, `acr`,
@@ -1238,11 +1239,11 @@ paths:
     post:
       tags: [Login UI]
       operationId: loginStepUpSignOut
-      summary: "Step-up: sign a device out (session limit)"
+      summary: "Step-up: sign another IAM Session out (session limit)"
       description: |
         Rule 7 under `on_limit: deny_new` (docs/04 F11): revokes the Grants
-        that another of the Account's IAM Sessions holds in the session
-        limit's scope, with their refresh tokens (`grant.revoked` is
+        that another of the Account's IAM Sessions holds in the scope of the
+        session limit the login exceeds (the Tenant, or one Client in it), with their refresh tokens (`grant.revoked` is
         published for each; that session's Grants in other Tenants stay).
         Audited as `session.limit_signed_out` on the Tenant's chain. The
         browser then goes back to `/login/stepup`, which continues once the
