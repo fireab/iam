@@ -90,4 +90,4 @@ WHERE account_id = @account_id AND status = 'active' AND id <> @keep
 RETURNING id, token_hash;
 
 -- name: GetSessionAccount :one
-SELECT account_id, status FROM iam_sessions WHERE id = @id;
+SELECT account_id FROM iam_sessions WHERE id = @id;

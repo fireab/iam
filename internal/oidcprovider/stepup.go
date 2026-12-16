@@ -210,7 +210,7 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 		LoginKind: string(identity.KindEmail), // the only Identifier that signs in so far
 		ACRValues: ar.ACRValues, RequestStart: ar.CreatedAt,
 	}
-	if in.RevokedInTenant, err = p.storage.sessions.TenantRevocation(ctx, sess.ID, c.ID, ar.TenantID); err != nil {
+	if in.RevokedInTenant, err = p.storage.sessions.TenantRevocation(ctx, sess.ID, ar.TenantID); err != nil {
 		return decision{}, err
 	}
 	// Rule 7 (F11): under deny_new the login stops before a code is issued

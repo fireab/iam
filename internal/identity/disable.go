@@ -11,11 +11,8 @@ import (
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
+	"github.com/fireab/iam/internal/session"
 )
-
-// ReasonAccountDisabled is the revocation reason of the sessions ended
-// when an Account is disabled (session.ReasonAccountDisabled).
-const ReasonAccountDisabled = "account_disabled"
 
 // ErrAlreadyDisabled means the Account is already disabled.
 var ErrAlreadyDisabled = errors.New("identity: account already disabled")
@@ -23,10 +20,14 @@ var ErrAlreadyDisabled = errors.New("identity: account already disabled")
 // DisableAccount disables an Account inside tx (account or platform scope)
 // and revokes everything it holds (docs/04 F10): every IAM Session, with
 // its Grants in every Tenant and their refresh tokens, through sessions.
-// It is audited as account.disabled with the reason; a Platform Admin must
-// give one (audit refuses it otherwise). ErrNotFound for an unknown
-// Account, ErrAlreadyDisabled for a disabled one.
+// It is audited as account.disabled with the reason. A Platform Admin must
+// give one (session.ErrReasonRequired), and the Account is then notified.
+// ErrNotFound for an unknown Account, ErrAlreadyDisabled for a disabled
+// one.
 func DisableAccount(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, reason string, sessions SessionEnder, by audit.Actor) (Account, error) {
+	if err := session.RequireReason(by); err != nil {
+		return Account{}, err
+	}
 	q := dbgen.New(tx)
 	row, err := q.DisableAccount(ctx, dbgen.DisableAccountParams{ID: accountID, Reason: pgtype.Text{String: reason, Valid: reason != ""}})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -41,8 +42,11 @@ func DisableAccount(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, reason 
 	if err := record(ctx, tx, by, "account.disabled", "account", accountID, accountID, map[string]any{"reason": reason}); err != nil {
 		return Account{}, err
 	}
-	if _, err := sessions.EndAccountSessions(ctx, tx, accountID, uuid.Nil, ReasonAccountDisabled, by); err != nil {
+	if _, err := sessions.EndAccountSessions(ctx, tx, accountID, uuid.Nil, session.ReasonAccountDisabled, by); err != nil {
 		return Account{}, fmt.Errorf("identity: end sessions: %w", err)
+	}
+	if err := session.NotifyAccount(ctx, tx, nil, accountID, "account_disabled", by, nil); err != nil {
+		return Account{}, err
 	}
 	return toAccount(row), nil
 }

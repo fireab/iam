@@ -157,19 +157,14 @@ func (q *Queries) GetActiveSessionByTokenHash(ctx context.Context, tokenHash []b
 }
 
 const getSessionAccount = `-- name: GetSessionAccount :one
-SELECT account_id, status FROM iam_sessions WHERE id = $1
+SELECT account_id FROM iam_sessions WHERE id = $1
 `
 
-type GetSessionAccountRow struct {
-	AccountID uuid.UUID
-	Status    SessionStatus
-}
-
-func (q *Queries) GetSessionAccount(ctx context.Context, id uuid.UUID) (GetSessionAccountRow, error) {
+func (q *Queries) GetSessionAccount(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, getSessionAccount, id)
-	var i GetSessionAccountRow
-	err := row.Scan(&i.AccountID, &i.Status)
-	return i, err
+	var account_id uuid.UUID
+	err := row.Scan(&account_id)
+	return account_id, err
 }
 
 const getSessionStatus = `-- name: GetSessionStatus :one

@@ -14,6 +14,7 @@ import (
 	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
+	"github.com/fireab/iam/internal/session"
 )
 
 // ErrWrongPassword is returned by Change when the current password does not
@@ -55,10 +56,6 @@ type Passwords struct {
 type SessionEnder interface {
 	EndAccountSessions(ctx context.Context, tx pgx.Tx, accountID, keep uuid.UUID, reason string, by audit.Actor) ([]uuid.UUID, error)
 }
-
-// ReasonPasswordChanged is the revocation reason of the sessions a password
-// change ends (session.ReasonPasswordChanged).
-const ReasonPasswordChanged = "password_changed"
 
 // NewPasswords returns the service. sessions ends the other IAM Sessions
 // when a password is set; nil only where no session can exist (seeding).
@@ -111,7 +108,7 @@ func (p *Passwords) set(ctx context.Context, accountID uuid.UUID, password strin
 			return fmt.Errorf("identity: %w", err)
 		}
 		if p.sessions != nil {
-			if _, err := p.sessions.EndAccountSessions(ctx, tx, accountID, keep, ReasonPasswordChanged, by); err != nil {
+			if _, err := p.sessions.EndAccountSessions(ctx, tx, accountID, keep, session.ReasonPasswordChanged, by); err != nil {
 				return fmt.Errorf("identity: end other sessions: %w", err)
 			}
 		}

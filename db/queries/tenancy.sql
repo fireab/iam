@@ -63,8 +63,9 @@ INSERT INTO last_used_tenants (account_id, client_id, tenant_id) VALUES (@accoun
 ON CONFLICT ON CONSTRAINT last_used_tenants_pkey DO UPDATE SET tenant_id = EXCLUDED.tenant_id, updated_at = now();
 
 -- name: SetMembershipStatus :one
+-- No row when there is no Membership or it already has the status.
 UPDATE memberships SET status = @status, updated_at = now()
-WHERE tenant_id = @tenant_id AND account_id = @account_id
+WHERE tenant_id = @tenant_id AND account_id = @account_id AND status <> @status
 RETURNING *;
 
 -- name: DeleteMembership :one

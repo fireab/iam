@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/session"
@@ -125,13 +126,19 @@ func TestTenantRevocation(t *testing.T) {
 	}
 	withReason := noReason
 	withReason.Reason = "ticket 4711: stolen laptop"
+	if _, err := se.store().RevokeInTenant(ctx, se.beta.ID, se.acct.ID, withReason); err != nil {
+		t.Fatal(err)
+	}
+	if a.refreshes(t, "beta") || se.outbox(t, "account.security_notice", withReason.Reason) != 1 {
+		t.Fatal("a Platform Admin's Tenant revocation did not revoke or notify")
+	}
 	if err := se.store().RevokeSession(ctx, a.sid, withReason); err != nil {
 		t.Fatal(err)
 	}
-	if se.sessionActive(t, a.sid) || a.refreshes(t, "login") || a.refreshes(t, "beta") {
+	if se.sessionActive(t, a.sid) || a.refreshes(t, "login") {
 		t.Fatal("the IAM Session or a Grant survived the Platform Admin revocation")
 	}
-	if se.outbox(t, "account.security_notice", "") != 1 || se.outbox(t, "session.revoked", session.ReasonRevokedByAdmin) != 1 {
+	if se.outbox(t, "account.security_notice", withReason.Reason) != 2 || se.outbox(t, "session.revoked", session.ReasonRevokedByAdmin) != 1 {
 		t.Fatal("the Account was not notified or session.revoked not published")
 	}
 	if err := se.store().RevokeSession(ctx, uuid.New(), withReason); !errors.Is(err, session.ErrNotFound) {
@@ -185,6 +192,39 @@ func TestRevocationTriggers(t *testing.T) {
 		})
 	}
 
+	t.Run("client disabled", func(t *testing.T) {
+		se, a, b := setup(t)
+		enable := func(on bool) {
+			t.Helper()
+			if err := inLogin(se, func(tx pgx.Tx) error {
+				c, err := clients.Lookup(ctx, tx, se.clientID)
+				if err != nil {
+					return err
+				}
+				return clients.SetEnablement(ctx, tx, se.login.ID, c, on, system)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		enable(false)
+		if a.refreshes(t, "login") || b.refreshes(t, "login") {
+			t.Fatal("a Login Grant survived disabling the Client")
+		}
+		if !a.refreshes(t, "beta") || !se.sessionActive(t, a.sid) {
+			t.Fatal("the Beta Grant or the IAM Session was touched")
+		}
+		if se.outbox(t, "grant.revoked", session.ReasonClientDisabled) != 2 {
+			t.Fatal("grant.revoked not published")
+		}
+		// Enabled again: the session comes back only by authenticating.
+		enable(true)
+		id, loc := se.enter(t, a.b, "login", offline)
+		page := a.b.do(t, "GET", stepUpURL(id), nil, nil)
+		if !strings.HasSuffix(loc, stepUpURL(id)) || !strings.Contains(page.body, `action="/login/stepup/password"`) {
+			t.Fatalf("re-entering after the Client came back = %s", loc)
+		}
+	})
+
 	t.Run("account disabled", func(t *testing.T) {
 		se, a, b := setup(t)
 		if err := se.d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
@@ -196,7 +236,7 @@ func TestRevocationTriggers(t *testing.T) {
 		if se.sessionActive(t, a.sid) || se.sessionActive(t, b.sid) || a.refreshes(t, "login") || a.refreshes(t, "beta") || b.refreshes(t, "login") {
 			t.Fatal("something survived disabling the Account")
 		}
-		if se.outbox(t, "session.revoked", identity.ReasonAccountDisabled) != 2 || se.outbox(t, "grant.revoked", identity.ReasonAccountDisabled) != 3 {
+		if se.outbox(t, "session.revoked", session.ReasonAccountDisabled) != 2 || se.outbox(t, "grant.revoked", session.ReasonAccountDisabled) != 3 {
 			t.Fatal("session.revoked or grant.revoked not published")
 		}
 		if err := se.d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
@@ -219,7 +259,7 @@ func TestRevocationTriggers(t *testing.T) {
 		if !se.sessionActive(t, b.sid) || !b.refreshes(t, "login") {
 			t.Fatal("the session making the reset was ended")
 		}
-		if se.outbox(t, "session.revoked", mfa.ReasonMFAReset) != 1 || se.auditCount(t, "mfa.reset") != 1 {
+		if se.outbox(t, "session.revoked", session.ReasonMFAReset) != 1 || se.auditCount(t, "mfa.reset") != 1 {
 			t.Fatal("session.revoked not published or mfa.reset not audited")
 		}
 	})
@@ -248,7 +288,7 @@ func TestRevocationTriggers(t *testing.T) {
 			t.Fatalf("the changing device cannot continue: %s", loc)
 		}
 		se.tokensAt(t, c, loc)
-		if se.outbox(t, "session.revoked", identity.ReasonPasswordChanged) != 2 || se.outbox(t, "credential.changed", "") != changedBefore+1 {
+		if se.outbox(t, "session.revoked", session.ReasonPasswordChanged) != 2 || se.outbox(t, "credential.changed", "") != changedBefore+1 {
 			t.Fatal("session.revoked or credential.changed not published")
 		}
 	})

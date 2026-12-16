@@ -76,13 +76,15 @@ type Querier interface {
 	GetRefreshToken(ctx context.Context, tokenHash []byte) (GetRefreshTokenRow, error)
 	// The same, locked for rotation.
 	GetRefreshTokenForUpdate(ctx context.Context, tokenHash []byte) (GetRefreshTokenForUpdateRow, error)
-	GetSessionAccount(ctx context.Context, id uuid.UUID) (GetSessionAccountRow, error)
+	GetSessionAccount(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetSessionStatus(ctx context.Context, id uuid.UUID) (SessionStatus, error)
 	GetTenant(ctx context.Context, id uuid.UUID) (Tenant, error)
 	GetTenantBySlug(ctx context.Context, slug string) (Tenant, error)
 	GetTenantPolicyForUpdate(ctx context.Context, tenantID uuid.UUID) (GetTenantPolicyForUpdateRow, error)
-	// When the session's Grant for the Client in the Tenant was revoked in its
-	// Tenant (F10), if it was: entering again needs a fresh authentication.
+	// The latest time any of the session's Grants in the Tenant, for any
+	// Client, was revoked in that Tenant (F10; null if none): entering the
+	// Tenant again, with any Client, needs a fresh authentication. Same
+	// reasons as the UpsertGrant renewal above.
 	GetTenantRevocation(ctx context.Context, arg GetTenantRevocationParams) (pgtype.Timestamptz, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
@@ -203,6 +205,7 @@ type Querier interface {
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
 	SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantParams) error
+	// No row when there is no Membership or it already has the status.
 	SetMembershipStatus(ctx context.Context, arg SetMembershipStatusParams) (Membership, error)
 	// Only a verified Identifier can become primary.
 	SetPrimaryIdentifier(ctx context.Context, arg SetPrimaryIdentifierParams) (int64, error)

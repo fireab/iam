@@ -27,7 +27,7 @@ REST/JSON at `https://iam.example.com/api/v1`. The contract-first spec is `api/o
 | `POST /members/{mem}/roles` / `DELETE .../roles/{rol}` | `roles:assign` | Assign or unassign a Role |
 | `GET /invitations`, `POST /invitations/{inv}/resend`, `DELETE /invitations/{inv}` | `memberships:manage` | Manage Invitations |
 | `GET /members/{mem}/sessions` | `sessions:revoke` | Active Grants in this Tenant |
-| `POST /members/{mem}/sessions:revoke` | `sessions:revoke` | Revoke this Tenant's Grants (F10; `session.Store.RevokeInTenant`) |
+| `POST /members/{mem}/sessions:revoke` | `sessions:revoke` | Revoke this Tenant's Grants (F10) |
 | `GET/PUT /policy` | `policy:manage` | Tenant Policy (validated; returns a diff) |
 | `GET/POST/PATCH/DELETE /attribute-definitions` | `attributes:write` | Tenant Attribute schema |
 | `GET/POST/PATCH/DELETE /clients` | `clients:manage` | Tenant Clients and Service Clients; redirect URIs, keys, secrets (secret shown once) |

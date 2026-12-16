@@ -128,8 +128,10 @@ WHERE c.id = g.client_id AND g.tenant_id = @tenant_id AND g.account_id = @accoun
 RETURNING g.id, c.client_id AS client_ref;
 
 -- name: GetTenantRevocation :one
--- When the session's Grant for the Client in the Tenant was revoked in its
--- Tenant (F10), if it was: entering again needs a fresh authentication.
-SELECT revoked_at FROM grants
-WHERE session_id = @session_id AND client_id = @client_id AND tenant_id = @tenant_id AND status = 'revoked'
+-- The latest time any of the session's Grants in the Tenant, for any
+-- Client, was revoked in that Tenant (F10; null if none): entering the
+-- Tenant again, with any Client, needs a fresh authentication. Same
+-- reasons as the UpsertGrant renewal above.
+SELECT max(revoked_at)::timestamptz AS revoked_at FROM grants
+WHERE session_id = @session_id AND tenant_id = @tenant_id AND status = 'revoked'
   AND revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled');

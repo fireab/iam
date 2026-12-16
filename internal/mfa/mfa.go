@@ -22,6 +22,7 @@ import (
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 	"github.com/fireab/iam/internal/ratelimit"
+	"github.com/fireab/iam/internal/session"
 )
 
 // Errors. ErrInvalidCode covers a wrong, expired or reused code alike.
@@ -485,17 +486,20 @@ func announce(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, action string
 	return nil
 }
 
-// ReasonMFAReset is the revocation reason of the sessions an MFA reset ends
-// (session.ReasonMFAReset).
-const ReasonMFAReset = "mfa_reset"
-
 // Reset removes every factor of the Account (TOTP credentials, confirmed or
 // not, and recovery codes), so it enrolls again at its next login, and ends
 // its other IAM Sessions (docs/04 F10): keep is the session making the
 // change, uuid.Nil for an admin-assisted reset (F12), which ends them all.
 // One transaction: audited as mfa.reset, published as mfa.removed. A
-// Platform Admin must give a reason (audit refuses it otherwise).
+// Platform Admin must give a reason (session.ErrReasonRequired), and the
+// Account is then notified. The Service needs a SessionEnder.
 func (s *Service) Reset(ctx context.Context, accountID, keep uuid.UUID, by audit.Actor) error {
+	if s.sessions == nil {
+		return errors.New("mfa: reset needs a SessionEnder")
+	}
+	if err := session.RequireReason(by); err != nil {
+		return err
+	}
 	return s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		n, err := q.DeleteAllTOTP(ctx, accountID)
@@ -512,9 +516,9 @@ func (s *Service) Reset(ctx context.Context, accountID, keep uuid.UUID, by audit
 		if err := announce(ctx, tx, accountID, ActionRemoved, details); err != nil {
 			return err
 		}
-		if _, err := s.sessions.EndAccountSessions(ctx, tx, accountID, keep, ReasonMFAReset, by); err != nil {
+		if _, err := s.sessions.EndAccountSessions(ctx, tx, accountID, keep, session.ReasonMFAReset, by); err != nil {
 			return fmt.Errorf("mfa: end other sessions: %w", err)
 		}
-		return nil
+		return session.NotifyAccount(ctx, tx, nil, accountID, "mfa_reset", by, nil)
 	})
 }

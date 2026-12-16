@@ -325,7 +325,7 @@ func (q *Queries) SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantPa
 
 const setMembershipStatus = `-- name: SetMembershipStatus :one
 UPDATE memberships SET status = $1, updated_at = now()
-WHERE tenant_id = $2 AND account_id = $3
+WHERE tenant_id = $2 AND account_id = $3 AND status <> $1
 RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at
 `
 
@@ -335,6 +335,7 @@ type SetMembershipStatusParams struct {
 	AccountID uuid.UUID
 }
 
+// No row when there is no Membership or it already has the status.
 func (q *Queries) SetMembershipStatus(ctx context.Context, arg SetMembershipStatusParams) (Membership, error) {
 	row := q.db.QueryRow(ctx, setMembershipStatus, arg.Status, arg.TenantID, arg.AccountID)
 	var i Membership

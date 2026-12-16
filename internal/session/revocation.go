@@ -15,9 +15,38 @@ import (
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 )
 
-// ErrReasonRequired is a Platform Admin revocation without a reason (F10,
+// ErrReasonRequired is a Platform Admin action without a reason (F10,
 // ADR 0005).
-var ErrReasonRequired = errors.New("session: a Platform Admin revocation needs a reason")
+var ErrReasonRequired = errors.New("session: a Platform Admin action needs a reason")
+
+// RequireReason refuses a Platform Admin actor without a reason
+// (ErrReasonRequired), before any work; the audit log refuses one too.
+func RequireReason(by audit.Actor) error {
+	if by.Type == audit.ActorPlatformAdmin && by.Reason == "" {
+		return ErrReasonRequired
+	}
+	return nil
+}
+
+// NotifyAccount tells the Account, through the outbox in tx, that a
+// Platform Admin acted on it (docs/08: affected Accounts are notified):
+// account.security_notice with what happened (notice) and the admin's
+// reason. tenantID is the Tenant the action was in, required when tx is
+// scoped to it (the outbox's RLS), nil otherwise. It is not a webhook: the
+// notice goes to the Account. Other actors notify nobody here.
+func NotifyAccount(ctx context.Context, tx pgx.Tx, tenantID *uuid.UUID, accountID uuid.UUID, notice string, by audit.Actor, details map[string]any) error {
+	if by.Type != audit.ActorPlatformAdmin {
+		return nil
+	}
+	payload := map[string]any{"account_id": accountID, "notice": notice, "reason": by.Reason}
+	for k, v := range details {
+		payload[k] = v
+	}
+	if _, err := events.Publish(ctx, tx, events.Event{TenantID: tenantID, Type: "account.security_notice", Payload: payload}); err != nil {
+		return fmt.Errorf("session: %w", err)
+	}
+	return nil
+}
 
 // RevokeAccountGrantsInTenant revokes every active Grant of an Account in
 // one Tenant and their refresh tokens, inside tx (a transaction scoped to
@@ -46,7 +75,7 @@ func RevokeAccountGrantsInTenant(ctx context.Context, tx pgx.Tx, tenantID, accou
 	}
 	for _, g := range rows {
 		if err := publishGrantRevoked(ctx, tx, grantRevoked{
-			tenantID: tenantID, grantID: g.ID, accountID: accountID, clientID: g.ClientRef, reason: reason,
+			tenantID: tenantID, grantID: g.ID, accountID: accountID, clientRef: g.ClientRef, reason: reason,
 		}); err != nil {
 			return 0, err
 		}
@@ -60,8 +89,8 @@ func RevokeAccountGrantsInTenant(ctx context.Context, tx pgx.Tx, tenantID, accou
 // (RevokeAccountGrantsInTenant), audited as grants.revoked on the Tenant's
 // chain, in one transaction. It returns how many Grants were revoked.
 func (s *Store) RevokeInTenant(ctx context.Context, tenantID, accountID uuid.UUID, by audit.Actor) (int, error) {
-	if by.Type == audit.ActorPlatformAdmin && by.Reason == "" {
-		return 0, ErrReasonRequired
+	if err := RequireReason(by); err != nil {
+		return 0, err
 	}
 	var n int
 	err := s.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
@@ -76,7 +105,7 @@ func (s *Store) RevokeInTenant(ctx context.Context, tenantID, accountID uuid.UUI
 		}); err != nil {
 			return fmt.Errorf("session: %w", err)
 		}
-		return nil
+		return NotifyAccount(ctx, tx, &tenantID, accountID, "tenant_access_revoked", by, nil)
 	})
 	return n, err
 }
@@ -89,9 +118,9 @@ func (s *Store) RevokeInTenant(ctx context.Context, tenantID, accountID uuid.UUI
 // grant.revoked are audited and published in tx. by is the actor of the
 // change. It returns the IDs of the sessions it ended.
 //
-// The ended sessions' cache entries are deleted before tx commits; a
-// lookup racing the commit may cache the old state again, for at most the
-// cache's one-minute lifetime.
+// The ended sessions' cache entries are deleted here, before the caller
+// commits tx; a lookup between now and the commit may cache the old state
+// again, for at most the cache's one-minute lifetime.
 func (s *Store) EndAccountSessions(ctx context.Context, tx pgx.Tx, accountID, keep uuid.UUID, reason string, by audit.Actor) ([]uuid.UUID, error) {
 	rows, err := dbgen.New(tx).EndAccountSessions(ctx, dbgen.EndAccountSessionsParams{
 		Reason: pgtype.Text{String: reason, Valid: true}, AccountID: accountID, Keep: keep,
@@ -112,17 +141,18 @@ func (s *Store) EndAccountSessions(ctx context.Context, tx pgx.Tx, accountID, ke
 
 // RevokeSession is a Platform Admin's global revocation of one IAM Session
 // (F10, ADR 0005): the session and its Grants in every Tenant end, as at
-// logout. by must carry a reason (ErrReasonRequired). The Account is told
-// through the outbox (account.security_notice), in the same transaction.
-// ErrNotFound for an unknown session; one already ended changes nothing.
+// logout. by must be a Platform Admin with a reason (ErrReasonRequired).
+// The Account is told through the outbox (account.security_notice), in the
+// same transaction. ErrNotFound for an unknown session; one already ended
+// changes nothing.
 func (s *Store) RevokeSession(ctx context.Context, sessionID uuid.UUID, by audit.Actor) error {
-	if by.Reason == "" {
+	if by.Type != audit.ActorPlatformAdmin || by.Reason == "" {
 		return ErrReasonRequired
 	}
 	var ended []endedSession
 	err := s.pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		row, err := q.GetSessionAccount(ctx, sessionID)
+		accountID, err := q.GetSessionAccount(ctx, sessionID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -130,7 +160,7 @@ func (s *Store) RevokeSession(ctx context.Context, sessionID uuid.UUID, by audit
 			return fmt.Errorf("session: get session: %w", err)
 		}
 		rows, err := q.EndSessions(ctx, dbgen.EndSessionsParams{
-			Ids: []uuid.UUID{sessionID}, AccountID: row.AccountID, Reason: pgtype.Text{String: ReasonRevokedByAdmin, Valid: true},
+			Ids: []uuid.UUID{sessionID}, AccountID: accountID, Reason: pgtype.Text{String: ReasonRevokedByAdmin, Valid: true},
 		})
 		if err != nil {
 			return fmt.Errorf("session: end: %w", err)
@@ -141,15 +171,10 @@ func (s *Store) RevokeSession(ctx context.Context, sessionID uuid.UUID, by audit
 		if len(ended) == 0 {
 			return nil
 		}
-		if err := finishEnd(ctx, tx, row.AccountID, ended, ReasonRevokedByAdmin, by); err != nil {
+		if err := finishEnd(ctx, tx, accountID, ended, ReasonRevokedByAdmin, by); err != nil {
 			return err
 		}
-		if _, err := events.Publish(ctx, tx, events.Event{Type: "account.security_notice", Payload: map[string]any{
-			"account_id": row.AccountID, "notice": "session_revoked", "session_id": sessionID, "reason": by.Reason,
-		}}); err != nil {
-			return fmt.Errorf("session: %w", err)
-		}
-		return nil
+		return NotifyAccount(ctx, tx, nil, accountID, "session_revoked", by, map[string]any{"session_id": sessionID})
 	})
 	if err != nil {
 		return err
@@ -158,23 +183,19 @@ func (s *Store) RevokeSession(ctx context.Context, sessionID uuid.UUID, by audit
 	return nil
 }
 
-// TenantRevocation is when the session's Grant for the Client in the Tenant
-// was revoked in its Tenant (an admin, the Membership, the Client
-// disabled: F10), or the zero time if it was not. Step-up then asks the
-// session to authenticate again before it enters (rule 1).
-func (s *Store) TenantRevocation(ctx context.Context, sessionID, clientID, tenantID uuid.UUID) (time.Time, error) {
+// TenantRevocation is the latest time any of the session's Grants in the
+// Tenant, for any Client, was revoked in that Tenant (an admin, the
+// Membership, the Client disabled: F10), or the zero time. Step-up then
+// asks the session to authenticate again before it enters the Tenant with
+// any Client (rule 1).
+func (s *Store) TenantRevocation(ctx context.Context, sessionID, tenantID uuid.UUID) (time.Time, error) {
 	var at time.Time
 	err := s.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		row, err := dbgen.New(tx).GetTenantRevocation(ctx, dbgen.GetTenantRevocationParams{
-			SessionID: sessionID, ClientID: clientID, TenantID: tenantID,
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
+		row, err := dbgen.New(tx).GetTenantRevocation(ctx, dbgen.GetTenantRevocationParams{SessionID: sessionID, TenantID: tenantID})
 		if err != nil {
 			return fmt.Errorf("session: tenant revocation: %w", err)
 		}
-		at = row.Time
+		at = row.Time // zero when not Valid: never revoked there
 		return nil
 	})
 	return at, err

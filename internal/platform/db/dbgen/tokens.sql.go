@@ -140,21 +140,22 @@ func (q *Queries) GetRefreshTokenForUpdate(ctx context.Context, tokenHash []byte
 }
 
 const getTenantRevocation = `-- name: GetTenantRevocation :one
-SELECT revoked_at FROM grants
-WHERE session_id = $1 AND client_id = $2 AND tenant_id = $3 AND status = 'revoked'
+SELECT max(revoked_at)::timestamptz AS revoked_at FROM grants
+WHERE session_id = $1 AND tenant_id = $2 AND status = 'revoked'
   AND revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
 `
 
 type GetTenantRevocationParams struct {
 	SessionID uuid.UUID
-	ClientID  uuid.UUID
 	TenantID  uuid.UUID
 }
 
-// When the session's Grant for the Client in the Tenant was revoked in its
-// Tenant (F10), if it was: entering again needs a fresh authentication.
+// The latest time any of the session's Grants in the Tenant, for any
+// Client, was revoked in that Tenant (F10; null if none): entering the
+// Tenant again, with any Client, needs a fresh authentication. Same
+// reasons as the UpsertGrant renewal above.
 func (q *Queries) GetTenantRevocation(ctx context.Context, arg GetTenantRevocationParams) (pgtype.Timestamptz, error) {
-	row := q.db.QueryRow(ctx, getTenantRevocation, arg.SessionID, arg.ClientID, arg.TenantID)
+	row := q.db.QueryRow(ctx, getTenantRevocation, arg.SessionID, arg.TenantID)
 	var revoked_at pgtype.Timestamptz
 	err := row.Scan(&revoked_at)
 	return revoked_at, err

@@ -111,7 +111,7 @@ func (s *Store) RevokeRefresh(ctx context.Context, token, clientID string, actor
 			return fmt.Errorf("session: %w", err)
 		}
 		return publishGrantRevoked(ctx, tx, grantRevoked{
-			tenantID: row.TenantID, grantID: row.GrantID, accountID: row.AccountID, clientID: clientID, reason: ReasonClientRevoked,
+			tenantID: row.TenantID, grantID: row.GrantID, accountID: row.AccountID, clientRef: clientID, reason: ReasonClientRevoked,
 		})
 	})
 }
@@ -210,7 +210,7 @@ func (s *Store) forget(ctx context.Context, ended []endedSession) {
 // grantRevoked is one grant.revoked event.
 type grantRevoked struct {
 	tenantID, grantID, accountID uuid.UUID
-	clientID                     string // empty when not known here
+	clientRef                    string // the public client_id; empty when not known here
 	reason                       string
 }
 
@@ -218,8 +218,8 @@ type grantRevoked struct {
 // webhook event types).
 func publishGrantRevoked(ctx context.Context, tx pgx.Tx, g grantRevoked) error {
 	payload := map[string]any{"grant_id": g.grantID, "account_id": g.accountID, "reason": g.reason}
-	if g.clientID != "" {
-		payload["client_id"] = g.clientID
+	if g.clientRef != "" {
+		payload["client_id"] = g.clientRef
 	}
 	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &g.tenantID, Type: "grant.revoked", Payload: payload}); err != nil {
 		return fmt.Errorf("session: %w", err)
@@ -250,7 +250,7 @@ func RevokeClientGrants(ctx context.Context, tx pgx.Tx, tenantID, clientID uuid.
 		return nil, fmt.Errorf("session: revoke refresh tokens: %w", err)
 	}
 	for _, g := range rows {
-		if err := publishGrantRevoked(ctx, tx, grantRevoked{tenantID: tenantID, grantID: g.ID, accountID: g.AccountID, clientID: clientRef, reason: reason}); err != nil {
+		if err := publishGrantRevoked(ctx, tx, grantRevoked{tenantID: tenantID, grantID: g.ID, accountID: g.AccountID, clientRef: clientRef, reason: reason}); err != nil {
 			return nil, err
 		}
 	}
