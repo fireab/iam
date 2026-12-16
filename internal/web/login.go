@@ -77,6 +77,7 @@ type Requests interface {
 	TenantChoices(ctx context.Context, id string, sessionID uuid.UUID, actor audit.Actor) (oidcprovider.TenantChoice, error)
 	ChooseTenant(ctx context.Context, id string, sessionID, tenantID uuid.UUID, actor audit.Actor) (oidcprovider.Next, error)
 	StepUp(ctx context.Context, id string, sessionID uuid.UUID) (oidcprovider.StepUp, error)
+	SignOutDevice(ctx context.Context, id string, sessionID, target uuid.UUID, by audit.Actor) error
 }
 
 // LoginConfig wires the login UI.
@@ -161,6 +162,7 @@ func (l *Login) Handler() http.Handler {
 	mux.HandleFunc("POST "+stepUpRecoveryPath, l.stepUpRecovery)
 	mux.HandleFunc("POST "+stepUpEnrollPath, l.stepUpEnroll)
 	mux.HandleFunc("POST "+stepUpNewPasswordPath, l.stepUpNewPasswordSubmit)
+	mux.HandleFunc("POST "+stepUpSignOutPath, l.stepUpSignOut)
 	mux.HandleFunc("GET "+oidcprovider.LoggedOutPath, l.loggedOut)
 	mux.Handle("GET "+staticPrefix, l.static)
 	return mux
@@ -185,6 +187,16 @@ type page struct {
 	Enrollment    string // TOTP enrollment ID
 	RecoveryCodes []string
 	ContinueURL   string
+	Devices       []deviceOption // session limit (F11): sessions the user may sign out
+}
+
+// deviceOption is one of the Account's other sessions on the "too many
+// active sessions" page.
+type deviceOption struct {
+	ID       string
+	Label    string // device label, or the user agent, or "unknown device"
+	IP       string
+	LastSeen string // localized-neutral date and time (UTC)
 }
 
 // view is one sign-in request being shown to one browser.

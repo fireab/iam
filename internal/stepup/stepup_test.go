@@ -162,6 +162,14 @@ func TestEvaluate(t *testing.T) {
 			in.Policy.Session.MaxActive, in.Policy.Session.OnLimit = ptr(2), ptr(policy.OnLimitDenyNew)
 			in.ActiveSessions = 3
 		}), &stepup.Step{Kind: stepup.SessionLimit, OnLimit: policy.OnLimitDenyNew, Supported: true}},
+		{"7: above max_active with evict_oldest needs no step", with(func(in *stepup.Input) {
+			in.Policy.Session.MaxActive, in.Policy.Session.OnLimit = ptr(1), ptr(policy.OnLimitEvictOldest)
+			in.ActiveSessions = 2
+		}), nil},
+		{"7: this session already counted (-1)", with(func(in *stepup.Input) {
+			in.Policy.Session.MaxActive, in.Policy.Session.OnLimit = ptr(1), ptr(policy.OnLimitDenyNew)
+			in.ActiveSessions = -1
+		}), nil},
 		{"7: at max_active", with(func(in *stepup.Input) {
 			in.Policy.Session.MaxActive = ptr(2)
 			in.ActiveSessions = 2

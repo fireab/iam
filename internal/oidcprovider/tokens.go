@@ -161,12 +161,20 @@ func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bo
 	if err != nil {
 		return "", 0, serverError(ctx, "effective policy", err)
 	}
+	lim, _, err := s.sessionLimit(ctx, p, accountID, ar.TenantID, c.ID)
+	if err != nil {
+		return "", 0, serverError(ctx, "session limit", err)
+	}
 	refresh, err := s.sessions.Authorize(ctx, session.GrantInput{
 		SessionID: ar.SessionID, AccountID: accountID, ClientID: c.ID, ClientRef: c.ClientID,
-		TenantID: ar.TenantID, Scopes: ar.Scopes, Actor: requestActor(ctx), Lifetimes: lifetimes(p),
+		TenantID: ar.TenantID, Scopes: ar.Scopes, Actor: requestActor(ctx), Lifetimes: lifetimes(p), Limit: lim,
 	}, withRefresh)
-	if errors.Is(err, session.ErrGrantRevoked) {
+	switch {
+	case errors.Is(err, session.ErrGrantRevoked):
 		return "", 0, oidc.ErrInvalidGrant().WithDescription("the session was revoked; sign in again")
+	case errors.Is(err, session.ErrSessionLimit):
+		// Another device signed in since the login checked (deny_new).
+		return "", 0, oidc.ErrInvalidGrant().WithDescription("too many active sessions; sign out a device and sign in again")
 	}
 	if err != nil {
 		return "", 0, serverError(ctx, "authorize grant", err)

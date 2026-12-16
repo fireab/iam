@@ -25,3 +25,9 @@ a { color: var(--accent); }
 .codes { columns: 2; padding-left: 1.2em; }
 .alt-factor { margin-top: 16px; }
 a.button { display: inline-block; padding: 10px 16px; border-radius: 8px; background: var(--accent); color: #fff; text-decoration: none; }
+.devices { list-style: none; padding: 0; margin: 16px 0 0; }
+.devices li { padding: 12px 0; border-top: 1px solid #e3e5e8; }
+.devices .device { display: block; font-weight: 600; }
+.devices .device-meta { display: block; color: #5f6368; font-size: 0.9em; }
+.devices form { margin: 0; }
+button.secondary { margin-top: 8px; padding: 6px 10px; color: #1a73e8; background: #fff; border: 1px solid #1a73e8; }

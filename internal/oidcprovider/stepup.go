@@ -44,6 +44,9 @@ type StepUp struct {
 	UILocales []string
 	AccountID uuid.UUID
 	Step      stepup.Step
+	// Devices are the Account's other sessions in the session limit's
+	// scope, oldest first, for a SessionLimit step (F11, deny_new).
+	Devices []session.Device
 	// Next is set when the request is done with Step-up: the callback
 	// (NextCallback) or the Client with an error (NextClient).
 	Next *Next
@@ -121,6 +124,9 @@ func (p *Provider) StepUp(ctx context.Context, id string, sessionID uuid.UUID) (
 		return StepUp{}, err
 	}
 	out := StepUp{ID: ar.ID, ClientID: ar.ClientID, UILocales: ar.UILocales, AccountID: accountID, Step: d.step}
+	if d.step.Kind == stepup.SessionLimit {
+		out.Devices = d.devices
+	}
 	next, err := p.nextFor(ctx, ar, accountID, sess, d)
 	if err != nil {
 		return StepUp{}, err
@@ -137,6 +143,7 @@ type decision struct {
 	step     stepup.Step
 	need     bool
 	timeouts session.Timeouts
+	devices  []session.Device // the other sessions in the session limit's scope
 }
 
 // nextFor turns a Step-up decision into where the browser goes: the
@@ -202,9 +209,21 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 		Now: time.Now(), Policy: pol, AuthTime: sess.AuthTime, LastSeen: sess.LastSeen, AMR: sess.AMR,
 		LoginKind: string(identity.KindEmail), // the only Identifier that signs in so far
 		ACRValues: ar.ACRValues, RequestStart: ar.CreatedAt,
-		// Session limits (rule 7) are enforced at Grant creation by their
-		// own ticket (123ru7v3chx); the decision is in stepup.Evaluate.
 		ActiveSessions: -1,
+	}
+	// Rule 7 (F11): under deny_new the login stops before a code is issued
+	// if the Account already has session.max_active sessions in the scope.
+	// The code exchange enforces the limit again, atomically, and does the
+	// evict_oldest eviction.
+	_, sc, err := p.storage.sessionLimit(ctx, pol, accountID, ar.TenantID, c.ID)
+	if err != nil {
+		return decision{}, err
+	}
+	var devices []session.Device
+	if pol.Session != nil && pol.Session.MaxActive != nil {
+		if in.ActiveSessions, devices, err = p.storage.activeSessions(ctx, sc, sess.ID); err != nil {
+			return decision{}, err
+		}
 	}
 	if ar.MaxAge != nil && *ar.MaxAge < uint(session.MaxLifetime/time.Second) {
 		d := time.Duration(*ar.MaxAge) * time.Second // #nosec G115 -- bounded above
@@ -240,7 +259,7 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 	}
 	step, need := stepup.Evaluate(in)
 	idle, absolute := pol.Session.Lifetimes()
-	return decision{step: step, need: need, timeouts: session.Timeouts{Idle: idle, Absolute: absolute}}, nil
+	return decision{step: step, need: need, timeouts: session.Timeouts{Idle: idle, Absolute: absolute}, devices: devices}, nil
 }
 
 // recordStepUp audits a Step-up the session needs, or one refused, on the

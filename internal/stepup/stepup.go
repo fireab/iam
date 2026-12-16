@@ -168,13 +168,12 @@ func Evaluate(in Input) (Step, bool) {
 		return Step{Kind: ChangePassword, MinLength: *p.Password.MinLength, Supported: true}, true
 	}
 
-	// 7. Session limit (F11).
-	if p.Session != nil && p.Session.MaxActive != nil && in.ActiveSessions > *p.Session.MaxActive {
-		onLimit := policy.OnLimitEvictOldest
-		if p.Session.OnLimit != nil {
-			onLimit = *p.Session.OnLimit
-		}
-		return Step{Kind: SessionLimit, OnLimit: onLimit, Supported: true}, true
+	// 7. Session limit (F11). Only deny_new stops the login: the user signs
+	// a device out on the Step-up page. evict_oldest needs no step: the
+	// oldest session's Grants are revoked when the new Grant is created.
+	if p.Session != nil && p.Session.MaxActive != nil && in.ActiveSessions > *p.Session.MaxActive &&
+		p.Session.OnLimit != nil && *p.Session.OnLimit == policy.OnLimitDenyNew {
+		return Step{Kind: SessionLimit, OnLimit: policy.OnLimitDenyNew, Supported: true}, true
 	}
 	return Step{}, false
 }

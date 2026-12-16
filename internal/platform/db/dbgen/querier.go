@@ -119,6 +119,10 @@ type Querier interface {
 	// Keys whose public part belongs in JWKS: announced, signing, or retired
 	// within the window in which tokens they signed can still be valid.
 	ListPublishedSigningKeys(ctx context.Context, retiredWindowSeconds float64) ([]ListPublishedSigningKeysRow, error)
+	// The Account's active IAM Sessions holding an active Grant in a session
+	// limit's scope (F11): the Tenant, or one Client in it when the Client
+	// Policy sets its own limit. Oldest first.
+	ListSessionsInScope(ctx context.Context, arg ListSessionsInScopeParams) ([]ListSessionsInScopeRow, error)
 	// Tenant-scoped user listing: joins through memberships to the global
 	// accounts, so a Tenant never sees Accounts that are not its Members
 	// (docs/05 §3). Filtered by tenant_id explicitly, and by RLS in tenant
@@ -136,6 +140,9 @@ type Querier interface {
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
+	// Serialises Grant creation for one Account in one Tenant (F11), so two
+	// devices signing in at once cannot both pass the session limit.
+	LockSessionLimit(ctx context.Context, lockKey string) error
 	// Sets verified_at once. No row comes back if it was already verified (or
 	// does not exist), so exactly one caller records the verification.
 	MarkIdentifierVerified(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
@@ -171,6 +178,9 @@ type Querier interface {
 	// Every active Grant of the IAM Sessions, in all their Tenants (account
 	// scope, limited to this Account).
 	RevokeSessionGrants(ctx context.Context, arg RevokeSessionGrantsParams) ([]RevokeSessionGrantsRow, error)
+	// Revokes the Grants some of the Account's IAM Sessions hold in a session
+	// limit's scope (F11); their Grants elsewhere stay.
+	RevokeSessionGrantsInScope(ctx context.Context, arg RevokeSessionGrantsInScopeParams) ([]RevokeSessionGrantsInScopeRow, error)
 	RevokeSessionRefreshTokens(ctx context.Context, arg RevokeSessionRefreshTokensParams) (int64, error)
 	// Every active Grant of a Client in one Tenant (tenant scope), with their
 	// refresh tokens below.
@@ -195,10 +205,11 @@ type Querier interface {
 	UpsertClientPolicy(ctx context.Context, arg UpsertClientPolicyParams) (int32, error)
 	// One Grant per (IAM Session, Client, Tenant): a new code exchange of the
 	// same session for the same Client renews it, also after the Client itself
-	// revoked it (RFC 7009): the user signed in to that Client again. Grants
-	// revoked for any other reason (logout, refresh token reuse, admins) are
-	// never revived (no row comes back). The caller also checks the session is
-	// still active.
+	// revoked it (RFC 7009) or a session limit ended it (F11): the user signed
+	// in to that Client again, and the limit was applied to this new Grant.
+	// Grants revoked for any other reason (logout, refresh token reuse,
+	// admins) are never revived (no row comes back). The caller also checks
+	// the session is still active.
 	UpsertGrant(ctx context.Context, arg UpsertGrantParams) (Grant, error)
 	UpsertPasswordCredential(ctx context.Context, arg UpsertPasswordCredentialParams) error
 	// Records a private_key_jwt jti; 0 rows means it was used before.

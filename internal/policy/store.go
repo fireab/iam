@@ -375,6 +375,34 @@ func (r *Resolver) Effective(ctx context.Context, tenantID, clientID uuid.UUID) 
 	return out, err
 }
 
+// ClientSetsSessionLimit reports whether the Client's own Policy, for every
+// Tenant or for this one, sets session.max_active: then the limit counts
+// the Account's sessions with this Client, not in the whole Tenant (F11).
+// Not cached: it is read only when a limit applies.
+func (r *Resolver) ClientSetsSessionLimit(ctx context.Context, tenantID, clientID uuid.UUID) (bool, error) {
+	var sets bool
+	err := r.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		layers, err := dbgen.New(tx).GetPolicyLayers(ctx, dbgen.GetPolicyLayersParams{ClientID: clientID, TenantID: tenantID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("policy: get layers: %w", err)
+		}
+		for i, raw := range [][]byte{layers.ClientPolicy, layers.TenantClientPolicy} {
+			p, err := Decode(raw)
+			if err != nil {
+				return fmt.Errorf("policy: stored client layer %d: %w", i, err)
+			}
+			if p.Session != nil && p.Session.MaxActive != nil {
+				sets = true
+			}
+		}
+		return nil
+	})
+	return sets, err
+}
+
 func cacheKey(tenantID, clientID uuid.UUID, versions ...int32) string {
 	var sum int64
 	for _, v := range versions {

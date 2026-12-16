@@ -63,5 +63,21 @@
   <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" required>
   <button type="submit">{{.T.newpw_submit}}</button>
 </form>
+{{else if eq .Step "session_limit"}}
+<p>{{.T.limit_intro}}</p>
+<ul class="devices">
+{{range .Devices}}
+  <li>
+    <span class="device">{{.Label}}</span>
+    <span class="device-meta">{{if .IP}}{{.IP}} · {{end}}{{$.T.limit_last_seen}} {{.LastSeen}}</span>
+    <form method="post" action="/login/stepup/sign-out">
+      <input type="hidden" name="authRequest" value="{{$.AuthRequest}}">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="session" value="{{.ID}}">
+      <button type="submit" class="secondary">{{$.T.limit_sign_out}}</button>
+    </form>
+  </li>
+{{end}}
+</ul>
 {{end}}
 {{end}}
