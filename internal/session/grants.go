@@ -74,17 +74,20 @@ type GrantInput struct {
 	Scopes    []string
 	Actor     audit.Actor // the request's IP and user agent
 	Lifetimes Lifetimes   // from the effective policy
+	Limits    []Limit     // the Policy's session limits (F11)
 }
 
 // Authorize creates (or renews) the Grant for a code exchange and, when
 // withRefresh is set (offline_access), issues the first refresh token of a
 // new family, returned once (only its SHA-256 is stored). A Grant revoked by
 // its own Client is renewed; one revoked otherwise, or any Grant of a
-// session that is no longer active, is refused: ErrGrantRevoked.
+// session that is no longer active, is refused: ErrGrantRevoked. The
+// session limit applies first (F11): ErrSessionLimit under deny_new.
 func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) (string, error) {
 	now := s.now()
 	lt := in.Lifetimes.orDefaults()
 	var token string
+	denied := false
 	err := s.pool.InTenantTx(ctx, in.TenantID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		// A code issued just before a logout must not outlive it.
@@ -94,6 +97,13 @@ func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) 
 		}
 		if err != nil {
 			return fmt.Errorf("session: session status: %w", err)
+		}
+		switch err := enforceLimits(ctx, tx, q, in.AccountID, in.TenantID, in.SessionID, in.Limits, in.Actor); {
+		case errors.Is(err, ErrSessionLimit):
+			denied = true
+			return nil // commit the refusal's audit record, nothing else
+		case err != nil:
+			return err
 		}
 		row, err := q.UpsertGrant(ctx, dbgen.UpsertGrantParams{
 			ID: uuid.Must(uuid.NewV7()), SessionID: in.SessionID, AccountID: in.AccountID,
@@ -117,6 +127,9 @@ func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) 
 	})
 	if err != nil {
 		return "", err
+	}
+	if denied {
+		return "", ErrSessionLimit
 	}
 	return token, nil
 }

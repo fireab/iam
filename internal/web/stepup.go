@@ -32,6 +32,7 @@ const (
 	stepUpRecoveryPath    = "/login/stepup/recovery"     // rule 2: recovery code
 	stepUpEnrollPath      = "/login/stepup/enroll"       // rule 2: confirm a new TOTP
 	stepUpNewPasswordPath = "/login/stepup/new-password" // #nosec G101 -- a URL path; rule 6: change password
+	stepUpSignOutPath     = "/login/stepup/sign-out"     // rule 7: sign another device out (deny_new)
 )
 
 // actionReauthenticated audits a Step-up re-authentication (rule 1).
@@ -150,6 +151,9 @@ func (l *Login) showStep(v stepUpView, errID string, enrollment *mfa.Enrollment)
 	case stepup.ChangePassword:
 		p.Title = t["newpw_title"]
 		p.Intro = msg(v.lc, "login.newpw.intro", map[string]string{"Min": strconv.Itoa(v.st.Step.MinLength)})
+	case stepup.SessionLimit:
+		p.Title = t["limit_title"]
+		p.Devices = deviceOptions(v.st.Devices, t["limit_unknown"])
 	default:
 		// Unsupported steps never reach the page (the provider refuses them).
 		l.serverError(v.w, v.r, v.lc, "step-up", errors.New("no page for step "+string(v.st.Step.Kind)))
@@ -381,5 +385,49 @@ func (l *Login) stepUpNewPasswordSubmit(w http.ResponseWriter, r *http.Request) 
 		l.fail(w, http.StatusServiceUnavailable, v.lc, "login.error.busy")
 	default:
 		l.serverError(w, r, v.lc, "set password", err)
+	}
+}
+
+// deviceOptions are the other sessions shown on the session limit page.
+func deviceOptions(devices []session.Device, unknown string) []deviceOption {
+	out := make([]deviceOption, len(devices))
+	for i, d := range devices {
+		o := deviceOption{ID: d.SessionID.String(), Label: d.Label, LastSeen: d.LastSeen.UTC().Format("2006-01-02 15:04 UTC")}
+		if o.Label == "" {
+			o.Label = d.UserAgent
+		}
+		if o.Label == "" {
+			o.Label = unknown
+		}
+		if d.IP != nil {
+			o.IP = d.IP.String()
+		}
+		out[i] = o
+	}
+	return out
+}
+
+// stepUpSignOut is rule 7 under deny_new (F11): the user signs one of the
+// other devices out of the scope (its Grants there are revoked), then the
+// Step-up is evaluated again.
+func (l *Login) stepUpSignOut(w http.ResponseWriter, r *http.Request) {
+	v, ok := l.postedStep(w, r, stepup.SessionLimit)
+	if !ok {
+		return
+	}
+	target, err := uuid.Parse(r.PostFormValue("session"))
+	if err != nil {
+		l.toNextStep(v) // a tampered value: the page again
+		return
+	}
+	switch err := l.cfg.Requests.SignOutDevice(r.Context(), v.st.ID, v.sess.ID, target, v.actor()); {
+	case err == nil, errors.Is(err, session.ErrNotFound):
+		// Signed out, or already (another tab): the next step, or the
+		// page again with the current list.
+		l.toNextStep(v)
+	case errors.Is(err, oidcprovider.ErrLoginRequestNotFound):
+		l.fail(w, http.StatusBadRequest, v.lc, "login.error.expired")
+	default:
+		l.serverError(w, r, v.lc, "sign out device", err)
 	}
 }

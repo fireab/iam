@@ -49,5 +49,10 @@
   "login.error.password_short": "The password is too short.",
   "login.error.password_invalid": "That password cannot be used. Choose another one.",
   "login.error.password_breached": "That password has appeared in a data breach. Choose another one.",
-  "login.newpw.current": "Current password"
+  "login.newpw.current": "Current password",
+  "login.limit.title": "Too many active sessions",
+  "login.limit.intro": "This organization allows only a limited number of signed-in devices. Sign one of them out to continue here.",
+  "login.limit.last_seen": "last used",
+  "login.limit.sign_out": "Sign out this device",
+  "login.limit.unknown": "Unknown device"
 }

@@ -240,6 +240,8 @@ At Grant creation, count the distinct active IAM Sessions holding Grants for *(A
 - `evict_oldest`: revoke the oldest session's Grants for that scope, then continue
 - `deny_new`: show "too many active sessions" with a list of devices the user may revoke
 
+Details (scope, locking, what counts as new, signing in again after an eviction): docs/06 §4 "Session limits (decided in 123ru7v3chx)". The page is `/login/stepup` (rule 7), and a device is signed out with `POST /login/stepup/sign-out`.
+
 ---
 
 ## F12. Password reset and account recovery

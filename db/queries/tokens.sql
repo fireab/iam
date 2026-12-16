@@ -1,16 +1,17 @@
 -- name: UpsertGrant :one
 -- One Grant per (IAM Session, Client, Tenant): a new code exchange of the
 -- same session for the same Client renews it, also after the Client itself
--- revoked it (RFC 7009): the user signed in to that Client again. Grants
--- revoked for any other reason (logout, refresh token reuse, admins) are
--- never revived (no row comes back). The caller also checks the session is
--- still active.
+-- revoked it (RFC 7009) or a session limit ended it (F11): the user signed
+-- in to that Client again, and the limit was applied to this new Grant.
+-- Grants revoked for any other reason (logout, refresh token reuse,
+-- admins) are never revived (no row comes back). The caller also checks
+-- the session is still active.
 INSERT INTO grants (id, session_id, account_id, client_id, tenant_id, scopes, expires_at)
 VALUES (@id, @session_id, @account_id, @client_id, @tenant_id, @scopes, @expires_at)
 ON CONFLICT (session_id, client_id, tenant_id) DO UPDATE
 SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, last_used_at = now(),
     status = 'active', revoked_at = NULL, revoked_reason = NULL
-WHERE grants.status = 'active' OR grants.revoked_reason = 'revoked_by_client'
+WHERE grants.status = 'active' OR grants.revoked_reason IN ('revoked_by_client', 'session_limit')
 RETURNING *;
 
 -- name: TouchGrant :exec
@@ -85,3 +86,31 @@ RETURNING id, account_id;
 -- name: RevokeGrantsRefreshTokens :execrows
 UPDATE refresh_tokens SET revoked_at = now()
 WHERE grant_id = ANY(@grant_ids::uuid[]) AND revoked_at IS NULL;
+
+-- name: LockSessionLimit :exec
+-- Serialises Grant creation for one Account in one Tenant (F11), so two
+-- devices signing in at once cannot both pass the session limit.
+SELECT pg_advisory_xact_lock(hashtextextended(@lock_key::text, 0));
+
+-- name: ListSessionsInScope :many
+-- The Account's active IAM Sessions holding an active Grant in a session
+-- limit's scope (F11): the Tenant, or one Client in it when the Client
+-- Policy sets its own limit. Oldest first.
+SELECT s.id, s.created_at, s.last_seen_at, s.device_label, s.user_agent, s.ip
+FROM iam_sessions s
+WHERE s.account_id = @account_id AND s.status = 'active'
+  AND s.idle_expires_at > now() AND s.expires_at > now()
+  AND EXISTS (
+    SELECT 1 FROM grants g
+    WHERE g.session_id = s.id AND g.account_id = s.account_id AND g.tenant_id = @tenant_id
+      AND g.status = 'active' AND g.expires_at > now()
+      AND (NOT @per_client::boolean OR g.client_id = @client_id))
+ORDER BY s.created_at, s.id;
+
+-- name: RevokeSessionGrantsInScope :many
+-- Revokes the Grants some of the Account's IAM Sessions hold in a session
+-- limit's scope (F11); their Grants elsewhere stay.
+UPDATE grants SET status = 'revoked', revoked_at = now(), revoked_reason = @reason
+WHERE session_id = ANY(@session_ids::uuid[]) AND account_id = @account_id AND tenant_id = @tenant_id
+  AND status = 'active' AND (NOT @per_client::boolean OR client_id = @client_id)
+RETURNING id, session_id, client_id;

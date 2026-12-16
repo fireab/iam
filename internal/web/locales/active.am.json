@@ -49,5 +49,10 @@
   "login.error.password_short": "የይለፍ ቃሉ በጣም አጭር ነው።",
   "login.error.password_invalid": "ይህ የይለፍ ቃል መጠቀም አይቻልም። ሌላ ይምረጡ።",
   "login.error.password_breached": "ይህ የይለፍ ቃል በመረጃ ጥሰት ውስጥ ታይቷል። ሌላ ይምረጡ።",
-  "login.newpw.current": "የአሁኑ የይለፍ ቃል"
+  "login.newpw.current": "የአሁኑ የይለፍ ቃል",
+  "login.limit.title": "በጣም ብዙ ንቁ ክፍለ ጊዜዎች",
+  "login.limit.intro": "ይህ ድርጅት የተወሰኑ የገቡ መሣሪያዎችን ብቻ ይፈቅዳል። እዚህ ለመቀጠል ከእነሱ አንዱን ያስወጡ።",
+  "login.limit.last_seen": "ለመጨረሻ ጊዜ የተጠቀመው",
+  "login.limit.sign_out": "ይህን መሣሪያ አስወጣ",
+  "login.limit.unknown": "ያልታወቀ መሣሪያ"
 }

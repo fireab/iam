@@ -41,9 +41,10 @@ func totpAt(t *testing.T, secret string, steps int64) string {
 }
 
 var (
-	secretRe     = regexp.MustCompile(`<code class="secret">([A-Z2-7]+)</code>`)
-	enrollmentRe = regexp.MustCompile(`name="enrollment" value="([^"]+)"`)
-	codeItemRe   = regexp.MustCompile(`<li><code>([A-Z0-9-]+)</code></li>`)
+	secretRe       = regexp.MustCompile(`<code class="secret">([A-Z2-7]+)</code>`)
+	enrollmentRe   = regexp.MustCompile(`name="enrollment" value="([^"]+)"`)
+	codeItemRe     = regexp.MustCompile(`<li><code>([A-Z0-9-]+)</code></li>`)
+	sessionFieldRe = regexp.MustCompile(`name="session" value="([^"]+)"`)
 )
 
 func match(t *testing.T, re *regexp.Regexp, body string) string {

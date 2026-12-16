@@ -7,6 +7,7 @@ package dbgen
 
 import (
 	"context"
+	"net/netip"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -166,6 +167,81 @@ func (q *Queries) InsertRefreshToken(ctx context.Context, arg InsertRefreshToken
 	return err
 }
 
+const listSessionsInScope = `-- name: ListSessionsInScope :many
+SELECT s.id, s.created_at, s.last_seen_at, s.device_label, s.user_agent, s.ip
+FROM iam_sessions s
+WHERE s.account_id = $1 AND s.status = 'active'
+  AND s.idle_expires_at > now() AND s.expires_at > now()
+  AND EXISTS (
+    SELECT 1 FROM grants g
+    WHERE g.session_id = s.id AND g.account_id = s.account_id AND g.tenant_id = $2
+      AND g.status = 'active' AND g.expires_at > now()
+      AND (NOT $3::boolean OR g.client_id = $4))
+ORDER BY s.created_at, s.id
+`
+
+type ListSessionsInScopeParams struct {
+	AccountID uuid.UUID
+	TenantID  uuid.UUID
+	PerClient bool
+	ClientID  uuid.UUID
+}
+
+type ListSessionsInScopeRow struct {
+	ID          uuid.UUID
+	CreatedAt   pgtype.Timestamptz
+	LastSeenAt  pgtype.Timestamptz
+	DeviceLabel pgtype.Text
+	UserAgent   pgtype.Text
+	Ip          *netip.Addr
+}
+
+// The Account's active IAM Sessions holding an active Grant in a session
+// limit's scope (F11): the Tenant, or one Client in it when the Client
+// Policy sets its own limit. Oldest first.
+func (q *Queries) ListSessionsInScope(ctx context.Context, arg ListSessionsInScopeParams) ([]ListSessionsInScopeRow, error) {
+	rows, err := q.db.Query(ctx, listSessionsInScope,
+		arg.AccountID,
+		arg.TenantID,
+		arg.PerClient,
+		arg.ClientID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSessionsInScopeRow{}
+	for rows.Next() {
+		var i ListSessionsInScopeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CreatedAt,
+			&i.LastSeenAt,
+			&i.DeviceLabel,
+			&i.UserAgent,
+			&i.Ip,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockSessionLimit = `-- name: LockSessionLimit :exec
+SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
+`
+
+// Serialises Grant creation for one Account in one Tenant (F11), so two
+// devices signing in at once cannot both pass the session limit.
+func (q *Queries) LockSessionLimit(ctx context.Context, lockKey string) error {
+	_, err := q.db.Exec(ctx, lockSessionLimit, lockKey)
+	return err
+}
+
 const markRefreshTokenUsed = `-- name: MarkRefreshTokenUsed :exec
 UPDATE refresh_tokens SET used_at = now() WHERE id = $1
 `
@@ -272,6 +348,57 @@ func (q *Queries) RevokeSessionGrants(ctx context.Context, arg RevokeSessionGran
 	return items, nil
 }
 
+const revokeSessionGrantsInScope = `-- name: RevokeSessionGrantsInScope :many
+UPDATE grants SET status = 'revoked', revoked_at = now(), revoked_reason = $1
+WHERE session_id = ANY($2::uuid[]) AND account_id = $3 AND tenant_id = $4
+  AND status = 'active' AND (NOT $5::boolean OR client_id = $6)
+RETURNING id, session_id, client_id
+`
+
+type RevokeSessionGrantsInScopeParams struct {
+	Reason     pgtype.Text
+	SessionIds []uuid.UUID
+	AccountID  uuid.UUID
+	TenantID   uuid.UUID
+	PerClient  bool
+	ClientID   uuid.UUID
+}
+
+type RevokeSessionGrantsInScopeRow struct {
+	ID        uuid.UUID
+	SessionID uuid.UUID
+	ClientID  uuid.UUID
+}
+
+// Revokes the Grants some of the Account's IAM Sessions hold in a session
+// limit's scope (F11); their Grants elsewhere stay.
+func (q *Queries) RevokeSessionGrantsInScope(ctx context.Context, arg RevokeSessionGrantsInScopeParams) ([]RevokeSessionGrantsInScopeRow, error) {
+	rows, err := q.db.Query(ctx, revokeSessionGrantsInScope,
+		arg.Reason,
+		arg.SessionIds,
+		arg.AccountID,
+		arg.TenantID,
+		arg.PerClient,
+		arg.ClientID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RevokeSessionGrantsInScopeRow{}
+	for rows.Next() {
+		var i RevokeSessionGrantsInScopeRow
+		if err := rows.Scan(&i.ID, &i.SessionID, &i.ClientID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const revokeSessionRefreshTokens = `-- name: RevokeSessionRefreshTokens :execrows
 UPDATE refresh_tokens rt SET revoked_at = now()
 FROM grants g
@@ -346,7 +473,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (session_id, client_id, tenant_id) DO UPDATE
 SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, last_used_at = now(),
     status = 'active', revoked_at = NULL, revoked_reason = NULL
-WHERE grants.status = 'active' OR grants.revoked_reason = 'revoked_by_client'
+WHERE grants.status = 'active' OR grants.revoked_reason IN ('revoked_by_client', 'session_limit')
 RETURNING id, session_id, account_id, client_id, tenant_id, scopes, status, expires_at, revoked_at, revoked_reason, last_used_at, created_at
 `
 
@@ -362,10 +489,11 @@ type UpsertGrantParams struct {
 
 // One Grant per (IAM Session, Client, Tenant): a new code exchange of the
 // same session for the same Client renews it, also after the Client itself
-// revoked it (RFC 7009): the user signed in to that Client again. Grants
-// revoked for any other reason (logout, refresh token reuse, admins) are
-// never revived (no row comes back). The caller also checks the session is
-// still active.
+// revoked it (RFC 7009) or a session limit ended it (F11): the user signed
+// in to that Client again, and the limit was applied to this new Grant.
+// Grants revoked for any other reason (logout, refresh token reuse,
+// admins) are never revived (no row comes back). The caller also checks
+// the session is still active.
 func (q *Queries) UpsertGrant(ctx context.Context, arg UpsertGrantParams) (Grant, error) {
 	row := q.db.QueryRow(ctx, upsertGrant,
 		arg.ID,

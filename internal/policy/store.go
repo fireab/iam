@@ -375,6 +375,48 @@ func (r *Resolver) Effective(ctx context.Context, tenantID, clientID uuid.UUID) 
 	return out, err
 }
 
+// SessionLimits are the session.max_active values of a Tenant and a Client
+// in it, by layer (F11). Tenant counts the Account's sessions across the
+// Tenant; Client, the stricter of the Client's own layers (for every Tenant
+// and for this one), counts only the sessions with that Client. Nil: the
+// layer sets no limit.
+type SessionLimits struct {
+	Tenant *int
+	Client *int
+}
+
+// SessionLimits reads each layer's session.max_active, which the effective
+// Policy combines into one value but which count in different scopes.
+// Not cached: it is read only when the effective Policy has a limit.
+func (r *Resolver) SessionLimits(ctx context.Context, tenantID, clientID uuid.UUID) (SessionLimits, error) {
+	var out SessionLimits
+	err := r.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		layers, err := dbgen.New(tx).GetPolicyLayers(ctx, dbgen.GetPolicyLayersParams{ClientID: clientID, TenantID: tenantID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("policy: get layers: %w", err)
+		}
+		for i, raw := range [][]byte{layers.TenantPolicy, layers.ClientPolicy, layers.TenantClientPolicy} {
+			p, err := Decode(raw)
+			if err != nil {
+				return fmt.Errorf("policy: stored layer %d: %w", i, err)
+			}
+			if p.Session == nil || p.Session.MaxActive == nil {
+				continue
+			}
+			if i == 0 {
+				out.Tenant = p.Session.MaxActive
+			} else if out.Client == nil || *p.Session.MaxActive < *out.Client {
+				out.Client = p.Session.MaxActive
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
 func cacheKey(tenantID, clientID uuid.UUID, versions ...int32) string {
 	var sum int64
 	for _, v := range versions {

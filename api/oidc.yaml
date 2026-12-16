@@ -934,6 +934,15 @@ paths:
         6. `change_password`: the password is shorter than
            `password.min_length`; enter the current one and choose a new
            one (`/login/stepup/new-password`).
+        7. `session_limit`: the Policy sets `session.max_active` with
+           `on_limit: deny_new`, and the Account already has that many other
+           active IAM Sessions holding Grants in a limit's scope (the Tenant
+           Policy's limit counts in the Tenant, the Client Policy's for that
+           Client only; both apply). The
+           page lists them (device label, IP, last use) with a button to sign
+           one out of the scope (`/login/stepup/sign-out`). Under
+           `evict_oldest` there is no page: the oldest sessions' Grants in
+           the scope are revoked when the code is exchanged (F11).
 
         Each Step-up is recorded on the IAM Session (`amr`, `acr`,
         `auth_time`), so it also satisfies every Tenant with the same or
@@ -1224,6 +1233,54 @@ paths:
           $ref: "#/components/responses/LoginPage"
         "429":
           $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/stepup/sign-out:
+    post:
+      tags: [Login UI]
+      operationId: loginStepUpSignOut
+      summary: "Step-up: sign another IAM Session out (session limit)"
+      description: |
+        Rule 7 under `on_limit: deny_new` (docs/04 F11): revokes the Grants
+        that another of the Account's IAM Sessions holds in the scope of the
+        session limit the login exceeds (the Tenant, or one Client in it), with their refresh tokens (`grant.revoked` is
+        published for each; that session's Grants in other Tenants stay).
+        Audited as `session.limit_signed_out` on the Tenant's chain. The
+        browser then goes back to `/login/stepup`, which continues once the
+        Account is within the limit. A session ID that holds no Grant in the
+        scope (already signed out, another Account's, malformed) changes
+        nothing. Requires the CSRF token, a same-origin request and the IAM
+        Session that recorded the login. A post for a step that is no longer
+        the one needed changes nothing and redirects to `/login/stepup`.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [authRequest, csrf, session]
+              properties:
+                authRequest:
+                  type: string
+                csrf:
+                  type: string
+                session:
+                  type: string
+                  format: uuid
+                  description: The IAM Session to sign out, from the page's list.
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              session: 01937c4e-8b1a-7d2e-9f30-5a6b7c8d9e0f
+      responses:
+        "303":
+          $ref: "#/components/responses/StepUpNext"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
         "500":
           $ref: "#/components/responses/LoginErrorPage"
   /login/logged-out:
