@@ -157,6 +157,14 @@ func TestEvaluate(t *testing.T) {
 			in.Policy.Password.MinLength, in.PasswordLength = ptr(20), 0
 		}), nil},
 
+		// Rule 1: revoked in the Tenant (F10).
+		{"1: revoked in the Tenant since the authentication", with(func(in *stepup.Input) {
+			in.RevokedInTenant = in.AuthTime.Add(time.Minute)
+		}), &stepup.Step{Kind: stepup.Reauthenticate, Supported: true}},
+		{"1: authenticated again since the revocation", with(func(in *stepup.Input) {
+			in.RevokedInTenant = in.AuthTime.Add(-time.Minute)
+		}), nil},
+
 		// Rule 7.
 		{"7: over the limit with deny_new", with(func(in *stepup.Input) {
 			in.Policy.Session.MaxActive, in.Policy.Session.OnLimit = ptr(2), ptr(policy.OnLimitDenyNew)

@@ -129,7 +129,7 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		}
 		// Password hashing runs from startup: a bad argon2 configuration fails
 		// here, and the pool's metrics are exported.
-		passwords, err := newPasswords(cfg, infra, deps)
+		passwords, err := newPasswords(cfg, infra, deps, sessions)
 		if err != nil {
 			return err
 		}
@@ -151,7 +151,7 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		}
 		login, err := web.NewLogin(web.LoginConfig{
 			Requests: provider, Pool: infra.pool, Passwords: passwords,
-			Sessions: sessions, MFA: mfa.NewService(infra.pool, infra.keyring, limiter, mfaIssuer),
+			Sessions: sessions, MFA: mfa.NewService(infra.pool, infra.keyring, limiter, mfaIssuer, sessions),
 			Issuer: strings.TrimSuffix(cfg.Issuer, "/"), CSRFKey: csrfKey,
 			Limits: loginLimits,
 		})
@@ -245,7 +245,7 @@ func migrate(ctx context.Context, stdout, logOut io.Writer, args []string) error
 }
 
 // newPasswords builds the password service from the configuration.
-func newPasswords(cfg config.Config, in infra, deps server.Deps) (*identity.Passwords, error) {
+func newPasswords(cfg config.Config, in infra, deps server.Deps, sessions identity.SessionEnder) (*identity.Passwords, error) {
 	params := identity.DefaultArgon2
 	params.Memory, params.Time = cfg.Passwords.Argon2MemoryKiB, cfg.Passwords.Argon2Time
 	pool := identity.DefaultPool
@@ -263,7 +263,7 @@ func newPasswords(cfg config.Config, in infra, deps server.Deps) (*identity.Pass
 	deps.Metrics.Registry.MustRegister(breach.Collectors()...)
 	slog.Info("password hashing ready", "argon2_memory_kib", params.Memory, "argon2_time", params.Time,
 		"workers", pool.Workers, "queue", pool.Queue, "breach_check", cfg.Passwords.BreachCheck)
-	return identity.NewPasswords(in.pool, hasher, breach), nil
+	return identity.NewPasswords(in.pool, hasher, breach, sessions), nil
 }
 
 // newProvider builds the OpenID Provider on the domain modules.

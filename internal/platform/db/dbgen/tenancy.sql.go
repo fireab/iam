@@ -12,6 +12,33 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteMembership = `-- name: DeleteMembership :one
+DELETE FROM memberships WHERE tenant_id = $1 AND account_id = $2
+RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at
+`
+
+type DeleteMembershipParams struct {
+	TenantID  uuid.UUID
+	AccountID uuid.UUID
+}
+
+func (q *Queries) DeleteMembership(ctx context.Context, arg DeleteMembershipParams) (Membership, error) {
+	row := q.db.QueryRow(ctx, deleteMembership, arg.TenantID, arg.AccountID)
+	var i Membership
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.AccountID,
+		&i.Status,
+		&i.Attributes,
+		&i.AddedBy,
+		&i.AddedVia,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getMembership = `-- name: GetMembership :one
 SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at FROM memberships WHERE tenant_id = $1 AND account_id = $2
 `
@@ -294,4 +321,34 @@ type SetLastUsedTenantParams struct {
 func (q *Queries) SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantParams) error {
 	_, err := q.db.Exec(ctx, setLastUsedTenant, arg.AccountID, arg.ClientID, arg.TenantID)
 	return err
+}
+
+const setMembershipStatus = `-- name: SetMembershipStatus :one
+UPDATE memberships SET status = $1, updated_at = now()
+WHERE tenant_id = $2 AND account_id = $3 AND status <> $1
+RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at
+`
+
+type SetMembershipStatusParams struct {
+	Status    MembershipStatus
+	TenantID  uuid.UUID
+	AccountID uuid.UUID
+}
+
+// No row when there is no Membership or it already has the status.
+func (q *Queries) SetMembershipStatus(ctx context.Context, arg SetMembershipStatusParams) (Membership, error) {
+	row := q.db.QueryRow(ctx, setMembershipStatus, arg.Status, arg.TenantID, arg.AccountID)
+	var i Membership
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.AccountID,
+		&i.Status,
+		&i.Attributes,
+		&i.AddedBy,
+		&i.AddedVia,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }

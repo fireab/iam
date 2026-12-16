@@ -3,15 +3,19 @@
 -- same session for the same Client renews it, also after the Client itself
 -- revoked it (RFC 7009) or a session limit ended it (F11): the user signed
 -- in to that Client again, and the limit was applied to this new Grant.
--- Grants revoked for any other reason (logout, refresh token reuse,
--- admins) are never revived (no row comes back). The caller also checks
--- the session is still active.
+-- A Grant revoked in its Tenant (an admin, the Membership suspended or
+-- removed, the Client disabled: F10) is renewed only once the session has
+-- authenticated again since (Step-up rule 1 asks for it). Grants revoked
+-- for any other reason (logout, refresh token reuse) are never revived (no
+-- row comes back). The caller also checks the session is still active.
 INSERT INTO grants (id, session_id, account_id, client_id, tenant_id, scopes, expires_at)
 VALUES (@id, @session_id, @account_id, @client_id, @tenant_id, @scopes, @expires_at)
 ON CONFLICT (session_id, client_id, tenant_id) DO UPDATE
 SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, last_used_at = now(),
     status = 'active', revoked_at = NULL, revoked_reason = NULL
 WHERE grants.status = 'active' OR grants.revoked_reason IN ('revoked_by_client', 'session_limit')
+   OR (grants.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
+       AND (SELECT auth_time FROM iam_sessions s WHERE s.id = grants.session_id) > grants.revoked_at)
 RETURNING *;
 
 -- name: TouchGrant :exec
@@ -114,3 +118,20 @@ UPDATE grants SET status = 'revoked', revoked_at = now(), revoked_reason = @reas
 WHERE session_id = ANY(@session_ids::uuid[]) AND account_id = @account_id AND tenant_id = @tenant_id
   AND status = 'active' AND (NOT @per_client::boolean OR client_id = @client_id)
 RETURNING id, session_id, client_id;
+
+-- name: RevokeAccountGrantsInTenant :many
+-- Every active Grant of an Account in one Tenant (tenant scope), whatever
+-- its IAM Session (F10): the sessions and other Tenants' Grants stay.
+UPDATE grants g SET status = 'revoked', revoked_at = now(), revoked_reason = @reason
+FROM clients c
+WHERE c.id = g.client_id AND g.tenant_id = @tenant_id AND g.account_id = @account_id AND g.status = 'active'
+RETURNING g.id, c.client_id AS client_ref;
+
+-- name: GetTenantRevocation :one
+-- The latest time any of the session's Grants in the Tenant, for any
+-- Client, was revoked in that Tenant (F10; null if none): entering the
+-- Tenant again, with any Client, needs a fresh authentication. Same
+-- reasons as the UpsertGrant renewal above.
+SELECT max(revoked_at)::timestamptz AS revoked_at FROM grants
+WHERE session_id = @session_id AND tenant_id = @tenant_id AND status = 'revoked'
+  AND revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled');

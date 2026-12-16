@@ -365,7 +365,7 @@ func (l *Login) stepUpNewPasswordSubmit(w http.ResponseWriter, r *http.Request) 
 		l.tooMany(w, v.lc, d.RetryAfter)
 		return
 	}
-	err = l.cfg.Passwords.Change(ctx, v.st.AccountID, r.PostFormValue("current_password"), newPassword, v.st.Step.MinLength, v.actor())
+	err = l.cfg.Passwords.Change(ctx, v.st.AccountID, r.PostFormValue("current_password"), newPassword, v.st.Step.MinLength, v.sess.ID, v.actor())
 	if !errors.Is(err, identity.ErrWrongPassword) {
 		lim.Limiter.Succeeded(ctx, subject)
 	}

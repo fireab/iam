@@ -110,7 +110,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 	if err != nil {
 		t.Fatal(err)
 	}
-	passwords := identity.NewPasswords(d.Pool, hasher, identity.NewBreachCheck(nil))
+	passwords := identity.NewPasswords(d.Pool, hasher, identity.NewBreachCheck(nil), nil) // seeding: no sessions yet
 	if err := passwords.Set(ctx, acc.ID, userPassword, 8, system); err != nil {
 		t.Fatal(err)
 	}
@@ -159,8 +159,8 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 	}
 	csrfKey, _ := keyring.DeriveKey(iamcrypto.PurposeLoginCSRF)
 	login, err := web.NewLogin(web.LoginConfig{
-		Requests: provider, Pool: d.Pool, Passwords: passwords, Sessions: sessions,
-		MFA:    mfa.NewService(d.Pool, keyring, nil, "Central IAM"),
+		Requests: provider, Pool: d.Pool, Passwords: identity.NewPasswords(d.Pool, hasher, identity.NewBreachCheck(nil), sessions), Sessions: sessions,
+		MFA:    mfa.NewService(d.Pool, keyring, nil, "Central IAM", sessions),
 		Issuer: srv.URL, CSRFKey: csrfKey,
 		Limits: func() web.LoginLimits {
 			if lim == nil {
@@ -645,7 +645,7 @@ func (e *env) newAccount(t *testing.T, email string) uuid.UUID {
 		t.Fatal(err)
 	}
 	hasher, _ := identity.NewHasher(fastArgon2, identity.DefaultPool)
-	if err := identity.NewPasswords(e.d.Pool, hasher, identity.NewBreachCheck(nil)).Set(ctx, acc.ID, userPassword, 8, system); err != nil {
+	if err := identity.NewPasswords(e.d.Pool, hasher, identity.NewBreachCheck(nil), nil).Set(ctx, acc.ID, userPassword, 8, system); err != nil {
 		t.Fatal(err)
 	}
 	return acc.ID

@@ -914,7 +914,9 @@ paths:
         1. `reauthenticate`: the session's `auth_time` is older than
            `reauth.max_age`, the request's `max_age` or the Tenant's
            `session.absolute_lifetime`, or the session has been idle longer
-           than the Tenant's `session.idle_timeout` (an authentication done
+           than the Tenant's `session.idle_timeout`, or the session's Grant
+           was revoked in this Tenant since it authenticated (an admin, its
+           Membership, the Client disabled: F10; an authentication done
            since the request began always counts as fresh); enter the
            password again (`/login/stepup/password`).
         2. `mfa_prompt`: the Policy (or `acr_values=urn:iam:acr:mfa`)

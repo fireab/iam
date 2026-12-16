@@ -129,7 +129,7 @@ func Run(ctx context.Context, pool *db.Pool, out io.Writer, resetSecrets bool) e
 	if err != nil {
 		return err
 	}
-	passwords := identity.NewPasswords(pool, hasher, identity.NewBreachCheck(nil))
+	passwords := identity.NewPasswords(pool, hasher, identity.NewBreachCheck(nil), nil)
 	if existingDev != nil {
 		// An earlier run may have stopped between creating the Account and
 		// setting its password.

@@ -48,6 +48,19 @@ func (q *Queries) CountUnusedRecoveryCodes(ctx context.Context, accountID uuid.U
 	return count, err
 }
 
+const deleteAllTOTP = `-- name: DeleteAllTOTP :execrows
+DELETE FROM totp_credentials WHERE account_id = $1
+`
+
+// Every TOTP credential of an Account, confirmed or not (MFA reset, F12).
+func (q *Queries) DeleteAllTOTP(ctx context.Context, accountID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAllTOTP, accountID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deletePendingTOTP = `-- name: DeletePendingTOTP :exec
 DELETE FROM totp_credentials WHERE account_id = $1 AND confirmed_at IS NULL
 `

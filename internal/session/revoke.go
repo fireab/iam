@@ -38,10 +38,18 @@ func ClearCookie() *http.Cookie {
 	return c
 }
 
-// Revocation reasons stored on sessions and Grants.
+// Revocation reasons stored on sessions and Grants, and sent in
+// session.revoked and grant.revoked (docs/04 F10).
 const (
-	ReasonLogout        = "logout"
-	ReasonClientRevoked = "revoked_by_client"
+	ReasonLogout              = "logout"
+	ReasonClientRevoked       = "revoked_by_client"
+	ReasonRevokedByAdmin      = "revoked_by_admin" // a Tenant Admin, Service Client or Platform Admin
+	ReasonPasswordChanged     = "password_changed"
+	ReasonMFAReset            = "mfa_reset"
+	ReasonMembershipSuspended = "membership_suspended"
+	ReasonMembershipRemoved   = "membership_removed"
+	ReasonAccountDisabled     = "account_disabled"
+	ReasonClientDisabled      = "client_disabled"
 )
 
 // RefreshOwner reports which Client and Account a refresh token belongs to,
@@ -103,7 +111,7 @@ func (s *Store) RevokeRefresh(ctx context.Context, token, clientID string, actor
 			return fmt.Errorf("session: %w", err)
 		}
 		return publishGrantRevoked(ctx, tx, grantRevoked{
-			tenantID: row.TenantID, grantID: row.GrantID, accountID: row.AccountID, clientID: clientID, reason: ReasonClientRevoked,
+			tenantID: row.TenantID, grantID: row.GrantID, accountID: row.AccountID, clientRef: clientID, reason: ReasonClientRevoked,
 		})
 	})
 }
@@ -114,68 +122,95 @@ func (s *Store) RevokeRefresh(ctx context.Context, token, clientID string, actor
 // entries deleted. Sessions that are not active, or not this Account's, are
 // skipped. It returns the IDs of the sessions it ended.
 func (s *Store) End(ctx context.Context, sessionIDs []uuid.UUID, accountID uuid.UUID, reason string, actor audit.Actor) ([]uuid.UUID, error) {
-	var ended []dbgen.EndSessionsRow
+	var ended []endedSession
 	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		r := pgtype.Text{String: reason, Valid: true}
-		var err error
-		if ended, err = q.EndSessions(ctx, dbgen.EndSessionsParams{Ids: sessionIDs, AccountID: accountID, Reason: r}); err != nil {
+		rows, err := q.EndSessions(ctx, dbgen.EndSessionsParams{Ids: sessionIDs, AccountID: accountID, Reason: pgtype.Text{String: reason, Valid: true}})
+		if err != nil {
 			return fmt.Errorf("session: end: %w", err)
 		}
-		if len(ended) == 0 {
-			return nil
-		}
-		ids := make([]uuid.UUID, len(ended))
-		for i, e := range ended {
-			ids[i] = e.ID
-		}
-		grants, err := q.RevokeSessionGrants(ctx, dbgen.RevokeSessionGrantsParams{SessionIds: ids, AccountID: accountID, Reason: r})
-		if err != nil {
-			return fmt.Errorf("session: revoke grants: %w", err)
-		}
-		if _, err := q.RevokeSessionRefreshTokens(ctx, dbgen.RevokeSessionRefreshTokensParams{SessionIds: ids, AccountID: accountID}); err != nil {
-			return fmt.Errorf("session: revoke refresh tokens: %w", err)
+		for _, r := range rows {
+			ended = append(ended, endedSession{id: r.ID, tokenHash: r.TokenHash})
 		}
 		actor.Type, actor.ID = audit.ActorAccount, &accountID
-		for _, id := range ids {
-			if _, err := audit.AppendBy(ctx, tx, actor, audit.Event{
-				Action: "session.revoked", TargetType: "session", TargetID: &id, SubjectAccountID: &accountID,
-				Result: audit.Success, Details: map[string]any{"reason": reason},
-			}); err != nil {
-				return fmt.Errorf("session: %w", err)
-			}
-			if _, err := events.Publish(ctx, tx, events.Event{Type: "session.revoked", Payload: map[string]any{
-				"session_id": id, "account_id": accountID, "reason": reason,
-			}}); err != nil {
-				return fmt.Errorf("session: %w", err)
-			}
-		}
-		for _, g := range grants {
-			if err := publishGrantRevoked(ctx, tx, grantRevoked{tenantID: g.TenantID, grantID: g.ID, accountID: accountID, reason: reason}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return finishEnd(ctx, tx, accountID, ended, reason, actor)
 	})
 	if err != nil {
 		return nil, err
 	}
+	s.forget(ctx, ended)
+	return idsOf(ended), nil
+}
+
+// endedSession is a session just set to revoked.
+type endedSession struct {
+	id        uuid.UUID
+	tokenHash []byte
+}
+
+func idsOf(ended []endedSession) []uuid.UUID {
 	out := make([]uuid.UUID, len(ended))
 	for i, e := range ended {
-		out[i] = e.ID
-		if s.rdb != nil {
-			if err := s.rdb.Del(ctx, redis.SessionKey(hex.EncodeToString(e.TokenHash))).Err(); err != nil {
-				slog.WarnContext(ctx, "ended session still cached until its idle expiry", "err", err)
-			}
+		out[i] = e.id
+	}
+	return out
+}
+
+// finishEnd revokes every Grant the ended sessions hold, in any Tenant, and
+// their refresh tokens, then audits and publishes session.revoked for each
+// session and grant.revoked for each Grant, all in tx (account or platform
+// scope). by is recorded as is.
+func finishEnd(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, ended []endedSession, reason string, by audit.Actor) error {
+	if len(ended) == 0 {
+		return nil
+	}
+	q := dbgen.New(tx)
+	ids := idsOf(ended)
+	r := pgtype.Text{String: reason, Valid: true}
+	grants, err := q.RevokeSessionGrants(ctx, dbgen.RevokeSessionGrantsParams{SessionIds: ids, AccountID: accountID, Reason: r})
+	if err != nil {
+		return fmt.Errorf("session: revoke grants: %w", err)
+	}
+	if _, err := q.RevokeSessionRefreshTokens(ctx, dbgen.RevokeSessionRefreshTokensParams{SessionIds: ids, AccountID: accountID}); err != nil {
+		return fmt.Errorf("session: revoke refresh tokens: %w", err)
+	}
+	for _, id := range ids {
+		if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
+			Action: "session.revoked", TargetType: "session", TargetID: &id, SubjectAccountID: &accountID,
+			Result: audit.Success, Details: map[string]any{"reason": reason},
+		}); err != nil {
+			return fmt.Errorf("session: %w", err)
+		}
+		if _, err := events.Publish(ctx, tx, events.Event{Type: "session.revoked", Payload: map[string]any{
+			"session_id": id, "account_id": accountID, "reason": reason,
+		}}); err != nil {
+			return fmt.Errorf("session: %w", err)
 		}
 	}
-	return out, nil
+	for _, g := range grants {
+		if err := publishGrantRevoked(ctx, tx, grantRevoked{tenantID: g.TenantID, grantID: g.ID, accountID: accountID, reason: reason}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// forget deletes the ended sessions' cache entries.
+func (s *Store) forget(ctx context.Context, ended []endedSession) {
+	if s.rdb == nil {
+		return
+	}
+	for _, e := range ended {
+		if err := s.rdb.Del(ctx, redis.SessionKey(hex.EncodeToString(e.tokenHash))).Err(); err != nil {
+			slog.WarnContext(ctx, "ended session still cached until its cache entry expires", "err", err)
+		}
+	}
 }
 
 // grantRevoked is one grant.revoked event.
 type grantRevoked struct {
 	tenantID, grantID, accountID uuid.UUID
-	clientID                     string // empty when not known here
+	clientRef                    string // the public client_id; empty when not known here
 	reason                       string
 }
 
@@ -183,8 +218,8 @@ type grantRevoked struct {
 // webhook event types).
 func publishGrantRevoked(ctx context.Context, tx pgx.Tx, g grantRevoked) error {
 	payload := map[string]any{"grant_id": g.grantID, "account_id": g.accountID, "reason": g.reason}
-	if g.clientID != "" {
-		payload["client_id"] = g.clientID
+	if g.clientRef != "" {
+		payload["client_id"] = g.clientRef
 	}
 	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &g.tenantID, Type: "grant.revoked", Payload: payload}); err != nil {
 		return fmt.Errorf("session: %w", err)
@@ -215,7 +250,7 @@ func RevokeClientGrants(ctx context.Context, tx pgx.Tx, tenantID, clientID uuid.
 		return nil, fmt.Errorf("session: revoke refresh tokens: %w", err)
 	}
 	for _, g := range rows {
-		if err := publishGrantRevoked(ctx, tx, grantRevoked{tenantID: tenantID, grantID: g.ID, accountID: g.AccountID, clientID: clientRef, reason: reason}); err != nil {
+		if err := publishGrantRevoked(ctx, tx, grantRevoked{tenantID: tenantID, grantID: g.ID, accountID: g.AccountID, clientRef: clientRef, reason: reason}); err != nil {
 			return nil, err
 		}
 	}

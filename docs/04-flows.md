@@ -232,6 +232,33 @@ A Platform Admin can revoke the IAM Session globally (with a reason, audited and
 
 **Automatic triggers:** password change or MFA reset → revoke all other sessions; Membership suspended or removed → revoke that Tenant's Grants; Account disabled → revoke everything; Client disabled for a Tenant → revoke those Grants.
 
+Details (decided in 123ru7v3cj1):
+
+- **One path.** Every revocation goes through `internal/session`:
+  - `RevokeAccountGrantsInTenant` (inside the caller's Tenant transaction) revokes an Account's Grants in one Tenant.
+  - `Store.RevokeInTenant` is the admin action F10 describes (audited `grants.revoked` on the Tenant's chain).
+  - `Store.EndAccountSessions` (inside the caller's transaction) ends all of an Account's sessions but one.
+  - `Store.RevokeSession` is the Platform Admin's global revocation of one session.
+
+  The Management API endpoints (`POST /members/{mem}/sessions:revoke`, `POST /accounts/{acc}:revoke-sessions`, `:disable`, `:reset-mfa`, docs/07) call these in M5.
+- **Same transaction.** Revoking a Grant always revokes its refresh token family. The `grant.revoked` and `session.revoked` outbox events and the audit records are written in the transaction that revokes. Back-channel logout (F9) and the webhooks consume the outbox. `grant.revoked` carries its Tenant. `session.revoked` carries none, since an IAM Session spans Tenants, so each Tenant learns of a global revocation through the `grant.revoked` events of its own Grants. Each event carries `revoked_reason`:
+  - `revoked_by_admin`
+  - `membership_suspended`
+  - `membership_removed`
+  - `client_disabled`
+  - `password_changed`
+  - `mfa_reset`
+  - `account_disabled`
+- **Triggers:**
+  - `Passwords.Set` and `Change` end the other sessions (`Change` keeps the session making it). The sessions end in the transaction that stores the hash.
+  - `mfa.Service.Reset` removes every factor and the recovery codes, and ends the other sessions. The admin-assisted reset of F12 keeps none.
+  - `tenancy.SuspendMember` and `RemoveMember` revoke the Tenant's Grants. Suspending a suspended Membership writes nothing.
+  - `identity.DisableAccount` ends every session.
+  - `clients.SetEnablement` (disabling) revokes the Client's Grants in the Tenant.
+- **Platform Admin.** Every one of these actions by a Platform Admin needs a reason (`session.RequireReason` refuses it before any work, and the audit log refuses it too). The Account is told through the outbox (`account.security_notice`, with the admin's reason). It will be mailed once the Notifier is wired into the worker. `RevokeSession` is for Platform Admins only.
+- **Coming back.** A session cut off in one Tenant (by an admin, its Membership or the Client being disabled) keeps its IAM Session. To enter that Tenant again, with any Client, it must authenticate again since the latest such revocation there (Step-up rule 1). The Grant is then renewed, so a stolen session cookie alone does not get back in. A suspended Membership or a disabled Client still blocks it until it is reactivated.
+- **Cache.** Ended sessions leave the lookup cache when they end. A trigger running in its caller's transaction drops them before that transaction commits, so a lookup in between can cache the old state for at most the cache's one minute.
+
 ---
 
 ## F11. Session limit enforcement

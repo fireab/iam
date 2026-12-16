@@ -28,6 +28,38 @@ func (q *Queries) ClearPrimaryIdentifier(ctx context.Context, arg ClearPrimaryId
 	return err
 }
 
+const disableAccount = `-- name: DisableAccount :one
+UPDATE accounts SET status = 'disabled', disabled_reason = $1, updated_at = now()
+WHERE id = $2 AND status <> 'disabled'
+RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at
+`
+
+type DisableAccountParams struct {
+	Reason pgtype.Text
+	ID     uuid.UUID
+}
+
+// No row when the Account does not exist or is already disabled.
+func (q *Queries) DisableAccount(ctx context.Context, arg DisableAccountParams) (Account, error) {
+	row := q.db.QueryRow(ctx, disableAccount, arg.Reason, arg.ID)
+	var i Account
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.DisplayName,
+		&i.GivenName,
+		&i.FamilyName,
+		&i.Locale,
+		&i.PictureUrl,
+		&i.LastLoginAt,
+		&i.DeletionRequestedAt,
+		&i.DisabledReason,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getAccount = `-- name: GetAccount :one
 SELECT id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at FROM accounts WHERE id = $1
 `
