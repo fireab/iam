@@ -99,7 +99,7 @@ func Conformance(ctx context.Context, pool *db.Pool, redirectURI string) (Confor
 		return ConformanceSecrets{}, err
 	}
 	out.Password = newDevPassword()
-	if err := identity.NewPasswords(pool, hasher, identity.NewBreachCheck(nil)).Set(ctx, account, out.Password, 0, by); err != nil {
+	if err := identity.NewPasswords(pool, hasher, identity.NewBreachCheck(nil), nil).Set(ctx, account, out.Password, 0, by); err != nil {
 		return ConformanceSecrets{}, err
 	}
 	return out, nil

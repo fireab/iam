@@ -139,6 +139,27 @@ func (q *Queries) GetRefreshTokenForUpdate(ctx context.Context, tokenHash []byte
 	return i, err
 }
 
+const getTenantRevocation = `-- name: GetTenantRevocation :one
+SELECT revoked_at FROM grants
+WHERE session_id = $1 AND client_id = $2 AND tenant_id = $3 AND status = 'revoked'
+  AND revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
+`
+
+type GetTenantRevocationParams struct {
+	SessionID uuid.UUID
+	ClientID  uuid.UUID
+	TenantID  uuid.UUID
+}
+
+// When the session's Grant for the Client in the Tenant was revoked in its
+// Tenant (F10), if it was: entering again needs a fresh authentication.
+func (q *Queries) GetTenantRevocation(ctx context.Context, arg GetTenantRevocationParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getTenantRevocation, arg.SessionID, arg.ClientID, arg.TenantID)
+	var revoked_at pgtype.Timestamptz
+	err := row.Scan(&revoked_at)
+	return revoked_at, err
+}
+
 const insertRefreshToken = `-- name: InsertRefreshToken :exec
 INSERT INTO refresh_tokens (id, grant_id, tenant_id, token_hash, parent_id, expires_at, idle_expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -249,6 +270,46 @@ UPDATE refresh_tokens SET used_at = now() WHERE id = $1
 func (q *Queries) MarkRefreshTokenUsed(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, markRefreshTokenUsed, id)
 	return err
+}
+
+const revokeAccountGrantsInTenant = `-- name: RevokeAccountGrantsInTenant :many
+UPDATE grants g SET status = 'revoked', revoked_at = now(), revoked_reason = $1
+FROM clients c
+WHERE c.id = g.client_id AND g.tenant_id = $2 AND g.account_id = $3 AND g.status = 'active'
+RETURNING g.id, c.client_id AS client_ref
+`
+
+type RevokeAccountGrantsInTenantParams struct {
+	Reason    pgtype.Text
+	TenantID  uuid.UUID
+	AccountID uuid.UUID
+}
+
+type RevokeAccountGrantsInTenantRow struct {
+	ID        uuid.UUID
+	ClientRef string
+}
+
+// Every active Grant of an Account in one Tenant (tenant scope), whatever
+// its IAM Session (F10): the sessions and other Tenants' Grants stay.
+func (q *Queries) RevokeAccountGrantsInTenant(ctx context.Context, arg RevokeAccountGrantsInTenantParams) ([]RevokeAccountGrantsInTenantRow, error) {
+	rows, err := q.db.Query(ctx, revokeAccountGrantsInTenant, arg.Reason, arg.TenantID, arg.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RevokeAccountGrantsInTenantRow{}
+	for rows.Next() {
+		var i RevokeAccountGrantsInTenantRow
+		if err := rows.Scan(&i.ID, &i.ClientRef); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const revokeGrant = `-- name: RevokeGrant :exec
@@ -474,6 +535,8 @@ ON CONFLICT (session_id, client_id, tenant_id) DO UPDATE
 SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, last_used_at = now(),
     status = 'active', revoked_at = NULL, revoked_reason = NULL
 WHERE grants.status = 'active' OR grants.revoked_reason IN ('revoked_by_client', 'session_limit')
+   OR (grants.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
+       AND (SELECT auth_time FROM iam_sessions s WHERE s.id = grants.session_id) > grants.revoked_at)
 RETURNING id, session_id, account_id, client_id, tenant_id, scopes, status, expires_at, revoked_at, revoked_reason, last_used_at, created_at
 `
 
@@ -491,9 +554,11 @@ type UpsertGrantParams struct {
 // same session for the same Client renews it, also after the Client itself
 // revoked it (RFC 7009) or a session limit ended it (F11): the user signed
 // in to that Client again, and the limit was applied to this new Grant.
-// Grants revoked for any other reason (logout, refresh token reuse,
-// admins) are never revived (no row comes back). The caller also checks
-// the session is still active.
+// A Grant revoked in its Tenant (an admin, the Membership suspended or
+// removed, the Client disabled: F10) is renewed only once the session has
+// authenticated again since (Step-up rule 1 asks for it). Grants revoked
+// for any other reason (logout, refresh token reuse) are never revived (no
+// row comes back). The caller also checks the session is still active.
 func (q *Queries) UpsertGrant(ctx context.Context, arg UpsertGrantParams) (Grant, error) {
 	row := q.db.QueryRow(ctx, upsertGrant,
 		arg.ID,

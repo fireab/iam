@@ -50,3 +50,7 @@ UPDATE recovery_codes SET used_at = now() WHERE id = @id AND used_at IS NULL;
 
 -- name: CountUnusedRecoveryCodes :one
 SELECT count(*) FROM recovery_codes WHERE account_id = @account_id AND used_at IS NULL;
+
+-- name: DeleteAllTOTP :execrows
+-- Every TOTP credential of an Account, confirmed or not (MFA reset, F12).
+DELETE FROM totp_credentials WHERE account_id = @account_id;

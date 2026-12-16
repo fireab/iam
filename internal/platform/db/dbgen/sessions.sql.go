@@ -13,6 +13,45 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const endAccountSessions = `-- name: EndAccountSessions :many
+UPDATE iam_sessions SET status = 'revoked', revoked_at = now(), revoked_reason = $1
+WHERE account_id = $2 AND status = 'active' AND id <> $3
+RETURNING id, token_hash
+`
+
+type EndAccountSessionsParams struct {
+	Reason    pgtype.Text
+	AccountID uuid.UUID
+	Keep      uuid.UUID
+}
+
+type EndAccountSessionsRow struct {
+	ID        uuid.UUID
+	TokenHash []byte
+}
+
+// Ends every active IAM Session of an Account except keep (uuid.Nil keeps
+// none): password change, MFA reset, Account disabled (F10).
+func (q *Queries) EndAccountSessions(ctx context.Context, arg EndAccountSessionsParams) ([]EndAccountSessionsRow, error) {
+	rows, err := q.db.Query(ctx, endAccountSessions, arg.Reason, arg.AccountID, arg.Keep)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EndAccountSessionsRow{}
+	for rows.Next() {
+		var i EndAccountSessionsRow
+		if err := rows.Scan(&i.ID, &i.TokenHash); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const endSessions = `-- name: EndSessions :many
 UPDATE iam_sessions SET status = 'revoked', revoked_at = now(), revoked_reason = $1
 WHERE id = ANY($2::uuid[]) AND account_id = $3 AND status = 'active'
@@ -114,6 +153,22 @@ func (q *Queries) GetActiveSessionByTokenHash(ctx context.Context, tokenHash []b
 		&i.IdleTimeoutS,
 		&i.AbsoluteS,
 	)
+	return i, err
+}
+
+const getSessionAccount = `-- name: GetSessionAccount :one
+SELECT account_id, status FROM iam_sessions WHERE id = $1
+`
+
+type GetSessionAccountRow struct {
+	AccountID uuid.UUID
+	Status    SessionStatus
+}
+
+func (q *Queries) GetSessionAccount(ctx context.Context, id uuid.UUID) (GetSessionAccountRow, error) {
+	row := q.db.QueryRow(ctx, getSessionAccount, id)
+	var i GetSessionAccountRow
+	err := row.Scan(&i.AccountID, &i.Status)
 	return i, err
 }
 

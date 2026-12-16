@@ -43,6 +43,7 @@ func (e *TooManyAttemptsError) Error() string {
 const (
 	ActionEnrolled         = "mfa.enrolled"
 	ActionRemoved          = "mfa.removed"
+	ActionReset            = "mfa.reset"
 	ActionVerified         = "mfa.verified"
 	ActionRecoveryCodeUsed = "mfa.recovery_code.used"
 )
@@ -63,17 +64,25 @@ var FailurePolicy = ratelimit.DefaultFailurePolicy
 
 // Service enrolls and verifies factors.
 type Service struct {
-	pool    *db.Pool
-	keys    *iamcrypto.Keyring
-	limiter *ratelimit.Limiter // nil: no limiting (tests)
-	issuer  string
-	now     func() time.Time
+	pool     *db.Pool
+	keys     *iamcrypto.Keyring
+	limiter  *ratelimit.Limiter // nil: no limiting (tests)
+	issuer   string
+	sessions SessionEnder
+	now      func() time.Time
+}
+
+// SessionEnder ends an Account's IAM Sessions inside a transaction, all but
+// keep (uuid.Nil: all), with their Grants (session.Store implements it).
+type SessionEnder interface {
+	EndAccountSessions(ctx context.Context, tx pgx.Tx, accountID, keep uuid.UUID, reason string, by audit.Actor) ([]uuid.UUID, error)
 }
 
 // NewService returns a Service. issuer is the name authenticator apps show
 // (e.g. the IAM's product name).
-func NewService(pool *db.Pool, keys *iamcrypto.Keyring, limiter *ratelimit.Limiter, issuer string) *Service {
-	return &Service{pool: pool, keys: keys, limiter: limiter, issuer: issuer, now: time.Now}
+// sessions ends the other IAM Sessions on an MFA reset.
+func NewService(pool *db.Pool, keys *iamcrypto.Keyring, limiter *ratelimit.Limiter, issuer string, sessions SessionEnder) *Service {
+	return &Service{pool: pool, keys: keys, limiter: limiter, issuer: issuer, sessions: sessions, now: time.Now}
 }
 
 // Enrollment is a TOTP enrollment waiting for its first code. Secret and
@@ -474,4 +483,38 @@ func announce(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, action string
 		return fmt.Errorf("mfa: %w", err)
 	}
 	return nil
+}
+
+// ReasonMFAReset is the revocation reason of the sessions an MFA reset ends
+// (session.ReasonMFAReset).
+const ReasonMFAReset = "mfa_reset"
+
+// Reset removes every factor of the Account (TOTP credentials, confirmed or
+// not, and recovery codes), so it enrolls again at its next login, and ends
+// its other IAM Sessions (docs/04 F10): keep is the session making the
+// change, uuid.Nil for an admin-assisted reset (F12), which ends them all.
+// One transaction: audited as mfa.reset, published as mfa.removed. A
+// Platform Admin must give a reason (audit refuses it otherwise).
+func (s *Service) Reset(ctx context.Context, accountID, keep uuid.UUID, by audit.Actor) error {
+	return s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		n, err := q.DeleteAllTOTP(ctx, accountID)
+		if err != nil {
+			return fmt.Errorf("mfa: reset: %w", err)
+		}
+		if err := q.DeleteRecoveryCodes(ctx, accountID); err != nil {
+			return fmt.Errorf("mfa: drop recovery codes: %w", err)
+		}
+		details := map[string]any{"factor": "all", "totp_removed": n}
+		if err := record(ctx, tx, by, accountID, ActionReset, audit.Success, details); err != nil {
+			return err
+		}
+		if err := announce(ctx, tx, accountID, ActionRemoved, details); err != nil {
+			return err
+		}
+		if _, err := s.sessions.EndAccountSessions(ctx, tx, accountID, keep, ReasonMFAReset, by); err != nil {
+			return fmt.Errorf("mfa: end other sessions: %w", err)
+		}
+		return nil
+	})
 }

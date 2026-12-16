@@ -61,3 +61,12 @@ SELECT tenant_id FROM last_used_tenants WHERE account_id = @account_id AND clien
 -- name: SetLastUsedTenant :exec
 INSERT INTO last_used_tenants (account_id, client_id, tenant_id) VALUES (@account_id, @client_id, @tenant_id)
 ON CONFLICT ON CONSTRAINT last_used_tenants_pkey DO UPDATE SET tenant_id = EXCLUDED.tenant_id, updated_at = now();
+
+-- name: SetMembershipStatus :one
+UPDATE memberships SET status = @status, updated_at = now()
+WHERE tenant_id = @tenant_id AND account_id = @account_id
+RETURNING *;
+
+-- name: DeleteMembership :one
+DELETE FROM memberships WHERE tenant_id = @tenant_id AND account_id = @account_id
+RETURNING *;

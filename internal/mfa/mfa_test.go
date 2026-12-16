@@ -41,7 +41,7 @@ func newFixture(t *testing.T, limiter *ratelimit.Limiter) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.svc = NewService(f.d.Pool, keys, limiter, "Central IAM")
+	f.svc = NewService(f.d.Pool, keys, limiter, "Central IAM", nil)
 	f.svc.now = func() time.Time { return f.clock }
 	err = f.d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error {
 		_, err := tx.Exec(context.Background(), `INSERT INTO accounts (id, status) VALUES ($1, 'active')`, f.account)

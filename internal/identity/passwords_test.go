@@ -15,7 +15,7 @@ import (
 
 func newPasswords(t *testing.T, d *dbtest.DB, p Argon2Params) *Passwords {
 	t.Helper()
-	return NewPasswords(d.Pool, newTestHasher(t, p, DefaultPool), NewBreachCheck(nil))
+	return NewPasswords(d.Pool, newTestHasher(t, p, DefaultPool), NewBreachCheck(nil), nil)
 }
 
 func TestSetAndVerifyPassword(t *testing.T) {
@@ -110,10 +110,10 @@ func TestChangePassword(t *testing.T) {
 	if err := pw.Set(ctx, acc.ID, "first passphrase", 8, system); err != nil {
 		t.Fatal(err)
 	}
-	if err := pw.Change(ctx, acc.ID, "not the current", "second passphrase", 8, system); !errors.Is(err, ErrWrongPassword) {
+	if err := pw.Change(ctx, acc.ID, "not the current", "second passphrase", 8, uuid.Nil, system); !errors.Is(err, ErrWrongPassword) {
 		t.Fatalf("change with wrong current: %v", err)
 	}
-	if err := pw.Change(ctx, acc.ID, "first passphrase", "second passphrase", 8, system); err != nil {
+	if err := pw.Change(ctx, acc.ID, "first passphrase", "second passphrase", 8, uuid.Nil, system); err != nil {
 		t.Fatal(err)
 	}
 	if ok, _ := pw.Verify(ctx, acc.ID, "first passphrase"); ok {

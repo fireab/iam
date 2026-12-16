@@ -43,21 +43,39 @@ type PasswordInfo struct {
 // IAM Sessions exist (M3): the change and the event commit together, so the
 // revocation cannot be lost, and it never makes a done change look failed.
 type Passwords struct {
-	pool   *db.Pool
-	hasher *Hasher
-	breach *BreachCheck
+	pool     *db.Pool
+	hasher   *Hasher
+	breach   *BreachCheck
+	sessions SessionEnder
 }
 
-// NewPasswords returns the service.
-func NewPasswords(pool *db.Pool, hasher *Hasher, breach *BreachCheck) *Passwords {
-	return &Passwords{pool: pool, hasher: hasher, breach: breach}
+// SessionEnder ends an Account's IAM Sessions inside a transaction, all but
+// keep (uuid.Nil: all), with their Grants (session.Store implements it):
+// a credential change revokes the other sessions (docs/04 F10).
+type SessionEnder interface {
+	EndAccountSessions(ctx context.Context, tx pgx.Tx, accountID, keep uuid.UUID, reason string, by audit.Actor) ([]uuid.UUID, error)
+}
+
+// ReasonPasswordChanged is the revocation reason of the sessions a password
+// change ends (session.ReasonPasswordChanged).
+const ReasonPasswordChanged = "password_changed"
+
+// NewPasswords returns the service. sessions ends the other IAM Sessions
+// when a password is set; nil only where no session can exist (seeding).
+func NewPasswords(pool *db.Pool, hasher *Hasher, breach *BreachCheck, sessions SessionEnder) *Passwords {
+	return &Passwords{pool: pool, hasher: hasher, breach: breach, sessions: sessions}
 }
 
 // Set gives the Account a new password after the policy checks: valid text,
 // at least minLength characters (never below 8) after NFC normalisation, and
 // not breached. It stores only the argon2id hash and the length and writes
-// the credential.changed audit and outbox events in one transaction.
+// the credential.changed audit and outbox events in one transaction, which
+// also ends every IAM Session of the Account (docs/04 F10).
 func (p *Passwords) Set(ctx context.Context, accountID uuid.UUID, password string, minLength int, by audit.Actor) error {
+	return p.set(ctx, accountID, password, minLength, uuid.Nil, by)
+}
+
+func (p *Passwords) set(ctx context.Context, accountID uuid.UUID, password string, minLength int, keep uuid.UUID, by audit.Actor) error {
 	if err := CheckPasswordLength(password, minLength); err != nil {
 		return err
 	}
@@ -92,6 +110,11 @@ func (p *Passwords) Set(ctx context.Context, accountID uuid.UUID, password strin
 		}}); err != nil {
 			return fmt.Errorf("identity: %w", err)
 		}
+		if p.sessions != nil {
+			if _, err := p.sessions.EndAccountSessions(ctx, tx, accountID, keep, ReasonPasswordChanged, by); err != nil {
+				return fmt.Errorf("identity: end other sessions: %w", err)
+			}
+		}
 		return nil
 	})
 }
@@ -102,8 +125,9 @@ type credentialChanged struct {
 	Credential string    `json:"credential"`
 }
 
-// Change replaces the password after checking the current one.
-func (p *Passwords) Change(ctx context.Context, accountID uuid.UUID, current, next string, minLength int, by audit.Actor) error {
+// Change replaces the password after checking the current one, and ends
+// the Account's other IAM Sessions: keep is the session making the change.
+func (p *Passwords) Change(ctx context.Context, accountID uuid.UUID, current, next string, minLength int, keep uuid.UUID, by audit.Actor) error {
 	ok, err := p.Verify(ctx, accountID, current)
 	if err != nil {
 		return err
@@ -111,7 +135,7 @@ func (p *Passwords) Change(ctx context.Context, accountID uuid.UUID, current, ne
 	if !ok {
 		return ErrWrongPassword
 	}
-	return p.Set(ctx, accountID, next, minLength, by)
+	return p.set(ctx, accountID, next, minLength, keep, by)
 }
 
 // Verify reports whether password is the Account's password. A wrong

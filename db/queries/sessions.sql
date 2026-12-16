@@ -81,3 +81,13 @@ SELECT * FROM iam_sessions
 WHERE account_id = @account_id AND status = 'active'
   AND idle_expires_at > now() AND expires_at > now()
 ORDER BY last_seen_at DESC, id;
+
+-- name: EndAccountSessions :many
+-- Ends every active IAM Session of an Account except keep (uuid.Nil keeps
+-- none): password change, MFA reset, Account disabled (F10).
+UPDATE iam_sessions SET status = 'revoked', revoked_at = now(), revoked_reason = @reason
+WHERE account_id = @account_id AND status = 'active' AND id <> @keep
+RETURNING id, token_hash;
+
+-- name: GetSessionAccount :one
+SELECT account_id, status FROM iam_sessions WHERE id = @id;

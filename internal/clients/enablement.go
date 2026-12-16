@@ -114,7 +114,7 @@ func SetEnablement(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, c Client,
 	}
 	details := map[string]any{}
 	if !enabled {
-		revoked, err := session.RevokeClientGrants(ctx, tx, tenantID, c.ID, c.ClientID, "client_disabled")
+		revoked, err := session.RevokeClientGrants(ctx, tx, tenantID, c.ID, c.ClientID, session.ReasonClientDisabled)
 		if err != nil {
 			return err
 		}

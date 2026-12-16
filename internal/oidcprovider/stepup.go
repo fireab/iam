@@ -210,6 +210,9 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 		LoginKind: string(identity.KindEmail), // the only Identifier that signs in so far
 		ACRValues: ar.ACRValues, RequestStart: ar.CreatedAt,
 	}
+	if in.RevokedInTenant, err = p.storage.sessions.TenantRevocation(ctx, sess.ID, c.ID, ar.TenantID); err != nil {
+		return decision{}, err
+	}
 	// Rule 7 (F11): under deny_new the login stops before a code is issued
 	// if the Account already fills a session limit. The code exchange
 	// enforces the limits again, atomically, and does the evict_oldest

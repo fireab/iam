@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/session"
 )
@@ -112,5 +114,20 @@ func TestSessionLimitScopes(t *testing.T) {
 	// A session already in the Tenant (s2, with B) entering A is not new.
 	if err := e.authorize(t, s2, e.appA, tenant2, perA2); err != nil {
 		t.Fatalf("s2 entering A: %v", err)
+	}
+}
+
+// TestRevocationReasonsMatch: identity and mfa keep their own copies of
+// the revocation reasons (they reach session through an interface); they
+// must not drift.
+func TestRevocationReasonsMatch(t *testing.T) {
+	for _, c := range []struct{ copy, want string }{
+		{identity.ReasonPasswordChanged, session.ReasonPasswordChanged},
+		{identity.ReasonAccountDisabled, session.ReasonAccountDisabled},
+		{mfa.ReasonMFAReset, session.ReasonMFAReset},
+	} {
+		if c.copy != c.want {
+			t.Errorf("reason %q, session says %q", c.copy, c.want)
+		}
 	}
 }

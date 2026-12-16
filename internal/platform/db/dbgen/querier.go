@@ -25,18 +25,26 @@ type Querier interface {
 	// The RLS scope and Active Tenant of the current transaction (for tests and
 	// diagnostics). Both are empty strings when unset.
 	CurrentScope(ctx context.Context) (CurrentScopeRow, error)
+	// Every TOTP credential of an Account, confirmed or not (MFA reset, F12).
+	DeleteAllTOTP(ctx context.Context, accountID uuid.UUID) (int64, error)
 	DeleteClientRedirectURIs(ctx context.Context, clientID uuid.UUID) error
 	DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) error
+	DeleteMembership(ctx context.Context, arg DeleteMembershipParams) (Membership, error)
 	// An Account has at most one unconfirmed enrollment: starting a new one
 	// (or confirming) drops the others.
 	DeletePendingTOTP(ctx context.Context, accountID uuid.UUID) error
 	DeleteRecoveryCodes(ctx context.Context, accountID uuid.UUID) error
 	DeleteTOTP(ctx context.Context, arg DeleteTOTPParams) (int64, error)
+	// No row when the Account does not exist or is already disabled.
+	DisableAccount(ctx context.Context, arg DisableAccountParams) (Account, error)
 	// Disables it; no row is affected when it was not enabled.
 	DisableClientInTenant(ctx context.Context, arg DisableClientInTenantParams) (int64, error)
 	// Enables a Platform Client in the transaction's Tenant (RLS). No row is
 	// affected when it was enabled already, so concurrent calls change it once.
 	EnableClientInTenant(ctx context.Context, arg EnableClientInTenantParams) (int64, error)
+	// Ends every active IAM Session of an Account except keep (uuid.Nil keeps
+	// none): password change, MFA reset, Account disabled (F10).
+	EndAccountSessions(ctx context.Context, arg EndAccountSessionsParams) ([]EndAccountSessionsRow, error)
 	// Ends an Account's active IAM Sessions (logout); returns their IDs and
 	// token hashes so the cache entries can be deleted.
 	EndSessions(ctx context.Context, arg EndSessionsParams) ([]EndSessionsRow, error)
@@ -68,10 +76,14 @@ type Querier interface {
 	GetRefreshToken(ctx context.Context, tokenHash []byte) (GetRefreshTokenRow, error)
 	// The same, locked for rotation.
 	GetRefreshTokenForUpdate(ctx context.Context, tokenHash []byte) (GetRefreshTokenForUpdateRow, error)
+	GetSessionAccount(ctx context.Context, id uuid.UUID) (GetSessionAccountRow, error)
 	GetSessionStatus(ctx context.Context, id uuid.UUID) (SessionStatus, error)
 	GetTenant(ctx context.Context, id uuid.UUID) (Tenant, error)
 	GetTenantBySlug(ctx context.Context, slug string) (Tenant, error)
 	GetTenantPolicyForUpdate(ctx context.Context, tenantID uuid.UUID) (GetTenantPolicyForUpdateRow, error)
+	// When the session's Grant for the Client in the Tenant was revoked in its
+	// Tenant (F10), if it was: entering again needs a fresh authentication.
+	GetTenantRevocation(ctx context.Context, arg GetTenantRevocationParams) (pgtype.Timestamptz, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
 	InsertClient(ctx context.Context, arg InsertClientParams) (Client, error)
@@ -170,6 +182,9 @@ type Querier interface {
 	RehashPasswordCredential(ctx context.Context, arg RehashPasswordCredentialParams) (int64, error)
 	// Puts a dead-lettered event back in the queue (03 §9: "can be replayed").
 	ReplayOutboxEvent(ctx context.Context, id uuid.UUID) (int64, error)
+	// Every active Grant of an Account in one Tenant (tenant scope), whatever
+	// its IAM Session (F10): the sessions and other Tenants' Grants stay.
+	RevokeAccountGrantsInTenant(ctx context.Context, arg RevokeAccountGrantsInTenantParams) ([]RevokeAccountGrantsInTenantRow, error)
 	RevokeGrant(ctx context.Context, arg RevokeGrantParams) error
 	RevokeGrantRefreshTokens(ctx context.Context, grantID uuid.UUID) (int64, error)
 	RevokeGrantsRefreshTokens(ctx context.Context, grantIds []uuid.UUID) (int64, error)
@@ -188,6 +203,7 @@ type Querier interface {
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
 	SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantParams) error
+	SetMembershipStatus(ctx context.Context, arg SetMembershipStatusParams) (Membership, error)
 	// Only a verified Identifier can become primary.
 	SetPrimaryIdentifier(ctx context.Context, arg SetPrimaryIdentifierParams) (int64, error)
 	// Records the session's factors (Step-up, docs/06 section 4). auth_time is the
@@ -207,9 +223,11 @@ type Querier interface {
 	// same session for the same Client renews it, also after the Client itself
 	// revoked it (RFC 7009) or a session limit ended it (F11): the user signed
 	// in to that Client again, and the limit was applied to this new Grant.
-	// Grants revoked for any other reason (logout, refresh token reuse,
-	// admins) are never revived (no row comes back). The caller also checks
-	// the session is still active.
+	// A Grant revoked in its Tenant (an admin, the Membership suspended or
+	// removed, the Client disabled: F10) is renewed only once the session has
+	// authenticated again since (Step-up rule 1 asks for it). Grants revoked
+	// for any other reason (logout, refresh token reuse) are never revived (no
+	// row comes back). The caller also checks the session is still active.
 	UpsertGrant(ctx context.Context, arg UpsertGrantParams) (Grant, error)
 	UpsertPasswordCredential(ctx context.Context, arg UpsertPasswordCredentialParams) error
 	// Records a private_key_jwt jti; 0 rows means it was used before.

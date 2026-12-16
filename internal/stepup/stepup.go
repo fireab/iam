@@ -74,6 +74,11 @@ type Input struct {
 	// authentication done since then is fresh whatever the max age (else
 	// max_age=0 or a short max age could never be met).
 	RequestStart time.Time
+	// RevokedInTenant is when this session's Grant for the Client in the
+	// Tenant was revoked there (an admin, the Membership, the Client
+	// disabled: F10); zero if it was not. The session must authenticate
+	// again since then to enter.
+	RevokedInTenant time.Time
 
 	// The Account.
 	HasTOTP        bool
@@ -106,6 +111,10 @@ func Evaluate(in Input) (Step, bool) {
 		}
 	}
 	if maxAge != nil && in.AuthTime.Before(in.RequestStart) && in.Now.Sub(in.AuthTime) > *maxAge {
+		return Step{Kind: Reauthenticate, Supported: true}, true
+	}
+	// A session cut off in this Tenant comes back only by authenticating.
+	if !in.RevokedInTenant.IsZero() && !in.AuthTime.After(in.RevokedInTenant) {
 		return Step{Kind: Reauthenticate, Supported: true}, true
 	}
 	// The session must also be within this Tenant's own session lifetimes

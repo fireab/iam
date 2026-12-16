@@ -38,3 +38,9 @@ WHERE account_id = @account_id AND kind = @kind AND is_primary;
 UPDATE account_identifiers
 SET is_primary = true
 WHERE id = @id AND account_id = @account_id AND verified_at IS NOT NULL;
+
+-- name: DisableAccount :one
+-- No row when the Account does not exist or is already disabled.
+UPDATE accounts SET status = 'disabled', disabled_reason = @reason, updated_at = now()
+WHERE id = @id AND status <> 'disabled'
+RETURNING *;
