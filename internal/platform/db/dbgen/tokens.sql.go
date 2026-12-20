@@ -277,7 +277,7 @@ const revokeAccountGrantsInTenant = `-- name: RevokeAccountGrantsInTenant :many
 UPDATE grants g SET status = 'revoked', revoked_at = now(), revoked_reason = $1
 FROM clients c
 WHERE c.id = g.client_id AND g.tenant_id = $2 AND g.account_id = $3 AND g.status = 'active'
-RETURNING g.id, c.client_id AS client_ref
+RETURNING g.id, g.session_id, g.client_id, c.client_id AS client_ref
 `
 
 type RevokeAccountGrantsInTenantParams struct {
@@ -288,6 +288,8 @@ type RevokeAccountGrantsInTenantParams struct {
 
 type RevokeAccountGrantsInTenantRow struct {
 	ID        uuid.UUID
+	SessionID uuid.UUID
+	ClientID  uuid.UUID
 	ClientRef string
 }
 
@@ -302,7 +304,12 @@ func (q *Queries) RevokeAccountGrantsInTenant(ctx context.Context, arg RevokeAcc
 	items := []RevokeAccountGrantsInTenantRow{}
 	for rows.Next() {
 		var i RevokeAccountGrantsInTenantRow
-		if err := rows.Scan(&i.ID, &i.ClientRef); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.ClientID,
+			&i.ClientRef,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -373,7 +380,7 @@ func (q *Queries) RevokeSession(ctx context.Context, arg RevokeSessionParams) er
 const revokeSessionGrants = `-- name: RevokeSessionGrants :many
 UPDATE grants SET status = 'revoked', revoked_at = now(), revoked_reason = $1
 WHERE session_id = ANY($2::uuid[]) AND account_id = $3 AND status = 'active'
-RETURNING id, tenant_id, client_id
+RETURNING id, tenant_id, client_id, session_id
 `
 
 type RevokeSessionGrantsParams struct {
@@ -383,9 +390,10 @@ type RevokeSessionGrantsParams struct {
 }
 
 type RevokeSessionGrantsRow struct {
-	ID       uuid.UUID
-	TenantID uuid.UUID
-	ClientID uuid.UUID
+	ID        uuid.UUID
+	TenantID  uuid.UUID
+	ClientID  uuid.UUID
+	SessionID uuid.UUID
 }
 
 // Every active Grant of the IAM Sessions, in all their Tenants (account
@@ -399,7 +407,12 @@ func (q *Queries) RevokeSessionGrants(ctx context.Context, arg RevokeSessionGran
 	items := []RevokeSessionGrantsRow{}
 	for rows.Next() {
 		var i RevokeSessionGrantsRow
-		if err := rows.Scan(&i.ID, &i.TenantID, &i.ClientID); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.ClientID,
+			&i.SessionID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -484,7 +497,7 @@ func (q *Queries) RevokeSessionRefreshTokens(ctx context.Context, arg RevokeSess
 const revokeTenantClientGrants = `-- name: RevokeTenantClientGrants :many
 UPDATE grants SET status = 'revoked', revoked_at = now(), revoked_reason = $1
 WHERE tenant_id = $2 AND client_id = $3 AND status = 'active'
-RETURNING id, account_id
+RETURNING id, account_id, session_id
 `
 
 type RevokeTenantClientGrantsParams struct {
@@ -496,6 +509,7 @@ type RevokeTenantClientGrantsParams struct {
 type RevokeTenantClientGrantsRow struct {
 	ID        uuid.UUID
 	AccountID uuid.UUID
+	SessionID uuid.UUID
 }
 
 // Every active Grant of a Client in one Tenant (tenant scope), with their
@@ -509,7 +523,7 @@ func (q *Queries) RevokeTenantClientGrants(ctx context.Context, arg RevokeTenant
 	items := []RevokeTenantClientGrantsRow{}
 	for rows.Next() {
 		var i RevokeTenantClientGrantsRow
-		if err := rows.Scan(&i.ID, &i.AccountID); err != nil {
+		if err := rows.Scan(&i.ID, &i.AccountID, &i.SessionID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -57,7 +57,7 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
   - The client IP is the TCP peer. Behind the load balancer (M8) it must come from the trusted proxy header, or every user shares one limit.
 - **Logout:** RP-initiated logout needs an `id_token_hint`. It ends the browser's own session and the hint's `sid` only when that is the browser's session or the hint is unexpired, so a leaked old ID token cannot sign a user out in other browsers. Refusals show a localized error page, never redirect to the requested URI.
 - **SMS toll-fraud controls:** per-number, per-IP and per-country rate limits, a daily budget per Tenant, a country allow-list per Tenant, and a challenge before sending when traffic is anomalous.
-- Webhook URLs are checked against SSRF on registration and before each delivery: no private, loopback or link-local addresses, and redirects are not followed.
+- Webhook URLs and `backchannel_logout_uri` are checked against SSRF on registration and at each connection, after DNS resolution (`internal/platform/safehttp`): no private, loopback, link-local, CGNAT or multicast addresses, no proxy, and redirects are not followed. Development Clients may use http on loopback.
 
 ## 6. Platform Admin safeguards (ADR 0005)
 

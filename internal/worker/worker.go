@@ -13,24 +13,28 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/fireab/iam/internal/backchannel"
 	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/platform/config"
+	"github.com/fireab/iam/internal/platform/crypto"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/server"
+	"github.com/fireab/iam/internal/session"
+	"github.com/fireab/iam/internal/token"
 )
 
 // Run runs the outbox dispatcher, the scheduled jobs and the internal
 // listener (/metrics, /health/*) until ctx is cancelled. It then lets the
 // dispatcher finish its current batch and waits for running jobs, so the
 // database pool is not closed under them.
-func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool, args []string) error {
+func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool, keyring *crypto.Keyring, args []string) error {
 	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
 	metricsAddr := fs.String("metrics-addr", cfg.MetricsAddr, "internal metrics listen address (overrides IAM_METRICS_ADDR)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	dispatcher := newDispatcher(pool)
+	dispatcher := newDispatcher(pool, backchannel.New(pool, token.NewKeyStore(pool, keyring), cfg.Issuer))
 	deps.Metrics.Registry.MustRegister(dispatcher.Collectors()...)
 
 	slog.InfoContext(ctx, "worker started")
@@ -50,15 +54,16 @@ func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool
 }
 
 // newDispatcher returns the outbox dispatcher with every handler registered.
-// Handlers (webhooks, notifications, back-channel logout) are added here as
-// their milestones land. Until webhook fan-out exists (M5), events with no
-// consumer yet are acknowledged, so they do not retry for a day and
-// dead-letter; an unlisted type still fails loudly ("no handler").
-func newDispatcher(pool *db.Pool) *events.Dispatcher {
+// Handlers (webhooks, notifications) are added here as their milestones
+// land. Until webhook fan-out exists (M5), events with no consumer yet are
+// acknowledged, so they do not retry for a day and dead-letter; an
+// unlisted type still fails loudly ("no handler").
+func newDispatcher(pool *db.Pool, logout *backchannel.Sender) *events.Dispatcher {
 	dispatcher := events.NewDispatcher(pool)
 	for _, t := range unconsumedEventTypes {
 		dispatcher.Handle(t, acknowledge)
 	}
+	dispatcher.Handle(session.EventBackchannelLogout, logout.Handle)
 	return dispatcher
 }
 

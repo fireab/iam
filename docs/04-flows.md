@@ -241,7 +241,7 @@ Details (decided in 123ru7v3cj1):
   - `Store.RevokeSession` is the Platform Admin's global revocation of one session.
 
   The Management API endpoints (`POST /members/{mem}/sessions:revoke`, `POST /accounts/{acc}:revoke-sessions`, `:disable`, `:reset-mfa`, docs/07) call these in M5.
-- **Same transaction.** Revoking a Grant always revokes its refresh token family. The `grant.revoked` and `session.revoked` outbox events and the audit records are written in the transaction that revokes. Back-channel logout (F9) and the webhooks consume the outbox. `grant.revoked` carries its Tenant. `session.revoked` carries none, since an IAM Session spans Tenants, so each Tenant learns of a global revocation through the `grant.revoked` events of its own Grants. Each event carries `revoked_reason`:
+- **Same transaction.** Revoking a Grant always revokes its refresh token family. The `grant.revoked`, `logout.backchannel` (docs/03 §8) and `session.revoked` outbox events and the audit records are written in the transaction that revokes. Back-channel logout (F9) and the webhooks consume the outbox. `grant.revoked` carries its Tenant. `session.revoked` carries none, since an IAM Session spans Tenants, so each Tenant learns of a global revocation through the `grant.revoked` events of its own Grants. Each event carries `revoked_reason`:
   - `revoked_by_admin`
   - `membership_suspended`
   - `membership_removed`

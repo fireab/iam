@@ -188,7 +188,9 @@ func finishEnd(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, ended []ende
 		}
 	}
 	for _, g := range grants {
-		if err := publishGrantRevoked(ctx, tx, grantRevoked{tenantID: g.TenantID, grantID: g.ID, accountID: accountID, reason: reason}); err != nil {
+		if err := publishGrantRevoked(ctx, tx, grantRevoked{
+			tenantID: g.TenantID, grantID: g.ID, accountID: accountID, sessionID: g.SessionID, clientID: g.ClientID, reason: reason,
+		}); err != nil {
 			return err
 		}
 	}
@@ -207,21 +209,45 @@ func (s *Store) forget(ctx context.Context, ended []endedSession) {
 	}
 }
 
-// grantRevoked is one grant.revoked event.
+// grantRevoked is one revoked Grant, for its events.
 type grantRevoked struct {
 	tenantID, grantID, accountID uuid.UUID
-	clientRef                    string // the public client_id; empty when not known here
+	sessionID, clientID          uuid.UUID // the IAM Session and the Client's row ID
+	clientRef                    string    // the public client_id; empty when not known here
 	reason                       string
 }
 
+// EventBackchannelLogout is the internal outbox event that has the worker
+// send the Client a logout token (docs/04 F9): one per revoked Grant.
+const EventBackchannelLogout = "logout.backchannel"
+
+// BackchannelLogout is the logout.backchannel event payload.
+type BackchannelLogout struct {
+	GrantID   uuid.UUID `json:"grant_id"`
+	SessionID uuid.UUID `json:"session_id"`
+	AccountID uuid.UUID `json:"account_id"`
+	ClientID  uuid.UUID `json:"client_id"` // the Client's row ID
+	Reason    string    `json:"reason"`
+}
+
 // publishGrantRevoked emits grant.revoked to the Grant's Tenant (docs/03
-// webhook event types).
+// webhook event types) and, unless the Client revoked the Grant itself,
+// logout.backchannel, so the Client hears that the session ended for it
+// (F9, F10). The worker skips Clients without a backchannel_logout_uri.
 func publishGrantRevoked(ctx context.Context, tx pgx.Tx, g grantRevoked) error {
 	payload := map[string]any{"grant_id": g.grantID, "account_id": g.accountID, "reason": g.reason}
 	if g.clientRef != "" {
 		payload["client_id"] = g.clientRef
 	}
 	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &g.tenantID, Type: "grant.revoked", Payload: payload}); err != nil {
+		return fmt.Errorf("session: %w", err)
+	}
+	if g.reason == ReasonClientRevoked {
+		return nil
+	}
+	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &g.tenantID, Type: EventBackchannelLogout, Payload: BackchannelLogout{
+		GrantID: g.grantID, SessionID: g.sessionID, AccountID: g.accountID, ClientID: g.clientID, Reason: g.reason,
+	}}); err != nil {
 		return fmt.Errorf("session: %w", err)
 	}
 	return nil
@@ -250,7 +276,9 @@ func RevokeClientGrants(ctx context.Context, tx pgx.Tx, tenantID, clientID uuid.
 		return nil, fmt.Errorf("session: revoke refresh tokens: %w", err)
 	}
 	for _, g := range rows {
-		if err := publishGrantRevoked(ctx, tx, grantRevoked{tenantID: tenantID, grantID: g.ID, accountID: g.AccountID, clientRef: clientRef, reason: reason}); err != nil {
+		if err := publishGrantRevoked(ctx, tx, grantRevoked{
+			tenantID: tenantID, grantID: g.ID, accountID: g.AccountID, sessionID: g.SessionID, clientID: clientID, clientRef: clientRef, reason: reason,
+		}); err != nil {
 			return nil, err
 		}
 	}
