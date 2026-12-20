@@ -80,7 +80,9 @@ type Delivery struct {
 // transaction (platform scope): a fan-out written with it (for example one
 // webhook_deliveries row per endpoint) commits atomically with the event
 // being marked processed. Returning an error discards those writes and
-// schedules a retry. ctx carries the per-handler timeout.
+// schedules a retry. ctx carries the per-handler timeout. A handler that
+// writes in its own transaction (backchannel audits each attempt that way)
+// must not wait on locks tx holds: so no handler appends audit through tx.
 type Handler func(ctx context.Context, tx pgx.Tx, d Delivery) error
 
 // Dispatcher drains the outbox. It claims due events with FOR UPDATE SKIP
@@ -180,6 +182,10 @@ func (d *Dispatcher) Run(ctx context.Context) {
 	}
 }
 
+// recordMargin is the time kept after a handler's timeout for recording its
+// outcome and committing the batch.
+const recordMargin = 5 * time.Second
+
 // outcome is the result of one event, applied to metrics after commit.
 type outcome string
 
@@ -199,6 +205,13 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) (int, error) {
 			return fmt.Errorf("claim: %w", err)
 		}
 		for _, r := range rows {
+			// Stop before a slow handler could run past the batch deadline
+			// and roll back the events already handled; the rest are
+			// released at commit and claimed by the next batch. The first
+			// event always runs, so a batch always makes progress.
+			if deadline, _ := bctx.Deadline(); len(outcomes) > 0 && time.Until(deadline) < d.handlerTimeout+recordMargin {
+				break
+			}
 			o, err := d.handleOne(bctx, tx, q, r)
 			if err != nil {
 				return err

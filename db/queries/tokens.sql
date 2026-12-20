@@ -72,7 +72,7 @@ WHERE id = @id AND status = 'active';
 -- scope, limited to this Account).
 UPDATE grants SET status = 'revoked', revoked_at = now(), revoked_reason = @reason
 WHERE session_id = ANY(@session_ids::uuid[]) AND account_id = @account_id AND status = 'active'
-RETURNING id, tenant_id, client_id;
+RETURNING id, tenant_id, client_id, session_id;
 
 -- name: RevokeSessionRefreshTokens :execrows
 UPDATE refresh_tokens rt SET revoked_at = now()
@@ -85,7 +85,7 @@ WHERE g.id = rt.grant_id AND g.session_id = ANY(@session_ids::uuid[]) AND g.acco
 -- refresh tokens below.
 UPDATE grants SET status = 'revoked', revoked_at = now(), revoked_reason = @reason
 WHERE tenant_id = @tenant_id AND client_id = @client_id AND status = 'active'
-RETURNING id, account_id;
+RETURNING id, account_id, session_id;
 
 -- name: RevokeGrantsRefreshTokens :execrows
 UPDATE refresh_tokens SET revoked_at = now()
@@ -125,7 +125,7 @@ RETURNING id, session_id, client_id;
 UPDATE grants g SET status = 'revoked', revoked_at = now(), revoked_reason = @reason
 FROM clients c
 WHERE c.id = g.client_id AND g.tenant_id = @tenant_id AND g.account_id = @account_id AND g.status = 'active'
-RETURNING g.id, c.client_id AS client_ref;
+RETURNING g.id, g.session_id, g.client_id, c.client_id AS client_ref;
 
 -- name: GetTenantRevocation :one
 -- The latest time any of the session's Grants in the Tenant, for any

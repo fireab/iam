@@ -197,7 +197,7 @@ func revokeInScope(ctx context.Context, tx pgx.Tx, q *dbgen.Queries, sc Scope, s
 	}
 	for _, g := range rows {
 		if err := publishGrantRevoked(ctx, tx, grantRevoked{
-			tenantID: sc.TenantID, grantID: g.ID, accountID: sc.AccountID, reason: ReasonSessionLimit,
+			tenantID: sc.TenantID, grantID: g.ID, accountID: sc.AccountID, sessionID: g.SessionID, clientRowID: g.ClientID, reason: ReasonSessionLimit,
 		}); err != nil {
 			return 0, err
 		}

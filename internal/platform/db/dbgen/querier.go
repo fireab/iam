@@ -55,6 +55,7 @@ type Querier interface {
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
 	GetAuditChainHead(ctx context.Context, chainKey string) (GetAuditChainHeadRow, error)
 	GetClient(ctx context.Context, clientID string) (Client, error)
+	GetClientByID(ctx context.Context, id uuid.UUID) (Client, error)
 	// tenant_id NULL: the Platform Client's row for every Tenant.
 	GetClientPolicyForUpdate(ctx context.Context, arg GetClientPolicyForUpdateParams) (GetClientPolicyForUpdateRow, error)
 	// The cheap lookup in front of the Redis cache.

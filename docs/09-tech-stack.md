@@ -79,13 +79,14 @@ iam/
 │   ├── oidcprovider/        # zitadel/oidc op.Storage adapter + wiring
 │   ├── audit/               # hash-chained audit
 │   ├── events/              # outbox, webhooks
+│   ├── backchannel/         # OIDC back-channel logout tokens (worker)
 │   ├── notify/              # Notifier, templates, email/SMS adapters
 │   ├── httpapi/             # Management API handlers (generated + impl)
 │   ├── web/                 # htmx handlers: login, account, console, platform
 │   ├── server/              # `iam serve`: HTTP server lifecycle, route wiring, `iam health`
 │   ├── worker/              # `iam worker`: background job runner
 │   ├── buildinfo/           # version and commit stamped at build time
-│   └── platform/            # config, logging, db, redis, telemetry, crypto (envelope)
+│   └── platform/            # config, logging, db, redis, telemetry, crypto (envelope), safehttp (SSRF-safe outbound HTTP)
 ├── api/openapi.yaml
 ├── db/migrations/  db/queries/
 ├── web/templates/  web/static/

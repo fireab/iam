@@ -107,7 +107,7 @@ flowchart LR
 - Modules talk to each other through Go interfaces in their package, never through each other's tables.
 - Every repository method that is scoped to a Tenant takes `tenantID` explicitly. Database row-level security (RLS) is the second line of defence.
 - `zitadel/oidc`'s `op.Storage` interface is implemented by an adapter that delegates to `clients`, `session`, `token`, `identity`, `tenancy` and `policy`.
-- Every state change writes its audit event and outbox event **in the same transaction**.
+- Every state change writes its audit event and outbox event **in the same transaction**. Outbox handlers that call out (back-channel logout, later webhooks) are the exception: each delivery attempt is audited in its own transaction, so the record survives a failed handler and the dispatch transaction never holds an audit lock it could wait on.
 
 ## 4. Request paths
 

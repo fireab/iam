@@ -54,7 +54,9 @@ paths:
         `acr_values_supported` the levels a login can reach
         (`urn:iam:acr:pwd`, `urn:iam:acr:mfa`; `urn:iam:acr:phr` arrives
         with passkeys).
-        Revocation and end session are advertised; introspection (planned,
+        Revocation and end session are advertised, and back-channel logout
+        with `sid` (`backchannel_logout_supported`,
+        `backchannel_logout_session_supported`); introspection (planned,
         opt-in per Client) is left out.
       x-status: implemented
       security: []
@@ -84,6 +86,9 @@ paths:
                 request_parameter_supported: false
                 request_uri_parameter_supported: false
                 acr_values_supported: ["urn:iam:acr:pwd", "urn:iam:acr:mfa"]
+                end_session_endpoint: http://localhost:8080/oidc/logout
+                backchannel_logout_supported: true
+                backchannel_logout_session_supported: true
   /.well-known/oauth-authorization-server:
     get:
       tags: [Discovery]
@@ -598,7 +603,10 @@ paths:
         cannot sign the user out elsewhere). Any refusal (no hint, invalid
         hint, unregistered redirect URI) redirects to
         `/login/logged-out?error=1`, a localized error page, never to the
-        requested URI. Back-channel logout arrives in M3.
+        requested URI. Every Client with a Grant in the session that
+        registered a `backchannel_logout_uri` then receives a logout token
+        from the worker (see the `backchannelLogout` webhook); the redirect
+        never waits for it.
       x-status: implemented
       security: []
       parameters:
@@ -1331,6 +1339,43 @@ paths:
                 type: string
         "404":
           description: No such asset.
+webhooks:
+  backchannelLogout:
+    post:
+      tags: [Session]
+      operationId: backchannelLogout
+      summary: Back-channel logout token sent to a Client
+      description: |
+        OpenID Connect Back-Channel Logout 1.0 (docs/04 F9, F10). Sent by the
+        worker, not served by the IAM: a POST to the Client's registered
+        `backchannel_logout_uri` when one of its Grants ends with its IAM
+        Session or is cut off: RP-initiated logout, a Platform Admin or
+        Tenant revocation, a password change, an MFA reset, a suspended or
+        removed Membership, a disabled Account or Client, or an evicted
+        session (session limit). A Grant the Client revoked itself is not
+        announced back to it. The URI must be https and may not resolve to
+        a private, loopback or link-local address (http on loopback only
+        for development Clients); redirects are not followed and each
+        attempt times out after 5 s. Any answer other than 2xx is retried
+        with exponential backoff for 24 h (outbox); every attempt is
+        audited on the Tenant (`logout.backchannel_sent`,
+        `logout.backchannel_failed`). The Client should validate the token
+        as §2.6 says and end the local sessions with that `sid`.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/LogoutTokenRequest"
+      responses:
+        "200":
+          description: Logged out (any 2xx counts). The body is ignored.
+        "400":
+          description: The Client refused the token; it is retried, then dead-lettered.
+        "503":
+          description: The Client is down; the delivery is retried with backoff.
 components:
   securitySchemes:
     clientSecretBasic:
@@ -1701,7 +1746,28 @@ components:
           type: array
           items:
             type: string
+        end_session_endpoint:
+          type: string
+          format: uri
+        backchannel_logout_supported:
+          type: boolean
+        backchannel_logout_session_supported:
+          type: boolean
       additionalProperties: true
+    LogoutTokenRequest:
+      type: object
+      required: [logout_token]
+      properties:
+        logout_token:
+          type: string
+          description: |
+            A JWS (ES256, `typ: logout+jwt`, `kid` from the JWKS) whose
+            claims are `iss`, `aud` (the Client's `client_id`), `iat`,
+            `exp` (2 minutes later), `jti`, `sub` (as in the ID token),
+            `sid` (the ended IAM Session, as in the ID token) and
+            `events: {"http://schemas.openid.net/event/backchannel-logout": {}}`.
+            Never a `nonce`.
+          example: eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIiwidHlwIjoibG9nb3V0K2p3dCJ9.eyJpc3MiOiJodHRwOi8vbG9jYWxob3N0OjgwODAiLCJzaWQiOiIuLi4ifQ.c2ln
     JWKS:
       type: object
       required: [keys]

@@ -24,6 +24,7 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
+	"github.com/fireab/iam/internal/platform/safehttp"
 )
 
 // Type is a Client type (docs/03-protocols.md §4).
@@ -74,13 +75,17 @@ type Client struct {
 	Development   bool       `json:"development"`
 	// PKCEOptional lets a confidential Client omit PKCE (ADR 0007).
 	// Absent in older cache entries, which then keep PKCE required.
-	PKCEOptional           bool               `json:"pkce_optional,omitempty"`
-	AuthMethod             AuthMethod         `json:"auth_method"`
-	RedirectURIs           []string           `json:"redirect_uris"`
-	PostLogoutRedirectURIs []string           `json:"post_logout_redirect_uris"`
-	AllowedScopes          []string           `json:"allowed_scopes"`
-	Enabled                bool               `json:"enabled"`
-	Keys                   jose.JSONWebKeySet `json:"keys"` // private_key_jwt public keys
+	PKCEOptional           bool       `json:"pkce_optional,omitempty"`
+	AuthMethod             AuthMethod `json:"auth_method"`
+	RedirectURIs           []string   `json:"redirect_uris"`
+	PostLogoutRedirectURIs []string   `json:"post_logout_redirect_uris"`
+	AllowedScopes          []string   `json:"allowed_scopes"`
+	// BackchannelLogoutURI receives the logout_token when one of the
+	// Client's sessions ends (OIDC Back-Channel Logout 1.0, docs/04 F9);
+	// empty: none.
+	BackchannelLogoutURI string             `json:"backchannel_logout_uri,omitempty"`
+	Enabled              bool               `json:"enabled"`
+	Keys                 jose.JSONWebKeySet `json:"keys"` // private_key_jwt public keys
 }
 
 // NewClient describes a Client to register.
@@ -102,6 +107,9 @@ type NewClient struct {
 	// PostLogoutRedirectURIs follow the same rules as RedirectURIs.
 	PostLogoutRedirectURIs []string
 	AllowedScopes          []string
+	// BackchannelLogoutURI is optional: https, never a private, loopback or
+	// link-local address (http://localhost only for development Clients).
+	BackchannelLogoutURI string
 	// Keys are public JWKs (JSON) for private_key_jwt.
 	Keys []json.RawMessage
 }
@@ -132,6 +140,7 @@ func Create(ctx context.Context, tx pgx.Tx, in NewClient, by audit.Actor) (Clien
 		Type: in.Type, Name: in.Name, FirstParty: in.FirstParty, Development: in.Development,
 		TokenEndpointAuth: string(in.AuthMethod), PostLogoutRedirectUris: nonNil(in.PostLogoutRedirectURIs),
 		AllowedScopes: nonNil(in.AllowedScopes), PkceOptional: in.PKCEOptional,
+		BackchannelLogoutUri: pgtype.Text{String: in.BackchannelLogoutURI, Valid: in.BackchannelLogoutURI != ""},
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "clients_client_id_unique" {
@@ -295,7 +304,7 @@ func load(ctx context.Context, q *dbgen.Queries, row dbgen.Client) (Client, erro
 		ID: row.ID, ClientID: row.ClientID, Version: row.Version, Type: row.Type, Name: row.Name,
 		FirstParty: row.FirstParty, Development: row.Development, PKCEOptional: row.PkceOptional, AuthMethod: AuthMethod(row.TokenEndpointAuth),
 		RedirectURIs: uris, PostLogoutRedirectURIs: row.PostLogoutRedirectUris, AllowedScopes: row.AllowedScopes,
-		Enabled: row.Enabled,
+		BackchannelLogoutURI: row.BackchannelLogoutUri.String, Enabled: row.Enabled,
 	}
 	if row.OwnerTenantID.Valid {
 		t := row.OwnerTenantID.UUID
@@ -344,6 +353,11 @@ func (in *NewClient) normalizeAndValidate() ([]jose.JSONWebKey, error) {
 	for _, u := range append(append([]string{}, in.RedirectURIs...), in.PostLogoutRedirectURIs...) {
 		if err := ValidateRedirectURI(u, in.Development); err != nil {
 			errs = append(errs, err)
+		}
+	}
+	if in.BackchannelLogoutURI != "" {
+		if err := safehttp.CheckURL(in.BackchannelLogoutURI, in.Development); err != nil {
+			errs = append(errs, fmt.Errorf("backchannel_logout_uri: %w", err))
 		}
 	}
 	for _, s := range in.AllowedScopes {
@@ -447,3 +461,14 @@ func dedupe(in []string) []string {
 }
 
 func timestamptz(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
+
+// LookupByID reads a Client by its row ID, from the database (the worker's
+// path: back-channel logout). ErrNotFound if it does not exist.
+func LookupByID(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Client, error) {
+	q := dbgen.New(tx)
+	row, err := q.GetClientByID(ctx, id)
+	if err != nil {
+		return Client{}, dbErr("get client", err)
+	}
+	return load(ctx, q, row)
+}

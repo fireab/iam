@@ -96,6 +96,9 @@ func TestCreateValidates(t *testing.T) {
 		"http redirect":             func(c *NewClient) { c.RedirectURIs = []string{"http://localhost/cb"} },
 		"bad post-logout URI":       func(c *NewClient) { c.PostLogoutRedirectURIs = []string{"https://x.example.com/#a"} },
 		"bad client_id":             func(c *NewClient) { c.ClientID = "has space" },
+		"private backchannel URI":   func(c *NewClient) { c.BackchannelLogoutURI = "https://10.0.0.7/logout" },
+		"http backchannel URI":      func(c *NewClient) { c.BackchannelLogoutURI = "http://rp.example.com/logout" },
+		"loopback backchannel URI":  func(c *NewClient) { c.BackchannelLogoutURI = "https://127.0.0.1/logout" },
 		"bad scope":                 func(c *NewClient) { c.AllowedScopes = []string{"open id"} },
 		"keys without jwt auth":     func(c *NewClient) { c.Keys = []json.RawMessage{public} },
 		"public PKCE optional":      func(c *NewClient) { c.PKCEOptional = true },
@@ -133,10 +136,17 @@ func TestCreateValidates(t *testing.T) {
 		}
 		return nil
 	})
-	// A development Client may use http on loopback.
+	// A development Client may use http on loopback, back-channel URI too.
 	dev := base
 	dev.ClientID, dev.Development, dev.RedirectURIs = p+"-dev", true, []string{"http://localhost:3000/cb"}
+	dev.BackchannelLogoutURI = "http://localhost:3000/backchannel"
 	create(t, d, dev)
+	_ = d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error {
+		if got, err := Lookup(context.Background(), tx, dev.ClientID); err != nil || got.BackchannelLogoutURI != dev.BackchannelLogoutURI {
+			t.Errorf("backchannel_logout_uri not stored: %q %v", got.BackchannelLogoutURI, err)
+		}
+		return nil
+	})
 	// client_id is unique.
 	create(t, d, base)
 	err := d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error {

@@ -8,10 +8,10 @@ SELECT * FROM tenants WHERE slug = @slug;
 -- name: InsertClient :one
 INSERT INTO clients (
   id, client_id, owner, owner_tenant_id, type, name, first_party, development,
-  token_endpoint_auth, post_logout_redirect_uris, allowed_scopes, pkce_optional
+  token_endpoint_auth, post_logout_redirect_uris, allowed_scopes, pkce_optional, backchannel_logout_uri
 ) VALUES (
   @id, @client_id, @owner, @owner_tenant_id, @type, @name, @first_party, @development,
-  @token_endpoint_auth, @post_logout_redirect_uris, @allowed_scopes, @pkce_optional
+  @token_endpoint_auth, @post_logout_redirect_uris, @allowed_scopes, @pkce_optional, sqlc.narg(backchannel_logout_uri)
 )
 RETURNING *;
 
@@ -36,6 +36,9 @@ SELECT version FROM clients WHERE client_id = @client_id;
 
 -- name: GetClient :one
 SELECT * FROM clients WHERE client_id = @client_id;
+
+-- name: GetClientByID :one
+SELECT * FROM clients WHERE id = @id;
 
 -- name: ListClientRedirectURIs :many
 SELECT uri FROM client_redirect_uris WHERE client_id = @client_id ORDER BY uri;

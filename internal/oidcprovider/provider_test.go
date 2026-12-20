@@ -318,6 +318,9 @@ func TestDiscoveryAndJWKS(t *testing.T) {
 		if d["revocation_endpoint"] != o.server.URL+RevokePath || d["end_session_endpoint"] != o.server.URL+LogoutPath {
 			t.Errorf("%s revocation %v, end session %v", p, d["revocation_endpoint"], d["end_session_endpoint"])
 		}
+		if d["backchannel_logout_supported"] != true || d["backchannel_logout_session_supported"] != true {
+			t.Errorf("%s back-channel logout %v, with sid %v", p, d["backchannel_logout_supported"], d["backchannel_logout_session_supported"])
+		}
 		if d["userinfo_endpoint"] != o.server.URL+UserinfoPath {
 			t.Errorf("%s userinfo_endpoint = %v", p, d["userinfo_endpoint"])
 		}

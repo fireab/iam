@@ -102,6 +102,37 @@ func (q *Queries) GetClient(ctx context.Context, clientID string) (Client, error
 	return i, err
 }
 
+const getClientByID = `-- name: GetClientByID :one
+SELECT id, client_id, version, owner, owner_tenant_id, type, name, first_party, development, token_endpoint_auth, backchannel_logout_uri, post_logout_redirect_uris, audience, introspection_enabled, allowed_scopes, enabled, created_at, updated_at, pkce_optional FROM clients WHERE id = $1
+`
+
+func (q *Queries) GetClientByID(ctx context.Context, id uuid.UUID) (Client, error) {
+	row := q.db.QueryRow(ctx, getClientByID, id)
+	var i Client
+	err := row.Scan(
+		&i.ID,
+		&i.ClientID,
+		&i.Version,
+		&i.Owner,
+		&i.OwnerTenantID,
+		&i.Type,
+		&i.Name,
+		&i.FirstParty,
+		&i.Development,
+		&i.TokenEndpointAuth,
+		&i.BackchannelLogoutUri,
+		&i.PostLogoutRedirectUris,
+		&i.Audience,
+		&i.IntrospectionEnabled,
+		&i.AllowedScopes,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PkceOptional,
+	)
+	return i, err
+}
+
 const getClientVersion = `-- name: GetClientVersion :one
 SELECT version FROM clients WHERE client_id = $1
 `
@@ -137,10 +168,10 @@ func (q *Queries) GetTenantBySlug(ctx context.Context, slug string) (Tenant, err
 const insertClient = `-- name: InsertClient :one
 INSERT INTO clients (
   id, client_id, owner, owner_tenant_id, type, name, first_party, development,
-  token_endpoint_auth, post_logout_redirect_uris, allowed_scopes, pkce_optional
+  token_endpoint_auth, post_logout_redirect_uris, allowed_scopes, pkce_optional, backchannel_logout_uri
 ) VALUES (
   $1, $2, $3, $4, $5, $6, $7, $8,
-  $9, $10, $11, $12
+  $9, $10, $11, $12, $13
 )
 RETURNING id, client_id, version, owner, owner_tenant_id, type, name, first_party, development, token_endpoint_auth, backchannel_logout_uri, post_logout_redirect_uris, audience, introspection_enabled, allowed_scopes, enabled, created_at, updated_at, pkce_optional
 `
@@ -158,6 +189,7 @@ type InsertClientParams struct {
 	PostLogoutRedirectUris []string
 	AllowedScopes          []string
 	PkceOptional           bool
+	BackchannelLogoutUri   pgtype.Text
 }
 
 func (q *Queries) InsertClient(ctx context.Context, arg InsertClientParams) (Client, error) {
@@ -174,6 +206,7 @@ func (q *Queries) InsertClient(ctx context.Context, arg InsertClientParams) (Cli
 		arg.PostLogoutRedirectUris,
 		arg.AllowedScopes,
 		arg.PkceOptional,
+		arg.BackchannelLogoutUri,
 	)
 	var i Client
 	err := row.Scan(

@@ -252,3 +252,28 @@ func TestConcurrentDispatchersDeliverOnce(t *testing.T) {
 		}
 	}
 }
+
+// TestBatchStopsBeforeItsDeadline: once too little of the batch's time is
+// left for another handler, the rest of the batch waits for the next one,
+// so slow handlers cannot roll back the events already delivered.
+func TestBatchStopsBeforeItsDeadline(t *testing.T) {
+	d := dbtest.New(t)
+	ctx := context.Background()
+	tenant := uuid.New()
+	for range 3 {
+		publish(t, d, tenant, "membership.created", true)
+	}
+	// 54 s + the 5 s margin leaves room in the 1 min batch only while less
+	// than a second has passed: the first, slow handler uses that up.
+	disp := NewDispatcher(d.Pool, WithHandlerTimeout(54*time.Second))
+	disp.Handle("membership.created", func(context.Context, pgx.Tx, Delivery) error {
+		time.Sleep(1200 * time.Millisecond)
+		return nil
+	})
+	if n, err := disp.DispatchOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("first batch handled %d (%v), want 1", n, err)
+	}
+	if n, err := disp.DispatchOnce(ctx); err != nil || n != 1 {
+		t.Fatalf("second batch handled %d (%v), want the next 1", n, err)
+	}
+}

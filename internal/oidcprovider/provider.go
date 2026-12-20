@@ -83,6 +83,9 @@ func NewProvider(cfg ProviderConfig, s *Storage) (*Provider, error) {
 		GrantTypeRefreshToken:    true,
 		RequestObjectSupported:   false,
 		SupportedScopes:          []string{oidc.ScopeOpenID, oidc.ScopeProfile, oidc.ScopeEmail, oidc.ScopeOfflineAccess},
+		// Back-channel logout tokens carry sid (docs/04 F9).
+		BackChannelLogoutSupported:        true,
+		BackChannelLogoutSessionSupported: true,
 	}, s, op.StaticIssuer(cfg.Issuer), opts...)
 	if err != nil {
 		return nil, fmt.Errorf("oidcprovider: %w", err)
