@@ -2,10 +2,12 @@ package web_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 
@@ -166,15 +168,20 @@ func TestBackchannelLogout(t *testing.T) {
 		t.Fatalf("%d deliveries audited, want 2", n)
 	}
 
+	// sub and sid are those of the ID token the RP holds (§2.6 step 5).
+	idClaims := unverifiedClaims(t, idToken)
+	if idClaims["sid"] != sid.String() {
+		t.Fatalf("ID token sid %v, session %s", idClaims["sid"], sid)
+	}
 	for _, app := range []string{app1, app2} {
-		e.checkLogoutToken(t, rp.tokens(app)[0], app, sid)
+		e.checkLogoutToken(t, rp.tokens(app)[0], app, sid, idClaims["sub"].(string))
 	}
 }
 
 // checkLogoutToken runs the OIDC Back-Channel Logout 1.0 §2.6 validation
 // an RP does: signature by a published key, typ, iss, aud, iat/exp, the
 // event, sid and sub present, no nonce.
-func (e *env) checkLogoutToken(t *testing.T, raw, clientID string, sid uuid.UUID) {
+func (e *env) checkLogoutToken(t *testing.T, raw, clientID string, sid uuid.UUID, sub string) {
 	t.Helper()
 	jws, err := jose.ParseSignedCompact(raw, []jose.SignatureAlgorithm{jose.ES256})
 	if err != nil {
@@ -206,10 +213,25 @@ func (e *env) checkLogoutToken(t *testing.T, raw, clientID string, sid uuid.UUID
 	if err := json.Unmarshal(payload, &c); err != nil {
 		t.Fatal(err)
 	}
-	if c.Iss != e.srv.URL || c.Aud != clientID || c.Sid != sid.String() || c.Sub == "" || c.Jti == "" ||
+	if c.Iss != e.srv.URL || c.Aud != clientID || c.Sid != sid.String() || c.Sub != sub || c.Jti == "" ||
 		c.Nonce != nil || c.Exp <= c.Iat || string(c.Events[token.BackchannelLogoutEvent]) != "{}" {
 		t.Fatalf("logout token claims for %s: %s", clientID, payload)
 	}
+}
+
+// unverifiedClaims decodes a JWT's claims without checking it.
+func unverifiedClaims(t *testing.T, jwt string) map[string]any {
+	t.Helper()
+	parts := strings.Split(jwt, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c map[string]any
+	if err := json.Unmarshal(raw, &c); err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func (e *env) queryString(t *testing.T, sql string) string {

@@ -93,7 +93,8 @@ func TestTenantRevocation(t *testing.T) {
 	if !a.refreshes(t, "beta") || !se.sessionActive(t, a.sid) {
 		t.Fatal("the other Tenant's Grant or the IAM Session was touched")
 	}
-	if se.outbox(t, "grant.revoked", session.ReasonRevokedByAdmin) != 1 || se.auditCount(t, "grants.revoked") != 1 {
+	if se.outbox(t, "grant.revoked", session.ReasonRevokedByAdmin) != 1 || se.auditCount(t, "grants.revoked") != 1 ||
+		se.outbox(t, session.EventBackchannelLogout, session.ReasonRevokedByAdmin) != 1 {
 		t.Fatal("grant.revoked not published or grants.revoked not audited")
 	}
 	// Entering Login again needs the password (Step-up rule 1), then the
@@ -186,7 +187,8 @@ func TestRevocationTriggers(t *testing.T) {
 			if !a.refreshes(t, "beta") || !se.sessionActive(t, a.sid) || !se.sessionActive(t, b.sid) {
 				t.Fatal("the Beta Grant or an IAM Session was touched")
 			}
-			if se.outbox(t, tc.event, "") != 1 || se.outbox(t, "grant.revoked", strings.ReplaceAll(tc.event, ".", "_")) != 2 {
+			reason := strings.ReplaceAll(tc.event, ".", "_")
+			if se.outbox(t, tc.event, "") != 1 || se.outbox(t, "grant.revoked", reason) != 2 || se.outbox(t, session.EventBackchannelLogout, reason) != 2 {
 				t.Fatalf("%s or grant.revoked not published", tc.event)
 			}
 		})
@@ -213,7 +215,7 @@ func TestRevocationTriggers(t *testing.T) {
 		if !a.refreshes(t, "beta") || !se.sessionActive(t, a.sid) {
 			t.Fatal("the Beta Grant or the IAM Session was touched")
 		}
-		if se.outbox(t, "grant.revoked", session.ReasonClientDisabled) != 2 {
+		if se.outbox(t, "grant.revoked", session.ReasonClientDisabled) != 2 || se.outbox(t, session.EventBackchannelLogout, session.ReasonClientDisabled) != 2 {
 			t.Fatal("grant.revoked not published")
 		}
 		// Enabled again: the session comes back only by authenticating.
@@ -236,7 +238,8 @@ func TestRevocationTriggers(t *testing.T) {
 		if se.sessionActive(t, a.sid) || se.sessionActive(t, b.sid) || a.refreshes(t, "login") || a.refreshes(t, "beta") || b.refreshes(t, "login") {
 			t.Fatal("something survived disabling the Account")
 		}
-		if se.outbox(t, "session.revoked", session.ReasonAccountDisabled) != 2 || se.outbox(t, "grant.revoked", session.ReasonAccountDisabled) != 3 {
+		if se.outbox(t, "session.revoked", session.ReasonAccountDisabled) != 2 || se.outbox(t, "grant.revoked", session.ReasonAccountDisabled) != 3 ||
+			se.outbox(t, session.EventBackchannelLogout, session.ReasonAccountDisabled) != 3 {
 			t.Fatal("session.revoked or grant.revoked not published")
 		}
 		if err := se.d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {

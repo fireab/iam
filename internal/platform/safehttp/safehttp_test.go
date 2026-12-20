@@ -15,6 +15,7 @@ func TestAllowed(t *testing.T) {
 		"127.0.0.1": false, "::1": false, "10.1.2.3": false, "172.16.0.1": false, "192.168.1.1": false,
 		"169.254.169.254": false, "fe80::1": false, "fc00::1": false, "0.0.0.0": false, "::": false,
 		"100.64.0.1": false, "224.0.0.1": false, "::ffff:10.0.0.1": false, "64:ff9b::a00:1": false,
+		"2002:a00:1::1": false, "2001:0:a00:1::1": false, "fec0::1": false,
 	} {
 		if got := Allowed(netip.MustParseAddr(addr), false); got != want {
 			t.Errorf("Allowed(%s) = %v, want %v", addr, got, want)

@@ -49,7 +49,7 @@ type Sender struct {
 	keys   SignerSource
 	issuer string
 	strict *http.Client // registered URLs: no private, loopback or link-local addresses
-	dev    *http.Client // development Clients: loopback allowed too
+	dev    *http.Client // development Clients whose URI names loopback itself
 	now    func() time.Time
 }
 
@@ -67,7 +67,9 @@ func New(pool *db.Pool, keys SignerSource, issuer string) *Sender {
 // anything else an error, so the outbox retries it with backoff. Both
 // outcomes are audited, each in its own transaction: a failed handler's
 // writes are discarded, and the dispatch transaction holds no audit lock
-// a second transaction could wait on.
+// a second transaction could wait on (docs/02 §3 notes this exception). If
+// the audit of a delivery fails, the event is retried and the Client gets
+// a second token (new jti, same sid); logout is idempotent for it.
 func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error {
 	var p session.BackchannelLogout
 	if err := json.Unmarshal(d.Payload, &p); err != nil {
@@ -76,7 +78,7 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 	if d.TenantID == nil {
 		return errors.New("backchannel: event without a Tenant")
 	}
-	c, err := clients.LookupByID(ctx, tx, p.ClientID)
+	c, err := clients.LookupByID(ctx, tx, p.ClientRowID)
 	if errors.Is(err, clients.ErrNotFound) {
 		return nil
 	}
@@ -121,7 +123,7 @@ func (s *Sender) send(ctx context.Context, c clients.Client, p session.Backchann
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	httpClient := s.strict
-	if c.Development {
+	if c.Development && safehttp.LoopbackHost(req.URL.Hostname()) {
 		httpClient = s.dev
 	}
 	resp, err := httpClient.Do(req)

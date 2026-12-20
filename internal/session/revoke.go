@@ -189,7 +189,7 @@ func finishEnd(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, ended []ende
 	}
 	for _, g := range grants {
 		if err := publishGrantRevoked(ctx, tx, grantRevoked{
-			tenantID: g.TenantID, grantID: g.ID, accountID: accountID, sessionID: g.SessionID, clientID: g.ClientID, reason: reason,
+			tenantID: g.TenantID, grantID: g.ID, accountID: accountID, sessionID: g.SessionID, clientRowID: g.ClientID, reason: reason,
 		}); err != nil {
 			return err
 		}
@@ -212,7 +212,7 @@ func (s *Store) forget(ctx context.Context, ended []endedSession) {
 // grantRevoked is one revoked Grant, for its events.
 type grantRevoked struct {
 	tenantID, grantID, accountID uuid.UUID
-	sessionID, clientID          uuid.UUID // the IAM Session and the Client's row ID
+	sessionID, clientRowID       uuid.UUID // the IAM Session and clients.id
 	clientRef                    string    // the public client_id; empty when not known here
 	reason                       string
 }
@@ -223,11 +223,11 @@ const EventBackchannelLogout = "logout.backchannel"
 
 // BackchannelLogout is the logout.backchannel event payload.
 type BackchannelLogout struct {
-	GrantID   uuid.UUID `json:"grant_id"`
-	SessionID uuid.UUID `json:"session_id"`
-	AccountID uuid.UUID `json:"account_id"`
-	ClientID  uuid.UUID `json:"client_id"` // the Client's row ID
-	Reason    string    `json:"reason"`
+	GrantID     uuid.UUID `json:"grant_id"`
+	SessionID   uuid.UUID `json:"session_id"`
+	AccountID   uuid.UUID `json:"account_id"`
+	ClientRowID uuid.UUID `json:"client_row_id"` // clients.id, not the public client_id
+	Reason      string    `json:"reason"`
 }
 
 // publishGrantRevoked emits grant.revoked to the Grant's Tenant (docs/03
@@ -246,7 +246,7 @@ func publishGrantRevoked(ctx context.Context, tx pgx.Tx, g grantRevoked) error {
 		return nil
 	}
 	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &g.tenantID, Type: EventBackchannelLogout, Payload: BackchannelLogout{
-		GrantID: g.grantID, SessionID: g.sessionID, AccountID: g.accountID, ClientID: g.clientID, Reason: g.reason,
+		GrantID: g.grantID, SessionID: g.sessionID, AccountID: g.accountID, ClientRowID: g.clientRowID, Reason: g.reason,
 	}}); err != nil {
 		return fmt.Errorf("session: %w", err)
 	}
@@ -277,7 +277,7 @@ func RevokeClientGrants(ctx context.Context, tx pgx.Tx, tenantID, clientID uuid.
 	}
 	for _, g := range rows {
 		if err := publishGrantRevoked(ctx, tx, grantRevoked{
-			tenantID: tenantID, grantID: g.ID, accountID: g.AccountID, sessionID: g.SessionID, clientID: clientID, clientRef: clientRef, reason: reason,
+			tenantID: tenantID, grantID: g.ID, accountID: g.AccountID, sessionID: g.SessionID, clientRowID: clientID, clientRef: clientRef, reason: reason,
 		}); err != nil {
 			return nil, err
 		}

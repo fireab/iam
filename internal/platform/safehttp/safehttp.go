@@ -29,6 +29,9 @@ var blocked = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),
 	netip.MustParsePrefix("64:ff9b::/96"), // NAT64 can map to private IPv4
 	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2001::/32"), // Teredo embeds an IPv4 address
+	netip.MustParsePrefix("2002::/16"), // 6to4 embeds an IPv4 address
+	netip.MustParsePrefix("fec0::/10"), // deprecated site-local
 }
 
 // Allowed reports whether an outbound request may connect to ip. Loopback
@@ -65,9 +68,8 @@ func CheckURL(raw string, development bool) error {
 		return fmt.Errorf("safehttp: %q must not contain a fragment", raw)
 	}
 	host := u.Hostname()
-	loopback := host == "localhost"
+	loopback := LoopbackHost(host)
 	if ip, err := netip.ParseAddr(host); err == nil {
-		loopback = ip.Unmap().IsLoopback()
 		if !Allowed(ip, development) {
 			return fmt.Errorf("%w: %q", ErrBlockedAddress, raw)
 		}
@@ -80,6 +82,18 @@ func CheckURL(raw string, development bool) error {
 	default:
 		return fmt.Errorf("safehttp: %q must use https", raw)
 	}
+}
+
+// LoopbackHost reports whether host names the loopback interface itself:
+// "localhost" or a loopback IP literal. Only such a registered URL may be
+// sent with a client that allows loopback, so a development Client cannot
+// reach loopback through a public name that resolves to it.
+func LoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsLoopback()
 }
 
 // NewClient returns an HTTP client for registered URLs: every connection's

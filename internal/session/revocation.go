@@ -75,7 +75,7 @@ func RevokeAccountGrantsInTenant(ctx context.Context, tx pgx.Tx, tenantID, accou
 	}
 	for _, g := range rows {
 		if err := publishGrantRevoked(ctx, tx, grantRevoked{
-			tenantID: tenantID, grantID: g.ID, accountID: accountID, sessionID: g.SessionID, clientID: g.ClientID, clientRef: g.ClientRef, reason: reason,
+			tenantID: tenantID, grantID: g.ID, accountID: accountID, sessionID: g.SessionID, clientRowID: g.ClientID, clientRef: g.ClientRef, reason: reason,
 		}); err != nil {
 			return 0, err
 		}
