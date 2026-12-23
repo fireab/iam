@@ -115,7 +115,7 @@ flowchart LR
 |---|---|---|---|
 | `GET /.well-known/openid-configuration`, `/jwks` | in-memory cache | none | < 5 ms |
 | `POST /oauth/token` (refresh / client credentials) | Redis (Client and Policy cache) | grant / refresh rotation | < 50 ms |
-| `GET /oidc/userinfo`, `POST /oauth/introspect` | Redis | none | < 20 ms |
+| `GET /oidc/userinfo`, `POST /oauth/introspect` | Redis (Client cache); revocation state from PostgreSQL | none | < 20 ms |
 | Interactive login | Redis (auth request, IAM Session) | session, audit | < 300 ms (excluding argon2id) |
 | Resource server API call | none (JWKS cached in the service) | none | 0 ms added by IAM |
 

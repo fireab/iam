@@ -283,6 +283,7 @@ func newProvider(cfg config.Config, in infra, signer token.Signer, sessions *ses
 		RateLimits: oidcprovider.RateLimits{
 			Limiter: limiter, TokenIP: rule(rl.TokenIP), TokenClient: rule(rl.TokenClient),
 			AuthorizeIP: rule(rl.AuthorizeIP), RevokeIP: rule(rl.RevokeIP),
+			IntrospectIP: rule(rl.IntrospectIP), IntrospectClient: rule(rl.IntrospectClient),
 		}}
 	copy(pc.CryptoKey[:], key)
 	return oidcprovider.NewProvider(pc, oidcprovider.NewStorage(oidcprovider.StorageDeps{

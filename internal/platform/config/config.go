@@ -77,6 +77,9 @@ type RateLimits struct {
 	TokenClient RateRule // IAM_RL_TOKEN_CLIENT, default 600/1m
 	AuthorizeIP RateRule // IAM_RL_AUTHORIZE_IP, default 120/1m
 	RevokeIP    RateRule // IAM_RL_REVOKE_IP, default 60/1m
+	// Introspection is called by APIs, often once per request they serve.
+	IntrospectIP     RateRule // IAM_RL_INTROSPECT_IP, default 6000/1m
+	IntrospectClient RateRule // IAM_RL_INTROSPECT_CLIENT, default 6000/1m
 	// LoginBackoffAfter failed passwords within LoginFailureWindow start
 	// the back-off (1 s doubling, at most LoginBackoffMax); LoginLockAfter
 	// lock the Identifier for LoginLockFor.
@@ -142,6 +145,8 @@ func load(getenv func(string) string, readFile func(string) ([]byte, error)) (Co
 		TokenClient:        r.rate("IAM_RL_TOKEN_CLIENT", RateRule{600, time.Minute}),
 		AuthorizeIP:        r.rate("IAM_RL_AUTHORIZE_IP", RateRule{120, time.Minute}),
 		RevokeIP:           r.rate("IAM_RL_REVOKE_IP", RateRule{60, time.Minute}),
+		IntrospectIP:       r.rate("IAM_RL_INTROSPECT_IP", RateRule{6000, time.Minute}),
+		IntrospectClient:   r.rate("IAM_RL_INTROSPECT_CLIENT", RateRule{6000, time.Minute}),
 		LoginFailureWindow: r.duration("IAM_LOGIN_FAILURE_WINDOW", 15*time.Minute, time.Minute, 24*time.Hour),
 		LoginBackoffAfter:  r.number("IAM_LOGIN_BACKOFF_AFTER", 5, 1, 100),
 		LoginBackoffMax:    r.duration("IAM_LOGIN_BACKOFF_MAX", 5*time.Minute, time.Second, time.Hour),

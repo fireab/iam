@@ -139,7 +139,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 			lim.limiter = ratelimit.New(rdb)
 		}
 		// All tests share one Redis and the address 127.0.0.1: start clean.
-		for _, k := range []string{"login", "token", "authorize", "revoke"} {
+		for _, k := range []string{"login", "token", "authorize", "revoke", "introspect"} {
 			_ = rdb.Del(context.Background(), redis.RateLimitKey(redis.RateLimitIP, k, "127.0.0.1")).Err()
 		}
 		lim.provider.Limiter = lim.limiter

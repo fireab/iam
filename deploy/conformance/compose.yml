@@ -26,6 +26,7 @@ x-iam-env: &iam-env
   IAM_RL_TOKEN_IP: 100000/1m
   IAM_RL_AUTHORIZE_IP: 100000/1m
   IAM_RL_REVOKE_IP: 100000/1m
+  IAM_RL_INTROSPECT_IP: 100000/1m
 
 x-iam-service: &iam-service
   build:

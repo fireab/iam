@@ -161,6 +161,39 @@ func (q *Queries) GetTenantRevocation(ctx context.Context, arg GetTenantRevocati
 	return revoked_at, err
 }
 
+const grantIsLive = `-- name: GrantIsLive :one
+SELECT (g.status = 'active' AND s.status <> 'revoked'
+        AND (g.renewed_at IS NULL OR $1::timestamptz >= date_trunc('second', g.renewed_at)))::boolean AS live
+FROM grants g
+JOIN iam_sessions s ON s.id = g.session_id
+WHERE g.session_id = $2 AND g.client_id = $3 AND g.tenant_id = $4 AND g.account_id = $5
+`
+
+type GrantIsLiveParams struct {
+	IssuedAt  pgtype.Timestamptz
+	SessionID uuid.UUID
+	ClientID  uuid.UUID
+	TenantID  uuid.UUID
+	AccountID uuid.UUID
+}
+
+// Whether an access token's Grant still stands (introspection, account
+// scope): Grant active, IAM Session not revoked, and the token issued
+// since the Grant was last renewed after a revocation (iat has whole
+// seconds). No row: there is no such Grant.
+func (q *Queries) GrantIsLive(ctx context.Context, arg GrantIsLiveParams) (bool, error) {
+	row := q.db.QueryRow(ctx, grantIsLive,
+		arg.IssuedAt,
+		arg.SessionID,
+		arg.ClientID,
+		arg.TenantID,
+		arg.AccountID,
+	)
+	var live bool
+	err := row.Scan(&live)
+	return live, err
+}
+
 const insertRefreshToken = `-- name: InsertRefreshToken :exec
 INSERT INTO refresh_tokens (id, grant_id, tenant_id, token_hash, parent_id, expires_at, idle_expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -548,11 +581,12 @@ INSERT INTO grants (id, session_id, account_id, client_id, tenant_id, scopes, ex
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (session_id, client_id, tenant_id) DO UPDATE
 SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, last_used_at = now(),
+    renewed_at = CASE WHEN grants.status = 'active' THEN grants.renewed_at ELSE $8::timestamptz END,
     status = 'active', revoked_at = NULL, revoked_reason = NULL
 WHERE grants.status = 'active' OR grants.revoked_reason IN ('revoked_by_client', 'session_limit')
    OR (grants.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
        AND (SELECT auth_time FROM iam_sessions s WHERE s.id = grants.session_id) > grants.revoked_at)
-RETURNING id, session_id, account_id, client_id, tenant_id, scopes, status, expires_at, revoked_at, revoked_reason, last_used_at, created_at
+RETURNING id, session_id, account_id, client_id, tenant_id, scopes, status, expires_at, revoked_at, revoked_reason, last_used_at, created_at, renewed_at
 `
 
 type UpsertGrantParams struct {
@@ -563,6 +597,7 @@ type UpsertGrantParams struct {
 	TenantID  uuid.UUID
 	Scopes    []string
 	ExpiresAt pgtype.Timestamptz
+	RenewedAt pgtype.Timestamptz
 }
 
 // One Grant per (IAM Session, Client, Tenant): a new code exchange of the
@@ -574,6 +609,8 @@ type UpsertGrantParams struct {
 // authenticated again since (Step-up rule 1 asks for it). Grants revoked
 // for any other reason (logout, refresh token reuse) are never revived (no
 // row comes back). The caller also checks the session is still active.
+// Renewing a revoked Grant stamps renewed_at: access tokens issued before
+// it stay cut off (introspection).
 func (q *Queries) UpsertGrant(ctx context.Context, arg UpsertGrantParams) (Grant, error) {
 	row := q.db.QueryRow(ctx, upsertGrant,
 		arg.ID,
@@ -583,6 +620,7 @@ func (q *Queries) UpsertGrant(ctx context.Context, arg UpsertGrantParams) (Grant
 		arg.TenantID,
 		arg.Scopes,
 		arg.ExpiresAt,
+		arg.RenewedAt,
 	)
 	var i Grant
 	err := row.Scan(
@@ -598,6 +636,7 @@ func (q *Queries) UpsertGrant(ctx context.Context, arg UpsertGrantParams) (Grant
 		&i.RevokedReason,
 		&i.LastUsedAt,
 		&i.CreatedAt,
+		&i.RenewedAt,
 	)
 	return i, err
 }

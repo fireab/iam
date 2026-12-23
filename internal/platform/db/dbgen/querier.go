@@ -87,6 +87,11 @@ type Querier interface {
 	// Tenant again, with any Client, needs a fresh authentication. Same
 	// reasons as the UpsertGrant renewal above.
 	GetTenantRevocation(ctx context.Context, arg GetTenantRevocationParams) (pgtype.Timestamptz, error)
+	// Whether an access token's Grant still stands (introspection, account
+	// scope): Grant active, IAM Session not revoked, and the token issued
+	// since the Grant was last renewed after a revocation (iat has whole
+	// seconds). No row: there is no such Grant.
+	GrantIsLive(ctx context.Context, arg GrantIsLiveParams) (bool, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
 	InsertClient(ctx context.Context, arg InsertClientParams) (Client, error)
@@ -232,6 +237,8 @@ type Querier interface {
 	// authenticated again since (Step-up rule 1 asks for it). Grants revoked
 	// for any other reason (logout, refresh token reuse) are never revived (no
 	// row comes back). The caller also checks the session is still active.
+	// Renewing a revoked Grant stamps renewed_at: access tokens issued before
+	// it stay cut off (introspection).
 	UpsertGrant(ctx context.Context, arg UpsertGrantParams) (Grant, error)
 	UpsertPasswordCredential(ctx context.Context, arg UpsertPasswordCredentialParams) error
 	// Records a private_key_jwt jti; 0 rows means it was used before.

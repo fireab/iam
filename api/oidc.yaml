@@ -56,8 +56,8 @@ paths:
         with passkeys).
         Revocation and end session are advertised, and back-channel logout
         with `sid` (`backchannel_logout_supported`,
-        `backchannel_logout_session_supported`); introspection (planned,
-        opt-in per Client) is left out.
+        `backchannel_logout_session_supported`), and introspection, which a
+        Client can use once it is opted in.
       x-status: implemented
       security: []
       responses:
@@ -87,6 +87,9 @@ paths:
                 request_uri_parameter_supported: false
                 acr_values_supported: ["urn:iam:acr:pwd", "urn:iam:acr:mfa"]
                 end_session_endpoint: http://localhost:8080/oidc/logout
+                introspection_endpoint: http://localhost:8080/oauth/introspect
+                introspection_endpoint_auth_methods_supported: [client_secret_basic, client_secret_post, private_key_jwt]
+                introspection_endpoint_auth_signing_alg_values_supported: [ES256, RS256, PS256]
                 backchannel_logout_supported: true
                 backchannel_logout_session_supported: true
   /.well-known/oauth-authorization-server:
@@ -556,10 +559,30 @@ paths:
       tags: [Token]
       operationId: introspect
       summary: Token introspection (RFC 7662)
-      description: Opt-in per Client (`introspection_enabled`); not offered in M1.
-      x-status: planned
+      description: |
+        Tells a Client whether an access token still stands, for APIs that
+        cannot wait for `exp`. Opt-in per Client (`introspection_enabled`);
+        public Clients cannot use it, since they cannot authenticate.
+
+        `active` is true only while the token is one of our unexpired access
+        tokens with the calling Client in its `aud`, its Grant and IAM
+        Session are not revoked, the Account's Membership and the Tenant are
+        active, and the token's Client is enabled for that Tenant. A
+        revocation shows in the next answer: the state is read on every
+        call, never cached. A token cut off by a revocation stays inactive
+        when a new sign-in renews its Grant. The IAM Session's idle and
+        absolute timeouts do not count, as with refresh tokens (docs/04 F5).
+
+        Everything else (another audience, expired, revoked, malformed, an
+        ID token, a refresh token) is answered `{"active": false}` with no
+        reason. `tenant_id` is the Tenant the token was issued in; compare
+        it with the Tenant that owns the requested data. Credentials and the
+        token are read from the form body or the Basic header only, never
+        from the query string.
+      x-status: implemented
       security:
         - clientSecretBasic: []
+        - clientSecretPost: []
         - privateKeyJWT: []
       requestBody:
         required: true
@@ -571,20 +594,117 @@ paths:
               properties:
                 token:
                   type: string
+                  description: The access token.
+                token_type_hint:
+                  type: string
+                  description: Accepted and ignored; only access tokens are introspected.
+                client_id:
+                  type: string
+                  description: With `client_secret`; optional with other methods, and must then match.
+                client_secret:
+                  type: string
+                  description: Only for a client_secret_post Client.
+                client_assertion:
+                  type: string
+                  description: Only for a private_key_jwt Client.
+                client_assertion_type:
+                  type: string
+                  const: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+            example:
+              token: eyJhbGciOiJFUzI1NiIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJhY2NfLi4uIn0.c2ln
+              token_type_hint: access_token
       responses:
         "200":
-          description: Introspection response.
+          description: 'The token''s state. Sent with `Cache-Control: no-store`; do not cache it.'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              example: no-store
           content:
             application/json:
               schema:
-                type: object
-                required: [active]
-                properties:
-                  active:
-                    type: boolean
-                additionalProperties: true
+                $ref: "#/components/schemas/IntrospectionResponse"
+              examples:
+                active:
+                  summary: A live access token
+                  value:
+                    active: true
+                    scope: openid email
+                    client_id: inventory-api
+                    token_type: Bearer
+                    exp: 1766512800
+                    iat: 1766512200
+                    sub: acc_0193f0a4-7b1e-7c55-9d0e-3f1f3c2b1a00
+                    aud: [inventory-api]
+                    iss: http://localhost:8080
+                    jti: 0193f0a4-9c2d-7e10-8a4b-5d6e7f809102
+                    tenant_id: ten_0193f0a3-1111-7aaa-8bbb-ccccdddd0001
+                    sid: 0193f0a4-7b20-7f01-b2c3-d4e5f6071829
+                inactive:
+                  summary: Any other token
+                  value:
+                    active: false
+        "400":
+          description: |
+            `invalid_request`: the body is unreadable or over 64 KiB, `token`
+            is missing, more than one client authentication method was used,
+            the Basic credentials are malformed, or `client_id` does not
+            match them.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: invalid_request
+                error_description: token is required
         "401":
-          $ref: "#/components/responses/OAuthError"
+          description: Client authentication failed, or a public Client asked (`invalid_client`).
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              example: Basic realm="iam"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: invalid_client
+                error_description: client authentication failed
+        "403":
+          description: The Client is not opted in (`unauthorized_client`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: unauthorized_client
+                error_description: introspection is not enabled for this client
+        "405":
+          description: Not a POST (`invalid_request`).
+          headers:
+            Allow:
+              schema:
+                type: string
+              example: POST
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: invalid_request
+                error_description: use POST
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          description: The state could not be read (`server_error`). Treat the token as not active.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: server_error
   /oidc/logout:
     get:
       tags: [Session]
@@ -1749,11 +1869,62 @@ components:
         end_session_endpoint:
           type: string
           format: uri
+        introspection_endpoint:
+          type: string
+          format: uri
+        introspection_endpoint_auth_methods_supported:
+          type: array
+          items:
+            type: string
+        introspection_endpoint_auth_signing_alg_values_supported:
+          type: array
+          items:
+            type: string
         backchannel_logout_supported:
           type: boolean
         backchannel_logout_session_supported:
           type: boolean
       additionalProperties: true
+    IntrospectionResponse:
+      type: object
+      description: RFC 7662 §2.2. An inactive token has `active` only; the other members come with an active one.
+      required: [active]
+      properties:
+        active:
+          type: boolean
+        scope:
+          type: string
+          description: Space-separated scopes of the token.
+        client_id:
+          type: string
+          description: The Client the token was issued to.
+        token_type:
+          type: string
+          const: Bearer
+        exp:
+          type: integer
+          description: Expiry, Unix seconds.
+        iat:
+          type: integer
+          description: Issue time, Unix seconds.
+        sub:
+          type: string
+          description: The Account, as in the token.
+        aud:
+          type: array
+          items:
+            type: string
+        iss:
+          type: string
+          format: uri
+        jti:
+          type: string
+        tenant_id:
+          type: string
+          description: The Tenant the token was issued in (`ten_` and its ID).
+        sid:
+          type: string
+          description: The IAM Session, as in the ID token.
     LogoutTokenRequest:
       type: object
       required: [logout_token]

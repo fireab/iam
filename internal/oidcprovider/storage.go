@@ -20,11 +20,6 @@ import (
 	"github.com/fireab/iam/internal/token"
 )
 
-// notOffered answers operations this provider does not offer (introspection is
-// opt-in and comes later). A new error each time: the library writes the
-// request's state into it.
-func notOffered() *oidc.Error { return oidc.ErrServerError().WithDescription("not implemented yet") }
-
 // serverError logs an internal failure and returns a bare server_error.
 // The library can write an error's full text, wrapped causes included, into
 // the response (docs/08: no internals in responses), so the cause stays in
@@ -280,9 +275,10 @@ func (s *Storage) SetUserinfoFromScopes(context.Context, *oidc.UserInfo, string,
 	return nil
 }
 
-// SetIntrospectionFromToken is implemented with introspection (opt-in, later).
+// SetIntrospectionFromToken always refuses: introspection is answered by
+// Provider.introspect, never by the library's handler.
 func (s *Storage) SetIntrospectionFromToken(context.Context, *oidc.IntrospectionResponse, string, string, string) error {
-	return notOffered()
+	return errors.New("oidcprovider: the library's introspection handler is not used")
 }
 
 // ValidateJWTProfileScopes never succeeds: the JWT profile grant is not

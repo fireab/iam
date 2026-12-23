@@ -68,7 +68,16 @@ var ErrNoTenant = errors.New("token: no tenant for the token")
 
 // TenantClaim is the tenant_id of a Tenant: its ID with the ten_ prefix
 // (docs/05 §1).
-func TenantClaim(id uuid.UUID) string { return "ten_" + id.String() }
+func TenantClaim(id uuid.UUID) string { return tenantClaimPrefix + id.String() }
+
+const tenantClaimPrefix = "ten_"
+
+// ParseTenantClaim reads a tenant_id claim back; ok is false for anything
+// TenantClaim does not write.
+func ParseTenantClaim(claim string) (id uuid.UUID, ok bool) {
+	id, err := uuid.Parse(strings.TrimPrefix(claim, tenantClaimPrefix))
+	return id, err == nil && TenantClaim(id) == claim
+}
 
 // AccessTokenClaims are the access token claims beyond the registered ones
 // the provider sets (iss, sub, aud, exp, iat, nbf, jti, client_id): scope
