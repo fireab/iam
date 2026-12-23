@@ -19,6 +19,9 @@ type RateLimits struct {
 	TokenClient ratelimit.Rule
 	AuthorizeIP ratelimit.Rule
 	RevokeIP    ratelimit.Rule
+	// Introspection is called by APIs, often once per request they serve.
+	IntrospectIP     ratelimit.Rule
+	IntrospectClient ratelimit.Rule
 }
 
 // refusal answers a request over a limit.

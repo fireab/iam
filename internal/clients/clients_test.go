@@ -101,6 +101,7 @@ func TestCreateValidates(t *testing.T) {
 		"loopback backchannel URI":  func(c *NewClient) { c.BackchannelLogoutURI = "https://127.0.0.1/logout" },
 		"bad scope":                 func(c *NewClient) { c.AllowedScopes = []string{"open id"} },
 		"keys without jwt auth":     func(c *NewClient) { c.Keys = []json.RawMessage{public} },
+		"public introspection":      func(c *NewClient) { c.IntrospectionEnabled = true },
 		"public PKCE optional":      func(c *NewClient) { c.PKCEOptional = true },
 		"jwt without keys": func(c *NewClient) {
 			c.Type, c.AuthMethod = TypeConfidential, AuthPrivateKeyJWT

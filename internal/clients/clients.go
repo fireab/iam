@@ -83,7 +83,10 @@ type Client struct {
 	// BackchannelLogoutURI receives the logout_token when one of the
 	// Client's sessions ends (OIDC Back-Channel Logout 1.0, docs/04 F9);
 	// empty: none.
-	BackchannelLogoutURI string             `json:"backchannel_logout_uri,omitempty"`
+	BackchannelLogoutURI string `json:"backchannel_logout_uri,omitempty"`
+	// IntrospectionEnabled opts the Client in to token introspection
+	// (RFC 7662). Absent in older cache entries, which then stay opted out.
+	IntrospectionEnabled bool               `json:"introspection_enabled,omitempty"`
 	Enabled              bool               `json:"enabled"`
 	Keys                 jose.JSONWebKeySet `json:"keys"` // private_key_jwt public keys
 }
@@ -110,6 +113,9 @@ type NewClient struct {
 	// BackchannelLogoutURI is optional: https, never a private, loopback or
 	// link-local address (http://localhost only for development Clients).
 	BackchannelLogoutURI string
+	// IntrospectionEnabled opts the Client in to token introspection; not
+	// for public Clients, which cannot authenticate.
+	IntrospectionEnabled bool
 	// Keys are public JWKs (JSON) for private_key_jwt.
 	Keys []json.RawMessage
 }
@@ -141,6 +147,7 @@ func Create(ctx context.Context, tx pgx.Tx, in NewClient, by audit.Actor) (Clien
 		TokenEndpointAuth: string(in.AuthMethod), PostLogoutRedirectUris: nonNil(in.PostLogoutRedirectURIs),
 		AllowedScopes: nonNil(in.AllowedScopes), PkceOptional: in.PKCEOptional,
 		BackchannelLogoutUri: pgtype.Text{String: in.BackchannelLogoutURI, Valid: in.BackchannelLogoutURI != ""},
+		IntrospectionEnabled: in.IntrospectionEnabled,
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "clients_client_id_unique" {
@@ -304,7 +311,7 @@ func load(ctx context.Context, q *dbgen.Queries, row dbgen.Client) (Client, erro
 		ID: row.ID, ClientID: row.ClientID, Version: row.Version, Type: row.Type, Name: row.Name,
 		FirstParty: row.FirstParty, Development: row.Development, PKCEOptional: row.PkceOptional, AuthMethod: AuthMethod(row.TokenEndpointAuth),
 		RedirectURIs: uris, PostLogoutRedirectURIs: row.PostLogoutRedirectUris, AllowedScopes: row.AllowedScopes,
-		BackchannelLogoutURI: row.BackchannelLogoutUri.String, Enabled: row.Enabled,
+		BackchannelLogoutURI: row.BackchannelLogoutUri.String, IntrospectionEnabled: row.IntrospectionEnabled, Enabled: row.Enabled,
 	}
 	if row.OwnerTenantID.Valid {
 		t := row.OwnerTenantID.UUID
@@ -344,6 +351,9 @@ func (in *NewClient) normalizeAndValidate() ([]jose.JSONWebKey, error) {
 	}
 	if in.PKCEOptional && in.Type != TypeConfidential {
 		errs = append(errs, errors.New("only confidential Clients may make PKCE optional (ADR 0007)"))
+	}
+	if in.IntrospectionEnabled && in.Type == TypePublic {
+		errs = append(errs, errors.New("a public Client cannot use introspection: it cannot authenticate"))
 	}
 	if len(in.RedirectURIs) == 0 {
 		errs = append(errs, errors.New("at least one redirect URI is required"))

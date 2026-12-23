@@ -21,7 +21,7 @@ import (
 	"github.com/fireab/iam/internal/token"
 )
 
-// accessClaims are the access token claims userinfo needs.
+// accessClaims are the access token claims userinfo and introspection need.
 type accessClaims struct {
 	jwt.Claims
 	ClientID string `json:"client_id"`
@@ -93,48 +93,66 @@ func bearerToken(r *http.Request) string {
 	return ""
 }
 
-// verifyAccessToken accepts only our own, current access tokens, with
-// rules zitadel/oidc does not apply (docs/03 §6):
-//   - typ at+jwt (an ID token is refused), signed by a published key with
-//     our algorithm, issued by us, within its lifetime (30 s leeway);
+// errTokenRefused marks a token that is not one of our current access
+// tokens, as opposed to a failure to check it.
+var errTokenRefused = errors.New("not a current access token")
+
+func refused(cause error) error { return fmt.Errorf("%w: %w", errTokenRefused, cause) }
+
+// parseAccessToken accepts only our own, current access tokens: typ at+jwt
+// (an ID token is refused), signed by a published key with our algorithm,
+// issued by us, within its lifetime (30 s leeway), with every claim we
+// put in. Anything else is errTokenRefused. It returns the claims and the
+// token's IAM Session; the caller checks the audience and whether the
+// session, Client and Grant still stand.
+func (s *Storage) parseAccessToken(ctx context.Context, raw, issuer string) (*accessClaims, uuid.UUID, error) {
+	tok, err := jwt.ParseSigned(raw, []jose.SignatureAlgorithm{s.signer.Algorithm()})
+	if err != nil {
+		return nil, uuid.Nil, refused(err)
+	}
+	h := tok.Headers[0]
+	if typ, _ := h.ExtraHeaders["typ"].(string); typ != token.TypeAccessToken {
+		return nil, uuid.Nil, refused(fmt.Errorf("typ %q is not an access token", typ))
+	}
+	set, err := s.keys(ctx)
+	if err != nil {
+		return nil, uuid.Nil, err
+	}
+	keys := set.Key(h.KeyID)
+	if len(keys) != 1 {
+		return nil, uuid.Nil, refused(errors.New("unknown kid"))
+	}
+	var c accessClaims
+	if err := tok.Claims(keys[0].Key, &c); err != nil {
+		return nil, uuid.Nil, refused(err)
+	}
+	if err := c.ValidateWithLeeway(jwt.Expected{Issuer: issuer, Time: time.Now()}, tokenLeeway); err != nil {
+		return nil, uuid.Nil, refused(err)
+	}
+	if c.Expiry == nil || c.Subject == "" || c.ClientID == "" || c.TenantID == "" {
+		return nil, uuid.Nil, refused(errors.New("missing exp, sub, client_id or tenant_id"))
+	}
+	sid, err := uuid.Parse(c.SID)
+	if err != nil {
+		return nil, uuid.Nil, refused(errors.New("token has no session"))
+	}
+	return &c, sid, nil
+}
+
+// verifyAccessToken is the userinfo check, with rules zitadel/oidc does
+// not apply (docs/03 §6): one of our current access tokens
+// (parseAccessToken), and
 //   - aud contains the token's own client_id, or the issuer (tokens minted
 //     for another API with resource are refused unless they name us);
 //   - its Client is still enabled and its IAM Session (sid, required) not
 //     revoked.
 func (s *Storage) verifyAccessToken(ctx context.Context, raw, issuer string) (*accessClaims, error) {
-	tok, err := jwt.ParseSigned(raw, []jose.SignatureAlgorithm{s.signer.Algorithm()})
+	c, sid, err := s.parseAccessToken(ctx, raw, issuer)
 	if err != nil {
 		return nil, err
 	}
-	h := tok.Headers[0]
-	if typ, _ := h.ExtraHeaders["typ"].(string); typ != token.TypeAccessToken {
-		return nil, fmt.Errorf("typ %q is not an access token", typ)
-	}
-	set, err := s.keys(ctx)
-	if err != nil {
-		return nil, err
-	}
-	keys := set.Key(h.KeyID)
-	if len(keys) != 1 {
-		return nil, errors.New("unknown kid")
-	}
-	var c accessClaims
-	if err := tok.Claims(keys[0].Key, &c); err != nil {
-		return nil, err
-	}
-	if err := c.ValidateWithLeeway(jwt.Expected{Issuer: issuer, Time: time.Now()}, tokenLeeway); err != nil {
-		return nil, err
-	}
-	aud := []string(c.Audience)
-	switch {
-	case c.Expiry == nil || c.Subject == "" || c.ClientID == "" || c.TenantID == "":
-		return nil, errors.New("missing exp, sub, client_id or tenant_id")
-	case !slices.Contains(aud, c.ClientID) && !slices.Contains(aud, issuer):
+	if aud := []string(c.Audience); !slices.Contains(aud, c.ClientID) && !slices.Contains(aud, issuer) {
 		return nil, errors.New("token is meant for another audience")
-	}
-	sid, err := uuid.Parse(c.SID)
-	if err != nil {
-		return nil, errors.New("token has no session")
 	}
 	client, err := s.registry.Get(ctx, c.ClientID)
 	if err != nil || !client.Enabled {
@@ -147,7 +165,7 @@ func (s *Storage) verifyAccessToken(ctx context.Context, raw, issuer string) (*a
 	if revoked {
 		return nil, errors.New("session revoked")
 	}
-	return &c, nil
+	return c, nil
 }
 
 // SetUserinfoFromToken answers /oidc/userinfo with the claims the token's

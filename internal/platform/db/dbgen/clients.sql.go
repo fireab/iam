@@ -168,10 +168,12 @@ func (q *Queries) GetTenantBySlug(ctx context.Context, slug string) (Tenant, err
 const insertClient = `-- name: InsertClient :one
 INSERT INTO clients (
   id, client_id, owner, owner_tenant_id, type, name, first_party, development,
-  token_endpoint_auth, post_logout_redirect_uris, allowed_scopes, pkce_optional, backchannel_logout_uri
+  token_endpoint_auth, post_logout_redirect_uris, allowed_scopes, pkce_optional, backchannel_logout_uri,
+  introspection_enabled
 ) VALUES (
   $1, $2, $3, $4, $5, $6, $7, $8,
-  $9, $10, $11, $12, $13
+  $9, $10, $11, $12, $13,
+  $14
 )
 RETURNING id, client_id, version, owner, owner_tenant_id, type, name, first_party, development, token_endpoint_auth, backchannel_logout_uri, post_logout_redirect_uris, audience, introspection_enabled, allowed_scopes, enabled, created_at, updated_at, pkce_optional
 `
@@ -190,6 +192,7 @@ type InsertClientParams struct {
 	AllowedScopes          []string
 	PkceOptional           bool
 	BackchannelLogoutUri   pgtype.Text
+	IntrospectionEnabled   bool
 }
 
 func (q *Queries) InsertClient(ctx context.Context, arg InsertClientParams) (Client, error) {
@@ -207,6 +210,7 @@ func (q *Queries) InsertClient(ctx context.Context, arg InsertClientParams) (Cli
 		arg.AllowedScopes,
 		arg.PkceOptional,
 		arg.BackchannelLogoutUri,
+		arg.IntrospectionEnabled,
 	)
 	var i Client
 	err := row.Scan(

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
@@ -119,6 +120,8 @@ func (p *Provider) Handler() http.Handler {
 		p.perClient("token", rl.TokenClient, tooManyJSON, p.accessTokenType(p.op))))
 	mux.Handle(UserinfoPath, p.userinfoAuth(p.op))
 	mux.Handle(RevokePath, p.perIP("revoke", rl.RevokeIP, tooManyJSON, withActor(p.op)))
+	mux.Handle(IntrospectPath, p.perIP("introspect", rl.IntrospectIP, tooManyJSON,
+		p.perClient("introspect", rl.IntrospectClient, tooManyJSON, http.HandlerFunc(p.introspect))))
 	mux.Handle(LogoutPath, p.logout(p.op))
 	mux.Handle(JWKSPath, cacheFor(jwksMaxAge, p.op))
 	mux.Handle("/", p.op)
@@ -193,9 +196,11 @@ func (p *Provider) discoveryConfig(ctx context.Context) *oidc.DiscoveryConfigura
 	d.RequestURIParameterSupported = false
 	d.CheckSessionIframe = ""
 	d.DeviceAuthorizationEndpoint = ""
-	// Introspection is opt-in and comes later: not advertised.
-	d.IntrospectionEndpoint = ""
-	d.IntrospectionEndpointAuthMethodsSupported, d.IntrospectionEndpointAuthSigningAlgValuesSupported = nil, nil
+	// Introspection needs an authenticated Client (and its opt-in): no
+	// "none" here, unlike the token endpoint.
+	d.IntrospectionEndpoint = p.issuer + IntrospectPath
+	d.IntrospectionEndpointAuthMethodsSupported = []oidc.AuthMethod{oidc.AuthMethodBasic, oidc.AuthMethodPost, oidc.AuthMethodPrivateKeyJWT}
+	d.IntrospectionEndpointAuthSigningAlgValuesSupported = []string{string(jose.ES256), string(jose.RS256), string(jose.PS256)}
 	return d
 }
 

@@ -206,6 +206,11 @@ Implementation notes (M1): `aud` is the `client_id` until `resource` arrives; th
   - Discovery advertises `backchannel_logout_supported` and `backchannel_logout_session_supported`.
 - **Admin / system revocation:** same back-channel fan-out (every revoked Grant, session limits included) plus a `session.revoked` webhook (`grant.revoked` alone when only one Tenant's Grants are revoked). Triggers, reasons and the transactions they share: docs/04 F10.
 - Access tokens that were already issued stay valid until `exp`. Clients that need immediate cut-off enable **introspection**.
+- **Introspection (RFC 7662):** `POST /oauth/introspect`. Details (decided in 123ru7v3cj5):
+  - Only an authenticated Client with `introspection_enabled` may ask: otherwise `401 invalid_client` (public Clients too) or `403 unauthorized_client`.
+  - `active` is true while the token is one of our unexpired access tokens with the caller in its `aud`, its Grant and IAM Session are not revoked, and its Account may still enter the Tenant with its Client (Membership and Tenant active, Client enabled there). The answer then carries `scope`, `client_id`, `token_type`, `exp`, `iat`, `sub`, `aud`, `iss`, `jti`, `tenant_id` and `sid`. Any other token, refresh tokens included, is `{"active": false}` and nothing else.
+  - **No cache.** The state is read from PostgreSQL on every call. Several revocations run inside their caller's transaction, so a cached "active" could outlive one. Authenticating the caller reads PostgreSQL anyway, so a cache would save little (docs/02 §4 target: p99 < 20 ms, checked by `make perf`). A failure to read the state is a `500`, never an answer.
+  - **Renewed Grants.** A new sign-in can renew a revoked Grant (above). `grants.renewed_at` records when: tokens issued before it stay inactive.
 
 ## 9. Webhooks
 

@@ -424,6 +424,7 @@ CREATE TABLE grants (
   expires_at   timestamptz NOT NULL,
   revoked_at   timestamptz,
   revoked_reason text,
+  renewed_at   timestamptz,             -- last renewed after a revocation: older access tokens stay cut off
   created_at   timestamptz NOT NULL DEFAULT now(),
   UNIQUE (session_id, client_id, tenant_id)
 );

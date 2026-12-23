@@ -23,7 +23,7 @@ Every API that accepts IAM tokens must do all of the following:
 3. **Verify claims:** `iss` = issuer exactly, `aud` contains this API's audience, `exp`/`nbf` with ≤ 60 s skew, `typ` = `at+jwt`.
 4. **Verify the Tenant:** `tenant_id` must exist and must equal the Tenant that owns the requested data. Never trust a Tenant ID from a header, path or body without checking it against the token.
 5. **Authorize** with `permissions` (preferred) or `roles` for this audience.
-6. **Optionally** call `/oauth/introspect` if this Client is configured for immediate revocation.
+6. **Optionally** call `/oauth/introspect` if this Client is configured for immediate revocation (confidential Clients, opt-in). Refuse the request unless the answer is `200` with `active: true`: an error is not a yes. Do not cache the answer.
 7. Never log tokens. Never forward a user's token to a different audience; get a token for that audience instead.
 
 Applications that keep their own login session must also:

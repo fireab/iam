@@ -108,6 +108,7 @@ func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) 
 		row, err := q.UpsertGrant(ctx, dbgen.UpsertGrantParams{
 			ID: uuid.Must(uuid.NewV7()), SessionID: in.SessionID, AccountID: in.AccountID,
 			ClientID: in.ClientID, TenantID: in.TenantID, Scopes: in.Scopes, ExpiresAt: ts(now.Add(lt.Refresh)),
+			RenewedAt: ts(s.now()), // this instance's clock, as the new token's iat
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrGrantRevoked
@@ -132,6 +133,32 @@ func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) 
 		return "", ErrSessionLimit
 	}
 	return token, nil
+}
+
+// AccessGrant identifies the Grant an access token was issued under.
+type AccessGrant struct {
+	SessionID uuid.UUID
+	AccountID uuid.UUID
+	ClientID  uuid.UUID // the Client's row ID
+	TenantID  uuid.UUID
+	IssuedAt  time.Time // the token's iat
+}
+
+// GrantIsLive reports whether the Grant of an access token still stands:
+// active, its IAM Session not revoked, and not revoked and renewed since
+// the token was issued. Timeouts are not checked, as in Revoked. tx is
+// account-scoped.
+func GrantIsLive(ctx context.Context, tx pgx.Tx, g AccessGrant) (bool, error) {
+	live, err := dbgen.New(tx).GrantIsLive(ctx, dbgen.GrantIsLiveParams{
+		SessionID: g.SessionID, AccountID: g.AccountID, ClientID: g.ClientID, TenantID: g.TenantID, IssuedAt: ts(g.IssuedAt),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("session: grant status: %w", err)
+	}
+	return live, nil
 }
 
 // RefreshInfo is what a refresh token stands for.

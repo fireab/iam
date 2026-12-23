@@ -8,15 +8,29 @@
 -- authenticated again since (Step-up rule 1 asks for it). Grants revoked
 -- for any other reason (logout, refresh token reuse) are never revived (no
 -- row comes back). The caller also checks the session is still active.
+-- Renewing a revoked Grant stamps renewed_at: access tokens issued before
+-- it stay cut off (introspection).
 INSERT INTO grants (id, session_id, account_id, client_id, tenant_id, scopes, expires_at)
 VALUES (@id, @session_id, @account_id, @client_id, @tenant_id, @scopes, @expires_at)
 ON CONFLICT (session_id, client_id, tenant_id) DO UPDATE
 SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, last_used_at = now(),
+    renewed_at = CASE WHEN grants.status = 'active' THEN grants.renewed_at ELSE sqlc.arg(renewed_at)::timestamptz END,
     status = 'active', revoked_at = NULL, revoked_reason = NULL
 WHERE grants.status = 'active' OR grants.revoked_reason IN ('revoked_by_client', 'session_limit')
    OR (grants.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
        AND (SELECT auth_time FROM iam_sessions s WHERE s.id = grants.session_id) > grants.revoked_at)
 RETURNING *;
+
+-- name: GrantIsLive :one
+-- Whether an access token's Grant still stands (introspection, account
+-- scope): Grant active, IAM Session not revoked, and the token issued
+-- since the Grant was last renewed after a revocation (iat has whole
+-- seconds). No row: there is no such Grant.
+SELECT (g.status = 'active' AND s.status <> 'revoked'
+        AND (g.renewed_at IS NULL OR sqlc.arg(issued_at)::timestamptz >= date_trunc('second', g.renewed_at)))::boolean AS live
+FROM grants g
+JOIN iam_sessions s ON s.id = g.session_id
+WHERE g.session_id = @session_id AND g.client_id = @client_id AND g.tenant_id = @tenant_id AND g.account_id = @account_id;
 
 -- name: TouchGrant :exec
 UPDATE grants SET last_used_at = now() WHERE id = @id;

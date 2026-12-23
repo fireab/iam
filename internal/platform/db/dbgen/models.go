@@ -489,6 +489,7 @@ type Grant struct {
 	RevokedReason pgtype.Text
 	LastUsedAt    pgtype.Timestamptz
 	CreatedAt     pgtype.Timestamptz
+	RenewedAt     pgtype.Timestamptz
 }
 
 type IamSession struct {

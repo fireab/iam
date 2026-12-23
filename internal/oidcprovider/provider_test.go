@@ -312,8 +312,9 @@ func TestDiscoveryAndJWKS(t *testing.T) {
 		if pk, _ := json.Marshal(d["code_challenge_methods_supported"]); string(pk) != `["S256"]` || d["request_uri_parameter_supported"] != false {
 			t.Errorf("%s PKCE %s, request_uri %v", p, pk, d["request_uri_parameter_supported"])
 		}
-		if _, present := d["introspection_endpoint"]; present {
-			t.Errorf("%s advertises introspection, which is not offered", p)
+		if methods, _ := json.Marshal(d["introspection_endpoint_auth_methods_supported"]); d["introspection_endpoint"] != o.server.URL+IntrospectPath ||
+			string(methods) != `["client_secret_basic","client_secret_post","private_key_jwt"]` {
+			t.Errorf("%s introspection %v with %s", p, d["introspection_endpoint"], methods)
 		}
 		if d["revocation_endpoint"] != o.server.URL+RevokePath || d["end_session_endpoint"] != o.server.URL+LogoutPath {
 			t.Errorf("%s revocation %v, end session %v", p, d["revocation_endpoint"], d["end_session_endpoint"])
