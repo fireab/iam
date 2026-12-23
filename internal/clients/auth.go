@@ -63,6 +63,20 @@ func (e *AuthError) Is(target error) bool { return target == ErrInvalidClient }
 
 func fail(format string, args ...any) error { return &AuthError{Reason: fmt.Sprintf(format, args...)} }
 
+// ClaimedAssertionClient is the Client an assertion says it is from, "" if
+// it cannot be read. Nothing is verified: it is for rate limiting only.
+func ClaimedAssertionClient(assertion string) string {
+	tok, err := jwt.ParseSigned(assertion, AssertionAlgorithms)
+	if err != nil {
+		return ""
+	}
+	var c jwt.Claims
+	if tok.UnsafeClaimsWithoutVerification(&c) != nil {
+		return ""
+	}
+	return c.Subject
+}
+
 // Authenticator checks client credentials against the registry.
 type Authenticator struct {
 	registry  *Registry
@@ -96,7 +110,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, cr Credentials) (Clien
 			return Client{}, fail("unsupported client_assertion_type")
 		}
 		var err error
-		if assertion, err = jwt.ParseSigned(cr.Assertion, []jose.SignatureAlgorithm{jose.ES256, jose.RS256, jose.PS256}); err != nil {
+		if assertion, err = jwt.ParseSigned(cr.Assertion, AssertionAlgorithms); err != nil {
 			return Client{}, fail("malformed client assertion")
 		}
 		// Read the subject unverified only to find the Client and its keys.

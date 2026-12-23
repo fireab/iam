@@ -2,6 +2,9 @@ package web_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -58,6 +63,13 @@ func (e *env) newAPI(t *testing.T, optIn, platform bool) api {
 		a.enable(t, true)
 	}
 	return a
+}
+
+func (a api) inAccount(t *testing.T, fn func(pgx.Tx) error) {
+	t.Helper()
+	if err := a.e.d.Pool.InAccountTx(context.Background(), fn); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (a api) enable(t *testing.T, on bool) {
@@ -231,7 +243,8 @@ func TestIntrospection(t *testing.T) {
 			"not opted in":   {url.Values{"token": {tok}, "client_id": {optedOut.id}, "client_secret": {optedOut.secret}}, 403, "unauthorized_client"},
 			"no token":       {url.Values{}, 400, "invalid_request"},
 			"secret and assertion": {url.Values{"token": {tok}, "client_id": {a.id}, "client_secret": {a.secret},
-				"client_assertion": {"x"}, "client_assertion_type": {clients.AssertionType}}, 401, "invalid_client"},
+				"client_assertion": {"x"}, "client_assertion_type": {clients.AssertionType}}, 400, "invalid_request"},
+			"oversized body": {url.Values{"token": {strings.Repeat("a", 70<<10)}}, 400, "invalid_request"},
 		} {
 			status, body, h := a.introspect(t, c.form)
 			if status != c.status || body["error"] != c.code || body["active"] != nil || h.Get("Cache-Control") != "no-store" {
@@ -240,6 +253,12 @@ func TestIntrospection(t *testing.T) {
 			if (status == 401) != (h.Get("WWW-Authenticate") != "") {
 				t.Errorf("%s: WWW-Authenticate %q", name, h.Get("WWW-Authenticate"))
 			}
+		}
+		if status, _, _ := e.sendForm(t, http.MethodPost, oidcprovider.IntrospectPath, nil, func(r *http.Request) {
+			body := "token=%zz&client_id=" + a.id + "&client_secret=" + a.secret
+			r.Body, r.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+		}); status != 400 {
+			t.Errorf("malformed body = %d, want 400", status)
 		}
 		// Credentials and token in the query string are not read.
 		q := url.Values{"token": {tok}, "client_id": {a.id}, "client_secret": {a.secret}}
@@ -271,6 +290,83 @@ func TestIntrospection(t *testing.T) {
 	})
 }
 
+// TestIntrospectionOfAnotherClientsToken: a token another Client got for
+// this API (the API in aud) is active while that Client may be used, and
+// the API may authenticate with an assertion alone.
+func TestIntrospectionOfAnotherClientsToken(t *testing.T) {
+	e := newEnv(t, fastArgon2, envLimits{provider: oidcprovider.RateLimits{
+		TokenIP: roomy, TokenClient: roomy, AuthorizeIP: roomy, RevokeIP: roomy,
+		IntrospectIP: roomy, IntrospectClient: ratelimit.Rule{Limit: 3, Window: time.Minute},
+	}})
+	app := e.newAPI(t, false, false)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := json.Marshal(jose.JSONWebKey{Key: &key.PublicKey, KeyID: "k1", Algorithm: "ES256"})
+	id := "jwt-" + uuid.NewString()[:8]
+	e.inTenant(t, func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := clients.Create(ctx, tx, clients.NewClient{
+			ClientID: id, Name: "JWT API", Type: clients.TypeConfidential, AuthMethod: clients.AuthPrivateKeyJWT,
+			OwnerTenantID: &e.tenantID, Development: true, RedirectURIs: []string{redirectURI},
+			Keys: []json.RawMessage{pub}, IntrospectionEnabled: true,
+		}, system)
+		return err
+	})
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: jose.JSONWebKey{Key: key, KeyID: "k1"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := unverifiedClaims(t, app.signIn(t, e.browser(t)).AccessToken)
+	claims["aud"] = []string{id}
+	tok := e.mint(t, token.TypeAccessToken, claims)
+	ask := func() (int, map[string]any) {
+		assertion, err := jwt.Signed(signer).Claims(jwt.Claims{
+			Issuer: id, Subject: id, Audience: jwt.Audience{e.srv.URL}, ID: uuid.NewString(),
+			Expiry: jwt.NewNumericDate(time.Now().Add(time.Minute)),
+		}).Serialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, body, _ := e.sendForm(t, http.MethodPost, oidcprovider.IntrospectPath, url.Values{
+			"token": {tok}, "client_assertion": {assertion}, "client_assertion_type": {clients.AssertionType},
+		})
+		return status, body
+	}
+	if status, body := ask(); status != 200 || body["active"] != true || body["client_id"] != app.id {
+		t.Fatalf("another Client's token = %d %v", status, body)
+	}
+	e.exec(t, `UPDATE clients SET enabled = false WHERE client_id = $1`, app.id)
+	if status, body := ask(); status != 200 || body["active"] != false {
+		t.Fatalf("its Client disabled = %d %v", status, body)
+	}
+	// The limit counts the assertion's Client though client_id was not sent.
+	_, _ = ask()
+	if status, _ := ask(); status != 429 {
+		t.Fatalf("over the limit = %d", status)
+	}
+}
+
+// TestIntrospectionFailsClosed: when the state cannot be read there is no
+// answer, not an inactive (or active) one.
+func TestIntrospectionFailsClosed(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	a := e.newAPI(t, true, false)
+	at := a.signIn(t, e.browser(t)).AccessToken
+	admin, err := pgx.Connect(context.Background(), e.d.AdminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close(context.Background()) }()
+	if _, err := admin.Exec(context.Background(), `ALTER TABLE grants RENAME TO grants_gone`); err != nil {
+		t.Fatal(err)
+	}
+	status, body, _ := a.introspect(t, url.Values{"token": {at}})
+	if status != 500 || body["error"] != "server_error" || len(body) != 1 {
+		t.Fatalf("grants unreadable = %d %v", status, body)
+	}
+}
+
 func (e *env) exec(t *testing.T, sql string, args ...any) {
 	t.Helper()
 	ctx := context.Background()
@@ -279,8 +375,8 @@ func (e *env) exec(t *testing.T, sql string, args ...any) {
 	}
 }
 
-// TestIntrospectionFollowsRevocation: every way a Grant ends turns its
-// access token inactive in the very next answer.
+// TestIntrospectionFollowsRevocation: whatever ends a token's right to
+// enter the Tenant turns it inactive in the very next answer.
 func TestIntrospectionFollowsRevocation(t *testing.T) {
 	ctx := context.Background()
 	for name, revoke := range map[string]func(t *testing.T, a api, b *browser, tr tokenResponse){
@@ -303,9 +399,34 @@ func TestIntrospectionFollowsRevocation(t *testing.T) {
 		"Membership row suspended": func(t *testing.T, a api, _ *browser, _ tokenResponse) {
 			a.e.exec(t, `UPDATE memberships SET status = 'suspended' WHERE account_id = $1`, a.e.acct.ID)
 		},
+		"Membership removed": func(t *testing.T, a api, _ *browser, _ tokenResponse) {
+			a.e.inTenant(t, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tenancy.RemoveMember(ctx, tx, a.e.tenantID, a.e.acct.ID, system)
+				return err
+			})
+		},
+		"Account disabled": func(t *testing.T, a api, _ *browser, _ tokenResponse) {
+			a.inAccount(t, func(tx pgx.Tx) error {
+				_, err := identity.DisableAccount(ctx, tx, a.e.acct.ID, "fraud", session.NewStore(a.e.d.Pool, a.e.rdb), system)
+				return err
+			})
+		},
+		"Account row disabled": func(t *testing.T, a api, _ *browser, _ tokenResponse) {
+			a.e.exec(t, `UPDATE accounts SET status = 'disabled' WHERE id = $1`, a.e.acct.ID)
+		},
+		"sessions ended": func(t *testing.T, a api, _ *browser, _ tokenResponse) {
+			a.inAccount(t, func(tx pgx.Tx) error {
+				_, err := session.NewStore(a.e.d.Pool, a.e.rdb).EndAccountSessions(ctx, tx, a.e.acct.ID, uuid.Nil, session.ReasonPasswordChanged, system)
+				return err
+			})
+		},
+		"Tenant suspended": func(t *testing.T, a api, _ *browser, _ tokenResponse) {
+			a.e.exec(t, `UPDATE tenants SET status = 'suspended' WHERE id = $1`, a.e.tenantID)
+		},
 		"Client disabled for the Tenant": func(t *testing.T, a api, _ *browser, _ tokenResponse) { a.enable(t, false) },
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			e := newEnv(t, fastArgon2)
 			a := e.newAPI(t, true, true)
 			b := e.browser(t)
@@ -361,6 +482,13 @@ func TestIntrospectionClientLimit(t *testing.T) {
 	for range 3 { // failed authentication does not use up the allowance
 		if status, _, _ := a.introspect(t, bad()); status != 401 {
 			t.Fatalf("wrong secret = %d", status)
+		}
+	}
+	for range 3 { // nor does a request refused before it
+		form := bad()
+		form.Set("client_assertion", "x")
+		if status, _, _ := a.introspect(t, form); status != 400 {
+			t.Fatalf("two methods = %d", status)
 		}
 	}
 	for range 2 {

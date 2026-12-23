@@ -391,10 +391,9 @@ func (in *NewClient) normalizeAndValidate() ([]jose.JSONWebKey, error) {
 	return keys, nil
 }
 
-// allowedKeyAlgs are the signature algorithms accepted for client assertions.
-var allowedKeyAlgs = map[string]bool{
-	string(jose.ES256): true, string(jose.RS256): true, string(jose.PS256): true,
-}
+// AssertionAlgorithms are the signature algorithms accepted for client
+// assertions, and so for a Client's keys.
+var AssertionAlgorithms = []jose.SignatureAlgorithm{jose.ES256, jose.RS256, jose.PS256}
 
 // parseKeys accepts public signing JWKs with a kid and an allowed alg.
 func parseKeys(raws []json.RawMessage) ([]jose.JSONWebKey, error) {
@@ -412,7 +411,7 @@ func parseKeys(raws []json.RawMessage) ([]jose.JSONWebKey, error) {
 			return nil, fmt.Errorf("key %d: invalid key", i)
 		case k.KeyID == "" || seen[k.KeyID]:
 			return nil, fmt.Errorf("key %d: a unique kid is required", i)
-		case !allowedKeyAlgs[k.Algorithm]:
+		case !slices.Contains(AssertionAlgorithms, jose.SignatureAlgorithm(k.Algorithm)):
 			return nil, fmt.Errorf("key %d: alg must be ES256, RS256 or PS256", i)
 		case k.Use != "" && k.Use != "sig":
 			return nil, fmt.Errorf("key %d: use must be sig", i)

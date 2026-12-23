@@ -208,9 +208,10 @@ Implementation notes (M1): `aud` is the `client_id` until `resource` arrives; th
 - Access tokens that were already issued stay valid until `exp`. Clients that need immediate cut-off enable **introspection**.
 - **Introspection (RFC 7662):** `POST /oauth/introspect`. Details (decided in 123ru7v3cj5):
   - Only an authenticated Client with `introspection_enabled` may ask: otherwise `401 invalid_client` (public Clients too) or `403 unauthorized_client`.
-  - `active` is true while the token is one of our unexpired access tokens with the caller in its `aud`, its Grant and IAM Session are not revoked, and its Account may still enter the Tenant with its Client (Membership and Tenant active, Client enabled there). The answer then carries `scope`, `client_id`, `token_type`, `exp`, `iat`, `sub`, `aud`, `iss`, `jti`, `tenant_id` and `sid`. Any other token, refresh tokens included, is `{"active": false}` and nothing else.
+  - `active` is true while the token is one of our unexpired access tokens with the caller in its `aud`, its Grant and IAM Session are not revoked, and its Account is active and may still enter the Tenant with its Client (Membership and Tenant active, Client enabled there). The answer then carries `scope`, `client_id`, `token_type`, `exp`, `iat`, `sub`, `aud`, `iss`, `jti`, `tenant_id` and `sid`. Any other token, refresh tokens included, is `{"active": false}` and nothing else.
   - **No cache.** The state is read from PostgreSQL on every call. Several revocations run inside their caller's transaction, so a cached "active" could outlive one. Authenticating the caller reads PostgreSQL anyway, so a cache would save little (docs/02 §4 target: p99 < 20 ms, checked by `make perf`). A failure to read the state is a `500`, never an answer.
-  - **Renewed Grants.** A new sign-in can renew a revoked Grant (above). `grants.renewed_at` records when: tokens issued before it stay inactive.
+  - **Renewed Grants.** A new sign-in can renew a revoked Grant (above). `grants.renewed_at` records when: tokens issued before it stay inactive. `iat` has whole seconds, so a token issued, revoked and followed by a renewal within the same second is not told apart; app hosts must keep their clocks in sync (NTP), as the comparison is between their clocks.
+  - The IAM Session's idle and absolute timeouts do not count: with `offline_access`, tokens outlive the browser session (docs/04 F5). `roles` and `permissions` join the answer with M4, when tokens carry them.
 
 ## 9. Webhooks
 

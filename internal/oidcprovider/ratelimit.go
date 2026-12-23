@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/ratelimit"
 )
@@ -100,7 +101,8 @@ func tooManyText(w http.ResponseWriter, d time.Duration) {
 
 // claimedClientID is the Client a back-channel request names: the Basic
 // user name, form-urldecoded as RFC 6749 §2.3.1 requires (as the library
-// does, so encodings cannot dodge the limit), or the client_id parameter.
+// does, so encodings cannot dodge the limit), or the assertion's subject
+// (client_id is optional beside it), or the client_id parameter.
 func claimedClientID(r *http.Request) string {
 	if id, _, ok := r.BasicAuth(); ok {
 		if dec, err := url.QueryUnescape(id); err == nil {
@@ -111,6 +113,9 @@ func claimedClientID(r *http.Request) string {
 	if r.Method == http.MethodPost {
 		r.Body = http.MaxBytesReader(nil, r.Body, 64<<10)
 		if err := r.ParseForm(); err == nil {
+			if a := r.PostForm.Get("client_assertion"); a != "" {
+				return clients.ClaimedAssertionClient(a)
+			}
 			return r.PostForm.Get("client_id")
 		}
 	}

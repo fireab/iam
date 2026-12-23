@@ -570,7 +570,8 @@ paths:
         active, and the token's Client is enabled for that Tenant. A
         revocation shows in the next answer: the state is read on every
         call, never cached. A token cut off by a revocation stays inactive
-        when a new sign-in renews its Grant.
+        when a new sign-in renews its Grant. The IAM Session's idle and
+        absolute timeouts do not count, as with refresh tokens (docs/04 F5).
 
         Everything else (another audience, expired, revoked, malformed, an
         ID token, a refresh token) is answered `{"active": false}` with no
@@ -645,7 +646,11 @@ paths:
                   value:
                     active: false
         "400":
-          description: The body is unreadable, `token` is missing, or more than one client authentication method was used (`invalid_request`).
+          description: |
+            `invalid_request`: the body is unreadable or over 64 KiB, `token`
+            is missing, more than one client authentication method was used,
+            the Basic credentials are malformed, or `client_id` does not
+            match them.
           content:
             application/json:
               schema:
@@ -676,6 +681,20 @@ paths:
               example:
                 error: unauthorized_client
                 error_description: introspection is not enabled for this client
+        "405":
+          description: Not a POST (`invalid_request`).
+          headers:
+            Allow:
+              schema:
+                type: string
+              example: POST
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: invalid_request
+                error_description: use POST
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":

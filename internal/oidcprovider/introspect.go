@@ -9,15 +9,14 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/session"
+	"github.com/fireab/iam/internal/token"
 )
 
 // introspection is an RFC 7662 §2.2 response. An inactive token has only
@@ -50,6 +49,8 @@ func (p *Provider) introspect(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusMethodNotAllowed, "invalid_request", "use POST")
 		return
 	}
+	// Refusals before the Client is known come before the per-Client limit:
+	// they must not use up the allowance of a Client the caller only names.
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	if err := r.ParseForm(); err != nil {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "unreadable form body")
@@ -60,6 +61,13 @@ func (p *Provider) introspect(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	p.perClient("introspect", p.limits.IntrospectClient, tooManyJSON, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.introspectAs(w, r, cr)
+	})).ServeHTTP(w, r)
+}
+
+// introspectAs authenticates the Client and answers for it.
+func (p *Provider) introspectAs(w http.ResponseWriter, r *http.Request, cr clients.Credentials) {
 	caller, err := p.storage.auth.Authenticate(r.Context(), cr)
 	switch {
 	case errors.Is(err, clients.ErrInvalidClient), err == nil && caller.AuthMethod == clients.AuthNone:
@@ -92,8 +100,8 @@ func (p *Provider) introspect(w http.ResponseWriter, r *http.Request) {
 // introspectToken reports on an access token for the calling Client. It is
 // active while it is one of our unexpired access tokens with the caller in
 // its aud, its Client is enabled, its Grant and IAM Session stand
-// (session.GrantIsLive), and its Account may still enter the Tenant with
-// the Client (Membership and Tenant active, Client enabled there).
+// (session.GrantIsLive), and its Account is active and may still enter the
+// Tenant with the Client (Membership and Tenant active, Client enabled there).
 //
 // The state is read from PostgreSQL every time and never cached: several
 // revocations run in their caller's transaction, so a cached "active"
@@ -114,8 +122,8 @@ func (s *Storage) introspectToken(ctx context.Context, raw, issuer string, calle
 	if err != nil {
 		return introspection{}, nil
 	}
-	tenantID, err := uuid.Parse(strings.TrimPrefix(c.TenantID, "ten_"))
-	if err != nil {
+	tenantID, ok := token.ParseTenantClaim(c.TenantID)
+	if !ok {
 		return introspection{}, nil
 	}
 	issuedTo := caller
@@ -136,6 +144,16 @@ func (s *Storage) introspectToken(ctx context.Context, raw, issuer string, calle
 		})
 		if err != nil || !live {
 			return err
+		}
+		// Disabling an Account ends its sessions; its status counts on its
+		// own too, as at userinfo.
+		acc, err := identity.GetAccount(ctx, tx, accountID)
+		if err != nil {
+			return err // the Grant references it, so it exists
+		}
+		if acc.Status != identity.StatusActive {
+			live = false
+			return nil
 		}
 		_, err = findEligible(ctx, tx, accountID, issuedTo.ID, tenantID, issuedTo.OwnerTenantID)
 		if errors.Is(err, errNotEligible) {
@@ -164,12 +182,14 @@ func clientCredentials(r *http.Request) (clients.Credentials, error) {
 		ClientID: f.Get("client_id"), Secret: f.Get("client_secret"), SecretVia: clients.SecretInFormBody,
 		Assertion: f.Get("client_assertion"), AssertionType: f.Get("client_assertion_type"),
 	}
-	user, pass, ok := r.BasicAuth()
-	if !ok {
-		return cr, nil
-	}
-	if cr.Secret != "" || cr.Assertion != "" {
+	user, pass, basic := r.BasicAuth()
+	inBody := cr.Secret != ""
+	assertion := cr.Assertion != "" || cr.AssertionType != ""
+	if (basic && inBody) || (basic && assertion) || (inBody && assertion) {
 		return cr, errors.New("more than one client authentication method")
+	}
+	if !basic {
+		return cr, nil
 	}
 	id, err := url.QueryUnescape(user)
 	if err != nil {
