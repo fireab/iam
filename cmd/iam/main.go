@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -163,10 +164,15 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		})
 		// Codes being sent finish before the pool closes.
 		defer resets.Wait()
+		issuer := strings.TrimSuffix(cfg.Issuer, "/")
+		passkeys, err := newPasskeys(infra, issuer)
+		if err != nil {
+			return err
+		}
 		login, err := web.NewLogin(web.LoginConfig{
 			Requests: provider, Pool: infra.pool, Passwords: passwords,
 			Sessions: sessions, MFA: mfa.NewService(infra.pool, infra.keyring, limiter, mfaIssuer, sessions),
-			Issuer: strings.TrimSuffix(cfg.Issuer, "/"), CSRFKey: csrfKey,
+			Passkeys: passkeys, Issuer: issuer, CSRFKey: csrfKey,
 			Limits: loginLimits, Contact: codes, Recovery: resets, PhoneRegion: cfg.Notify.PhoneRegion,
 		})
 		if err != nil {
@@ -176,6 +182,16 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		deps.Login = login.Handler()
 		return server.Run(ctx, cfg, deps, args)
 	})
+}
+
+// newPasskeys binds passkeys to the issuer's host and origin (docs/08 §2):
+// changing the host makes every registered passkey useless.
+func newPasskeys(infra infra, issuer string) (*mfa.Passkeys, error) {
+	u, err := url.Parse(issuer)
+	if err != nil {
+		return nil, fmt.Errorf("IAM_ISSUER: %w", err)
+	}
+	return mfa.NewPasskeys(infra.pool, infra.rdb, mfa.PasskeyConfig{RPID: u.Hostname(), Origin: u.Scheme + "://" + u.Host, Name: mfaIssuer})
 }
 
 // runWorker runs the background worker.

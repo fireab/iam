@@ -131,6 +131,7 @@ func (l *Login) showStep(v stepUpView, errID string, enrollment *mfa.Enrollment)
 		return
 	}
 	p.Email, p.TOTP = name, v.st.Step.TOTP
+	p.Passkey = v.passkeyForm(t)
 	cs, err := l.codeStep(ctx, v)
 	if err != nil {
 		l.serverError(v.w, v.r, v.lc, "step-up code", err)
@@ -264,16 +265,29 @@ func (l *Login) stepUpPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lim.Limiter.Succeeded(ctx, subject)
+	l.reauthenticated(v, token.AMRPassword)
+}
+
+// reauthenticated records the fresh primary authentication of rule 1, done
+// with method (an amr value), on the IAM Session.
+func (l *Login) reauthenticated(v stepUpView, method string) {
+	ctx := v.r.Context()
+	// The method counts from now on: a password for rule 6, a passkey for
+	// rules 2 and 3.
+	if _, err := l.cfg.Sessions.AddFactor(ctx, v.token, v.st.AccountID, method); err != nil {
+		l.serverError(v.w, v.r, v.lc, "record factor", err)
+		return
+	}
 	// Audited on the Account's own chain, like login.succeeded: the session
 	// is the Account's, shared by every Tenant.
 	if _, err := l.cfg.Sessions.Reauthenticate(ctx, v.token, v.st.AccountID, time.Now(), func(tx pgx.Tx, sess session.Session) error {
 		_, err := audit.AppendBy(ctx, tx, v.actor(), audit.Event{
 			Action: actionReauthenticated, TargetType: "session", TargetID: &sess.ID, SubjectAccountID: &v.st.AccountID,
-			Result: audit.Success, Details: map[string]any{"client_id": v.st.ClientID},
+			Result: audit.Success, Details: map[string]any{"client_id": v.st.ClientID, "amr": []string{method}},
 		})
 		return err
 	}); err != nil {
-		l.serverError(w, r, v.lc, "reauthenticate session", err)
+		l.serverError(v.w, v.r, v.lc, "reauthenticate session", err)
 		return
 	}
 	l.toNextStep(v)

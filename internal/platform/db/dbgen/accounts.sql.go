@@ -127,6 +127,19 @@ func (q *Queries) GetIdentifierByValue(ctx context.Context, arg GetIdentifierByV
 	return i, err
 }
 
+const holdAccountStatus = `-- name: HoldAccountStatus :one
+SELECT status FROM accounts WHERE id = $1 FOR SHARE
+`
+
+// The status stays as it is until the transaction ends. Lock order: the
+// Account, then its Credentials, then its IAM Sessions.
+func (q *Queries) HoldAccountStatus(ctx context.Context, id uuid.UUID) (AccountStatus, error) {
+	row := q.db.QueryRow(ctx, holdAccountStatus, id)
+	var status AccountStatus
+	err := row.Scan(&status)
+	return status, err
+}
+
 const insertAccount = `-- name: InsertAccount :one
 INSERT INTO accounts (id, status, display_name, locale)
 VALUES ($1, $2, $3, $4)
@@ -230,6 +243,18 @@ func (q *Queries) ListAccountIdentifiers(ctx context.Context, accountID uuid.UUI
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockAccountStatus = `-- name: LockAccountStatus :one
+SELECT status FROM accounts WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// As HoldAccountStatus, one transaction at a time.
+func (q *Queries) LockAccountStatus(ctx context.Context, id uuid.UUID) (AccountStatus, error) {
+	row := q.db.QueryRow(ctx, lockAccountStatus, id)
+	var status AccountStatus
+	err := row.Scan(&status)
+	return status, err
 }
 
 const markIdentifierVerified = `-- name: MarkIdentifierVerified :one

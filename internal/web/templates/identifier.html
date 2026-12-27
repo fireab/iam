@@ -8,4 +8,5 @@
   <input id="identifier" name="identifier" type="text" value="{{.Email}}" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
   <button type="submit">{{.T.continue}}</button>
 </form>
+{{template "passkey" .}}
 {{end}}

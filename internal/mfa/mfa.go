@@ -556,7 +556,7 @@ func (s *Service) RecordSMS(ctx context.Context, accountID uuid.UUID, ok bool, b
 }
 
 // Reset removes every factor of the Account (TOTP credentials, confirmed or
-// not, the SMS factor and recovery codes; its phones must be
+// not, passkeys, the SMS factor and recovery codes; its phones must be
 // confirmed again), so it enrolls again at its next login, and ends
 // its other IAM Sessions (docs/04 F10): keep is the session making the
 // change, uuid.Nil for an admin-assisted reset (F12), which ends them all.
@@ -572,6 +572,10 @@ func (s *Service) Reset(ctx context.Context, accountID, keep uuid.UUID, by audit
 	}
 	return s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+		// No passkey is enrolled meanwhile (Passkeys.Enroll).
+		if _, err := q.LockAccountStatus(ctx, accountID); err != nil {
+			return fmt.Errorf("mfa: lock account: %w", err)
+		}
 		n, err := q.DeleteAllTOTP(ctx, accountID)
 		if err != nil {
 			return fmt.Errorf("mfa: reset: %w", err)
@@ -583,11 +587,15 @@ func (s *Service) Reset(ctx context.Context, accountID, keep uuid.UUID, by audit
 		if err != nil {
 			return fmt.Errorf("mfa: reset sms: %w", err)
 		}
+		passkeys, err := q.DeleteAllPasskeys(ctx, accountID)
+		if err != nil {
+			return fmt.Errorf("mfa: reset passkeys: %w", err)
+		}
 		phones, err := q.UnverifyPhones(ctx, accountID)
 		if err != nil {
 			return fmt.Errorf("mfa: reset phones: %w", err)
 		}
-		details := map[string]any{"factor": "all", "totp_removed": n, "sms_removed": sms, "phones_unverified": phones}
+		details := map[string]any{"factor": "all", "totp_removed": n, "sms_removed": sms, "passkeys_removed": passkeys, "phones_unverified": phones}
 		if err := record(ctx, tx, by, accountID, ActionReset, audit.Success, details); err != nil {
 			return err
 		}

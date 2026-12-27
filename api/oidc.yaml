@@ -52,8 +52,7 @@ paths:
         `authorization_code` and `refresh_token`, PKCE method `S256` only,
         no request objects, `claims_supported` listing every claim we issue,
         `acr_values_supported` the levels a login can reach
-        (`urn:iam:acr:pwd`, `urn:iam:acr:mfa`; `urn:iam:acr:phr` arrives
-        with passkeys).
+        (`urn:iam:acr:pwd`, `urn:iam:acr:mfa`, `urn:iam:acr:phr`).
         Revocation and end session are advertised, and back-channel logout
         with `sid` (`backchannel_logout_supported`,
         `backchannel_logout_session_supported`), and introspection, which a
@@ -222,7 +221,7 @@ paths:
             are ignored): `urn:iam:acr:mfa` makes the Step-up require a
             second factor even where the Policy does not, and
             `urn:iam:acr:phr` alone a passkey (refused with `access_denied`
-            until passkeys exist). The level reached is returned as `acr`.
+            where the Policy does not allow `passkey`). The level reached is returned as `acr`.
           schema:
             type: string
           example: urn:iam:acr:mfa
@@ -776,8 +775,9 @@ paths:
       summary: Sign-in, step 1 (email address)
       description: |
         Where the authorization endpoint sends the browser (docs/04 F1). Shows
-        the email form for a pending sign-in request. Plain HTML: works
-        without JavaScript. Sets the `__Host-iam_csrf` cookie the form
+        the email form for a pending sign-in request, and a passkey button
+        (`/login/passkey`) in browsers that can use one. Plain HTML: all but
+        the passkey button works without JavaScript. Sets the `__Host-iam_csrf` cookie the form
         token is bound to. Language: the request's `ui_locales`, then
         `Accept-Language`, then English (`en`, `am`).
 
@@ -927,6 +927,105 @@ paths:
           $ref: "#/components/responses/LoginErrorPage"
         "503":
           $ref: "#/components/responses/LoginErrorPage"
+  /login/passkey/options:
+    post:
+      tags: [Login UI]
+      operationId: loginPasskeyOptions
+      summary: Sign in with a passkey, options
+      description: |
+        Starts a WebAuthn ceremony for the sign-in request. Called by
+        `/login/static/passkey.js`. The options are the same for everyone and
+        name no Account; the browser offers the passkeys it has for this
+        site. The challenge lasts 5 minutes and is answered once, with
+        `/login/passkey`. Requires the CSRF token and a same-origin request.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/LoginForm"
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+      responses:
+        "200":
+          description: The ceremony's options.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasskeyOptions"
+              example:
+                ceremony: 3q2-7wEjRWeJq83v_tz6uQ
+                publicKey:
+                  challenge: 6xJ1m0Zc...
+                  timeout: 300000
+                  rpId: iam.example.com
+                  userVerification: required
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/passkey:
+    post:
+      tags: [Login UI]
+      operationId: loginPasskeySubmit
+      summary: Sign in with a passkey
+      description: |
+        Verifies the passkey, which names the Account, in place of the
+        email and password steps. User verification (PIN, fingerprint, face)
+        is required, the origin must be the issuer's, and the Account must be
+        active. Then as `/login/password`: the IAM Session has `amr` `hwk`
+        (or `swk` for a passkey that can be synced) and `acr`
+        `urn:iam:acr:phr`. A refused passkey shows the first page again with
+        a generic message (422) and is audited as `login.failed`. A signature
+        counter that did not grow is audited as
+        `mfa.passkey_sign_count_regression`; the login goes on.
+        Requires the CSRF token and a same-origin request.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/PasskeyForm"
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              ceremony: 3q2-7wEjRWeJq83v_tz6uQ
+              credential: '{"id":"m5rE...","rawId":"m5rE...","type":"public-key","response":{"clientDataJSON":"eyJ0...","authenticatorData":"SZYN...","signature":"MEUC...","userHandle":"AZN8..."},"clientExtensionResults":{}}'
+      responses:
+        "303":
+          description: Signed in; continue as after `/login/password`.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+              example: https://iam.example.com/oauth/authorize/callback?id=WJb8EfQWlprUH_qo0ADD4w
+            Set-Cookie:
+              schema:
+                type: string
+              example: __Host-iam_session=...; Path=/; Expires=...; HttpOnly; Secure; SameSite=Lax
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
   /login/tenant:
     get:
       tags: [Login UI]
@@ -1049,7 +1148,8 @@ paths:
            was revoked in this Tenant since it authenticated (an admin, its
            Membership, the Client disabled: F10; an authentication done
            since the request began always counts as fresh); enter the
-           password again (`/login/stepup/password`).
+           password again (`/login/stepup/password`), or use a passkey
+           (`/login/stepup/passkey`) if the Account has one.
         2. `mfa_prompt`: the Policy (or `acr_values=urn:iam:acr:mfa`)
            requires a second factor and the session has none, or the
            password was reset and no factor was passed since (then any
@@ -1058,14 +1158,18 @@ paths:
            code (`/login/stepup/totp`) or a recovery code
            (`/login/stepup/recovery`), or where the Policy allows `sms`, a
            code sent to the Account's phone (`/login/stepup/code/send`, then
-           `/login/stepup/code/verify`).
+           `/login/stepup/code/verify`), or where it allows `passkey`, one
+           of the Account's passkeys (`/login/stepup/passkey`).
            `mfa_enroll`: the Account has no allowed second factor; scan
            the QR code (inline SVG of the `otpauth://` URI, with the secret
            for manual entry) and confirm with a code
            (`/login/stepup/enroll`), or where the Policy allows `sms`,
-           confirm a phone with the same two code forms.
-        3. A phishing-resistant factor (passkey) is required: not available
-           yet, so the request ends with `access_denied`.
+           confirm a phone with the same two code forms, or where it allows
+           `passkey`, create one (`/login/stepup/passkey/enroll`).
+        3. The same two steps with a passkey only, when the Policy (or
+           `acr_values=urn:iam:acr:phr`) requires a phishing-resistant
+           factor. The request ends with `access_denied` if the Policy does
+           not allow `passkey`.
         4. `verify_identifier`: an Identifier kind the Policy requires is not
            verified on the Account; add it and confirm it with a code (the
            two code forms).
@@ -1309,6 +1413,163 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/LoginPage"
+        "303":
+          $ref: "#/components/responses/StepUpNext"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/stepup/passkey/options:
+    post:
+      tags: [Login UI]
+      operationId: loginStepUpPasskeyOptions
+      summary: "Step-up: passkey options"
+      description: |
+        Starts the WebAuthn ceremony the current step needs: using one of
+        the Account's passkeys (rules 1, 2 and 3) or creating one (forced
+        enrollment). Called by `/login/static/passkey.js`. The challenge
+        lasts 5 minutes, and is answered once, by the same step of the same
+        sign-in request.
+        Requires the CSRF token, a same-origin request and the IAM Session
+        that recorded the login. A post for a step that is no longer the one
+        needed changes nothing. When the step needs no passkey any more, the answer
+        is `next`, the address to go on at.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/LoginForm"
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+      responses:
+        "200":
+          description: The ceremony's options, or `next`.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/PasskeyOptions"
+                  - $ref: "#/components/schemas/PasskeyNext"
+              examples:
+                next:
+                  summary: The step is done
+                  value:
+                    next: https://iam.example.com/oauth/authorize/callback?id=WJb8EfQWlprUH_qo0ADD4w
+                use:
+                  summary: Use a passkey (`navigator.credentials.get`)
+                  value:
+                    ceremony: 3q2-7wEjRWeJq83v_tz6uQ
+                    publicKey:
+                      challenge: 6xJ1m0Zc...
+                      timeout: 300000
+                      rpId: iam.example.com
+                      allowCredentials:
+                        - type: public-key
+                          id: m5rE...
+                          transports: [internal]
+                      userVerification: preferred
+                create:
+                  summary: Create a passkey (`navigator.credentials.create`)
+                  value:
+                    ceremony: 3q2-7wEjRWeJq83v_tz6uQ
+                    publicKey:
+                      rp: {id: iam.example.com, name: Central IAM}
+                      user: {id: AZN8..., name: ana@example.com, displayName: ana@example.com}
+                      challenge: 6xJ1m0Zc...
+                      pubKeyCredParams:
+                        - {type: public-key, alg: -7}
+                      timeout: 300000
+                      authenticatorSelection: {residentKey: preferred, userVerification: preferred}
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/stepup/passkey:
+    post:
+      tags: [Login UI]
+      operationId: loginStepUpPasskey
+      summary: "Step-up: use a passkey"
+      description: |
+        Rules 1, 2 and 3: verifies one of the Account's passkeys. `hwk` or
+        `swk` is added to the session's `amr` and `acr` becomes
+        `urn:iam:acr:phr`. For rule 1 user verification is required and
+        `auth_time` becomes now, audited as `login.reauthenticated`. Success
+        and failure are audited as `mfa.verified`.
+        Requires the CSRF token, a same-origin request and the IAM Session
+        that recorded the login. A post for a step that is no longer the one
+        needed changes nothing and redirects to `/login/stepup`.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/PasskeyForm"
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              ceremony: 3q2-7wEjRWeJq83v_tz6uQ
+              credential: '{"id":"m5rE...","rawId":"m5rE...","type":"public-key","response":{"clientDataJSON":"eyJ0...","authenticatorData":"SZYN...","signature":"MEUC...","userHandle":"AZN8..."},"clientExtensionResults":{}}'
+      responses:
+        "303":
+          $ref: "#/components/responses/StepUpNext"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/stepup/passkey/enroll:
+    post:
+      tags: [Login UI]
+      operationId: loginStepUpPasskeyEnroll
+      summary: "Step-up: create a passkey"
+      description: |
+        Forced enrollment (rules 2 and 3): stores the new passkey's public
+        key (audited and published as `mfa.enrolled`), which also counts as
+        the session's factor, as in `/login/stepup/passkey`. It issues no
+        recovery codes. `credential` is the answer of
+        `navigator.credentials.create`, with `attestationObject` and
+        `transports` in `response`.
+        Requires the CSRF token, a same-origin request and the IAM Session
+        that recorded the login. A post for a step that is no longer the one
+        needed changes nothing and redirects to `/login/stepup`.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: "#/components/schemas/PasskeyForm"
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              ceremony: 3q2-7wEjRWeJq83v_tz6uQ
+              credential: '{"id":"m5rE...","rawId":"m5rE...","type":"public-key","response":{"clientDataJSON":"eyJ0...","attestationObject":"o2Nm...","transports":["internal"]},"clientExtensionResults":{}}'
+      responses:
         "303":
           $ref: "#/components/responses/StepUpNext"
         "400":
@@ -1788,6 +2049,9 @@ paths:
             text/css:
               schema:
                 type: string
+            text/javascript:
+              schema:
+                type: string
         "404":
           description: No such asset.
 webhooks:
@@ -2123,6 +2387,50 @@ components:
           example: "+251911234567"
         phone_number_verified:
           type: boolean
+    LoginForm:
+      type: object
+      required: [authRequest, csrf]
+      properties:
+        authRequest:
+          type: string
+          description: The sign-in request ID.
+        csrf:
+          type: string
+          description: The page's CSRF token.
+    PasskeyOptions:
+      type: object
+      required: [ceremony, publicKey]
+      properties:
+        ceremony:
+          type: string
+          description: Names the ceremony; sent back with its answer.
+        publicKey:
+          type: object
+          description: |
+            `PublicKeyCredentialRequestOptionsJSON`, or
+            `PublicKeyCredentialCreationOptionsJSON` (the one with `user`)
+            to create a passkey (WebAuthn §5.4, §5.5). Binary values are
+            base64url.
+    PasskeyNext:
+      type: object
+      required: [next]
+      properties:
+        next:
+          type: string
+          format: uri
+          description: Where the browser goes on, in place of a redirect.
+    PasskeyForm:
+      allOf:
+        - $ref: "#/components/schemas/LoginForm"
+        - type: object
+          required: [ceremony, credential]
+          properties:
+            ceremony:
+              type: string
+              description: From the options.
+            credential:
+              type: string
+              description: The browser's answer, a `PublicKeyCredential` as JSON (binary values in base64url).
     LoginIdentifierForm:
       type: object
       required: [authRequest, csrf, identifier]

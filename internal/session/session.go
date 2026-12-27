@@ -260,11 +260,11 @@ func (s *Store) Get(ctx context.Context, id uuid.UUID) (Session, error) {
 	return sess, nil
 }
 
-// Reauthenticate records a fresh password authentication of accountID in
+// Reauthenticate records a fresh password or passkey login of accountID in
 // the session of a cookie token (Step-up rule 1, docs/06 §4): auth_time
 // becomes at. The factors (amr, acr) stay, so the session's Grants in other
 // Tenants keep the level they reached. The caller must have checked the
-// password. record runs in the same transaction (the audit record). The
+// Credential. record runs in the same transaction (the audit record). The
 // cache entry is dropped.
 func (s *Store) Reauthenticate(ctx context.Context, sessionToken string, accountID uuid.UUID, at time.Time, record func(pgx.Tx, Session) error) (Session, error) {
 	var sess Session

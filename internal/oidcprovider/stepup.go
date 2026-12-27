@@ -33,8 +33,8 @@ const (
 	actionStepUpDenied   = "login.step_up_denied"
 )
 
-// stepUpDeniedText describes a Step-up the IAM cannot run (passkeys do not
-// exist yet, or no provider sends the code), or one prompt=none forbids.
+// stepUpDeniedText describes a Step-up the IAM cannot run (e.g. no provider
+// sends the code), or one prompt=none forbids.
 const stepUpDeniedText = "the tenant's policy requires a sign-in step that cannot be completed"
 
 // StepUp is the state of a request waiting for its Step-up: the step the
@@ -246,6 +246,10 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 			return err
 		}
 		in.HasTOTP = n > 0
+		if n, err = q.CountPasskeys(ctx, accountID); err != nil {
+			return err
+		}
+		in.HasPasskey = n > 0
 		factor, err := q.GetSMSFactorPhone(ctx, accountID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err

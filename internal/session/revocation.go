@@ -50,6 +50,7 @@ const EventSecurityNotice = "account.security_notice"
 const (
 	NoticePasswordReset       = "password_reset"
 	NoticeMFAReset            = "mfa_reset"
+	NoticePasskeyAdded        = "passkey_added"
 	NoticeSessionRevoked      = "session_revoked"
 	NoticeAccountDisabled     = "account_disabled"
 	NoticeTenantAccessRevoked = "tenant_access_revoked"
@@ -59,7 +60,7 @@ const (
 
 // Notices lists every notice.
 var Notices = []string{
-	NoticePasswordReset, NoticeMFAReset, NoticeSessionRevoked, NoticeAccountDisabled,
+	NoticePasswordReset, NoticeMFAReset, NoticePasskeyAdded, NoticeSessionRevoked, NoticeAccountDisabled,
 	NoticeTenantAccessRevoked, NoticeMembershipSuspended, NoticeMembershipRemoved,
 }
 

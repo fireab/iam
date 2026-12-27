@@ -183,9 +183,14 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 	}
 	resets := recovery.New(deps)
 	t.Cleanup(resets.Wait)
+	// The test server's host is an IP address, which cannot be an rp.id.
+	passkeys, err := mfa.NewPasskeys(d.Pool, rdb, mfa.PasskeyConfig{RPID: rpID, Origin: srv.URL, Name: "Central IAM"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	login, err := web.NewLogin(web.LoginConfig{
 		Requests: provider, Pool: d.Pool, Passwords: passwords, Recovery: resets, Sessions: sessions,
-		MFA:    factors,
+		MFA: factors, Passkeys: passkeys,
 		Issuer: srv.URL, CSRFKey: csrfKey, Contact: codes, PhoneRegion: "ET",
 		Limits: func() web.LoginLimits {
 			if lim == nil {
@@ -270,6 +275,9 @@ func (b *browser) start(t *testing.T, extra url.Values) string {
 	return loc.Query().Get("authRequest")
 }
 
+// inlineScriptRe finds a script element that is not one of our files.
+var inlineScriptRe = regexp.MustCompile(`<script(>| [^s]| src="[^/]| src="//)`)
+
 var csrfRe = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
 
 func csrfOf(t *testing.T, body string) string {
@@ -321,7 +329,7 @@ func TestLoginEndToEnd(t *testing.T) {
 		page.header.Get("Cache-Control") != "no-store" || page.header.Get("Referrer-Policy") != "same-origin" {
 		t.Errorf("headers: %v", page.header)
 	}
-	if strings.Contains(page.body, "<script") || strings.Contains(page.body, "style=") || strings.Contains(page.body, "<style") {
+	if inlineScriptRe.MatchString(page.body) || strings.Contains(page.body, "style=") || strings.Contains(page.body, "<style") {
 		t.Error("page has inline script or style")
 	}
 

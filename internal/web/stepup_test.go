@@ -258,18 +258,6 @@ func TestStepUpPromptNoneAndACRValues(t *testing.T) {
 	}
 }
 
-// TestStepUpPhishingResistant: only a passkey satisfies it, and passkeys
-// are not available yet, so the login is refused (access_denied).
-func TestStepUpPhishingResistant(t *testing.T) {
-	se := newStepUpEnv(t)
-	se.setPolicy(t, se.beta.ID, `{"mfa": {"required": "phishing_resistant", "allowed_factors": ["passkey"]}}`)
-	b := se.browser(t)
-	_, loc := se.enter(t, b, "beta", nil)
-	if !strings.HasPrefix(loc, redirectURI) || !strings.Contains(loc, "error=access_denied") {
-		t.Fatalf("phishing_resistant without a passkey: %s", loc)
-	}
-}
-
 // TestStepUpPasswordAndReauth covers rule 6 (a password shorter than the
 // Policy's minimum must change) and rule 1 (an old authentication must be
 // repeated).

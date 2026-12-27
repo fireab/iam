@@ -117,10 +117,10 @@ CREATE TABLE webauthn_credentials (
   account_id       uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   credential_id    bytea NOT NULL UNIQUE,
   public_key       bytea NOT NULL,
-  sign_count       bigint NOT NULL DEFAULT 0,
+  sign_count       bigint NOT NULL DEFAULT 0, -- the highest seen
   aaguid           uuid,
-  transports       text[],
-  backup_eligible  boolean,
+  transports       text[] NOT NULL DEFAULT '{}',
+  backup_eligible  boolean NOT NULL,          -- synced (amr swk) or device-bound (hwk)
   label            text,
   last_used_at     timestamptz,
   created_at       timestamptz NOT NULL DEFAULT now()
@@ -658,7 +658,7 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | `rl:{scope}:{key}` | Sliding-window rate-limit counters (IP, Identifier, Client, country) | window |
 | `pol:{tenant}:{client}:{defaults}:{ver}` | Effective policy | 10 min |
 | `cli:{client_id}:{ver}` | Client config | 10 min |
-| `wa:{id}` | WebAuthn ceremony challenge | 5 min |
+| `wa:{id}` | WebAuthn ceremony: challenge, sign-in request, Account and purpose; used once | 5 min |
 | `jwks` | Public JWKS document (published keys; each instance also keeps it in memory) | 1 min |
 
 ## 5. Retention & purge jobs (worker)

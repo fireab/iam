@@ -28,7 +28,11 @@
   <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
   <button type="submit">{{.T.continue}}</button>
 </form>
+{{if .Passkey}}{{template "passkey" .}}{{end}}
 {{else if eq .Step "mfa_prompt"}}
+{{if .Passkey}}{{if .Passkey.Only}}<p>{{.T.passkey_prompt}}</p>
+{{end}}{{template "passkey" .}}
+{{end}}
 {{if .TOTP}}
 <p>{{.T.mfa_intro}}</p>
 <form method="post" action="/login/stepup/totp" novalidate>
@@ -54,8 +58,12 @@
   {{template "code_send" .}}
 </details>
 {{end}}
-{{else}}{{template "code_send" .}}{{end}}
+{{else if .Code}}{{template "code_send" .}}{{end}}
 {{else if eq .Step "mfa_enroll"}}
+{{if .Passkey}}<p>{{.T.passkey_enroll}}</p>
+{{template "passkey" .}}
+{{if not .Passkey.Only}}<p class="alt">{{.T.passkey_or}}</p>{{end}}
+{{end}}
 {{if .TOTP}}
 <p>{{.T.enroll_intro}}</p>
 <div class="qr-box">{{.QR}}</div>
@@ -75,7 +83,7 @@
   {{template "code_send" .}}
 </details>
 {{end}}
-{{else}}
+{{else if .Code}}
 <p>{{.T.enroll_sms_intro}}</p>
 {{template "code_send" .}}
 {{end}}

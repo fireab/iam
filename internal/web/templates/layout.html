@@ -6,10 +6,20 @@
 <meta name="referrer" content="same-origin">
 <title>{{.Title}}</title>
 <link rel="stylesheet" href="/login/static/login.css">
-</head>
+{{if .Passkey}}<script src="/login/static/passkey.js" defer></script>
+{{end}}</head>
 <body>
 <main class="card">
 {{template "content" .}}
 </main>
 </body>
 </html>{{end}}
+{{define "passkey"}}<form method="post" action="{{.Passkey.Action}}" class="passkey" data-options="{{.Passkey.Options}}" hidden>
+  <input type="hidden" name="authRequest" value="{{.AuthRequest}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="ceremony">
+  <input type="hidden" name="credential">
+  <p class="error" role="alert" hidden>{{.T.passkey_failed}}</p>
+  <button type="submit"{{if not .Passkey.Only}} class="secondary"{{end}}>{{.Passkey.Button}}</button>
+</form>
+{{if .Passkey.Only}}<p class="passkey-missing">{{.T.passkey_missing}}</p>{{end}}{{end}}
