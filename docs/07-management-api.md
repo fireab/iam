@@ -46,7 +46,7 @@ REST/JSON at `https://iam.example.com/api/v1`. The contract-first spec is `api/o
 |---|---|
 | `GET/POST /tenants`, `PATCH /tenants/{ten}`, `POST /tenants/{ten}:suspend`, `:restore`, `:delete` | Tenant lifecycle |
 | `POST /tenants/{ten}/members` | Direct Membership assignment (ADR 0005) |
-| `GET /accounts/{acc}`, `POST /accounts/{acc}:disable`, `:enable`, `:reset-mfa`, `:revoke-sessions` | Account support |
+| `GET /accounts/{acc}`, `POST /accounts/{acc}:disable`, `:enable`, `:reset-mfa`, `:revoke-sessions` | Account support (`:reset-mfa` calls `mfa.Service.Reset`, docs/04 F12) |
 | `GET/POST/PATCH /clients` (owner = platform), `PATCH /clients/{cli}/first-party` | Platform Clients |
 | `GET/POST/DELETE /admins` | Platform Admins |
 | `POST /keys:rotate`, `GET /keys` | Signing keys |

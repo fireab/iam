@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/fireab/iam/internal/session"
 )
 
 func TestHTTPAdapter(t *testing.T) {
@@ -57,6 +59,28 @@ func TestHTTPAdapter(t *testing.T) {
 	for _, status = range []int{http.StatusFound, http.StatusUnauthorized, http.StatusInternalServerError} {
 		if err := h.SendSMS(ctx, SMS{To: "+251911234567", Text: "x"}); err == nil || strings.Contains(err.Error(), "+251") {
 			t.Errorf("status %d: %v", status, err)
+		}
+	}
+}
+
+// TestEveryNoticeHasTexts, in every language and channel, and each filled in.
+func TestEveryNoticeHasTexts(t *testing.T) {
+	kinds := map[Kind]any{KindReset: CodeData{Code: "04213312", Minutes: 15}}
+	for _, n := range session.Notices {
+		kinds[NoticeKind(n)] = NoticeData{Reason: "R", Tenant: "Acme"}
+	}
+	for kind, data := range kinds {
+		for _, locale := range []string{"en", "am"} {
+			for _, ch := range []Channel{ChannelEmail, ChannelSMS} {
+				m, ok := DefaultIn(kind, ch, locale)
+				if !ok {
+					t.Errorf("no %s %s text in %s", kind, ch, locale)
+					continue
+				}
+				if _, body, err := m.Render(data); err != nil || body == "" {
+					t.Errorf("%s %s %s: %v", kind, ch, locale, err)
+				}
+			}
 		}
 	}
 }

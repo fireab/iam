@@ -27,10 +27,9 @@ var (
 	ErrTooManyResends = errors.New("identity: too many codes requested; try again later")
 )
 
-// OTP limits (docs/08-security.md §2: 6 digits, 5 wrong attempts then locked,
-// resend throttled; the TTL is redis.OTPTTL).
+// OTP limits (docs/08-security.md §2: 5 wrong attempts then locked, resend
+// throttled).
 const (
-	otpDigits      = 6
 	otpMaxAttempts = 5
 	otpResendAfter = time.Minute
 	otpMaxSends    = 5
@@ -47,7 +46,7 @@ const (
 // Both HMAC keys are derived from the master key, so a Redis dump reveals
 // neither the codes (10^6 candidates are easy to try against a plain hash)
 // nor which Identifiers have entries. Each send extends the entry to
-// redis.OTPTTL; wrong attempts do not. The counters belong to the entry, not
+// its TTL; wrong attempts do not. The counters belong to the entry, not
 // the code, so asking for a new code never buys more guesses: after five
 // wrong attempts the entry is locked until it expires.
 type OTPs struct {
@@ -71,13 +70,27 @@ func NewOTPs(rdb *redis.Client, keyring *crypto.Keyring) (*OTPs, error) {
 }
 
 // TTL is how long a new code stays valid.
-func (o *OTPs) TTL() time.Duration { return redis.OTPTTL }
+func (o *OTPs) TTL(purpose redis.OTPPurpose) time.Duration {
+	if purpose == redis.OTPRecovery {
+		return redis.RecoveryTTL
+	}
+	return redis.OTPTTL
+}
+
+// digits is a code's length. A recovery code alone replaces the password
+// and anyone can ask for one, so it is harder to guess.
+func digits(purpose redis.OTPPurpose) int {
+	if purpose == redis.OTPRecovery {
+		return 8
+	}
+	return 6
+}
 
 // Issue creates a new code for identifier (already normalised) and returns
 // it for delivery; the previous code stops working. It refuses while the
 // entry is locked or the resend throttle applies.
 func (o *OTPs) Issue(ctx context.Context, purpose redis.OTPPurpose, identifier string) (string, error) {
-	code, err := newCode()
+	code, err := newCode(digits(purpose))
 	if err != nil {
 		return "", err
 	}
@@ -121,7 +134,7 @@ func (o *OTPs) send(ctx context.Context, purpose redis.OTPPurpose, identifier st
 		}
 		return func(p goredis.Pipeliner) {
 			p.HSet(ctx, key, "h", hex.EncodeToString(sum), "s", e.sends+1, "t", now.Unix())
-			p.Expire(ctx, key, redis.OTPTTL)
+			p.Expire(ctx, key, o.TTL(purpose))
 		}, nil
 	})
 }
@@ -227,11 +240,12 @@ func (o *OTPs) mac(purpose redis.OTPPurpose, identifier, code string) []byte {
 	return m.Sum(nil)
 }
 
-// newCode returns a uniformly random, zero-padded 6-digit code.
-func newCode() (string, error) {
-	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+// newCode returns a uniformly random, zero-padded code of length digits.
+func newCode(length int) (string, error) {
+	limit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(length)), nil)
+	n, err := rand.Int(rand.Reader, limit)
 	if err != nil {
 		return "", fmt.Errorf("identity: random code: %w", err)
 	}
-	return fmt.Sprintf("%0*d", otpDigits, n.Int64()), nil
+	return fmt.Sprintf("%0*d", length, n.Int64()), nil
 }

@@ -1543,6 +1543,204 @@ paths:
           $ref: "#/components/responses/LoginTooManyRequests"
         "500":
           $ref: "#/components/responses/LoginErrorPage"
+  /login/reset:
+    get:
+      tags: [Login UI]
+      operationId: loginResetPage
+      summary: "Forgot password: the Identifier"
+      description: |
+        The first page of a password reset (docs/04 F12): asks for the email
+        address or phone number to send a code to. Sets the
+        `__Host-iam_csrf` cookie the form tokens are bound to.
+      x-status: implemented
+      security: []
+      parameters:
+        - name: authRequest
+          in: query
+          required: false
+          description: The sign-in request to go back to afterwards. The reset also works without one, or once it has expired.
+          schema:
+            type: string
+          example: WJb8EfQWlprUH_qo0ADD4w
+      responses:
+        "200":
+          $ref: "#/components/responses/LoginPage"
+        "404":
+          $ref: "#/components/responses/PasswordResetUnavailable"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/reset/send:
+    post:
+      tags: [Login UI]
+      operationId: loginResetSend
+      summary: "Forgot password: send a code"
+      description: |
+        Sends an 8-digit code to the Identifier if it is a verified one of an
+        active Account, and shows the form to enter it. The answer, and the time
+        it takes, are the same if it is not (docs/08 §5): sending happens after
+        the answer, and a code that cannot be sent is only logged. No code goes
+        to the phone of the Account's SMS factor.
+
+        A code works for 15 minutes, once. Codes are limited per Identifier,
+        known or not, and per IP (429). 422: a malformed Identifier, or a code
+        was asked for less than a minute ago.
+        Requires the CSRF token and a same-origin request.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [csrf, identifier]
+              properties:
+                authRequest:
+                  type: string
+                  description: The sign-in request to go back to, if any; it may have expired.
+                csrf:
+                  type: string
+                identifier:
+                  type: string
+                  maxLength: 254
+                  description: An email address, or a mobile phone number (E.164, or national in `IAM_PHONE_REGION`).
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              identifier: ana@example.com
+      responses:
+        "200":
+          $ref: "#/components/responses/LoginPage"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "404":
+          $ref: "#/components/responses/PasswordResetUnavailable"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/reset/code:
+    post:
+      tags: [Login UI]
+      operationId: loginResetCode
+      summary: "Forgot password: check the code"
+      description: |
+        Uses up the code and shows the form for the new password, which holds a
+        one-time ticket in its place (15 minutes) and names the length the
+        Account's Tenants ask for. 422: a wrong or expired code, or one for an
+        Identifier no code was sent to. 429: from the fifth wrong code, until it
+        expires.
+        Requires the CSRF token and a same-origin request.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [csrf, identifier, code]
+              properties:
+                authRequest:
+                  type: string
+                  description: The sign-in request to go back to, if any; it may have expired.
+                csrf:
+                  type: string
+                identifier:
+                  type: string
+                  maxLength: 254
+                  description: An email address, or a mobile phone number (E.164, or national in `IAM_PHONE_REGION`).
+                code:
+                  type: string
+                  pattern: "^[0-9 ]{8,11}$"
+                  description: The 8-digit code from the message.
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              identifier: ana@example.com
+              code: "49203917"
+      responses:
+        "200":
+          $ref: "#/components/responses/LoginPage"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "404":
+          $ref: "#/components/responses/PasswordResetUnavailable"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/reset/password:
+    post:
+      tags: [Login UI]
+      operationId: loginResetPassword
+      summary: "Forgot password: the new password"
+      description: |
+        Sets the new password (docs/08 §2: length, breached-password check) and
+        in the same transaction ends every IAM Session of the Account, audits
+        `credential.changed`, publishes it as a webhook event and has the worker
+        notify the Account. It does not sign the user in. At the next sign-in an
+        enrolled second factor must be passed, whatever the Tenant's Policy asks.
+
+        422: a refused password (the ticket still works), or a ticket that is
+        used or expired (the first page again). 503: too many passwords are
+        being hashed right now.
+        Requires the CSRF token and a same-origin request.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [csrf, ticket, new_password, confirm_password]
+              properties:
+                authRequest:
+                  type: string
+                  description: The sign-in request to go back to, if any; it may have expired.
+                csrf:
+                  type: string
+                ticket:
+                  type: string
+                  description: From the form shown for the right code.
+                new_password:
+                  type: string
+                  format: password
+                confirm_password:
+                  type: string
+                  format: password
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              ticket: Zk3v0h1b...
+              new_password: sidist kilo buna bet
+              confirm_password: sidist kilo buna bet
+      responses:
+        "200":
+          $ref: "#/components/responses/LoginPage"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "404":
+          $ref: "#/components/responses/PasswordResetUnavailable"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+        "503":
+          $ref: "#/components/responses/LoginErrorPage"
   /login/logged-out:
     get:
       tags: [Login UI]
@@ -1834,11 +2032,17 @@ components:
               value: https://iam.example.com/oauth/authorize/callback?id=WJb8EfQWlprUH_qo0ADD4w
             accessDenied:
               value: http://localhost:3000/callback?error=access_denied&error_description=the+tenant%27s+policy+requires+a+sign-in+step+that+cannot+be+completed&state=xyz
+    PasswordResetUnavailable:
+      description: Passwords cannot be reset, because no email or SMS provider is configured. An HTML error page.
+      content:
+        text/html:
+          schema:
+            type: string
     LoginTooManyRequests:
       description: |
         Too many sign-in posts from this address, the Identifier is in
-        back-off or locked after failed passwords, or an SMS is over a limit
-        (docs/08 §5). The same
+        back-off or locked after failed passwords, or an SMS or password
+        reset code is over a limit (docs/08 §5). The same
         localized HTML page for known and unknown addresses, saying when to
         try again; retry after `Retry-After` seconds.
       headers:

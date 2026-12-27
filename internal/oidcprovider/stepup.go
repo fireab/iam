@@ -254,7 +254,7 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 		cred, err := q.GetPasswordCredential(ctx, accountID)
 		switch {
 		case err == nil:
-			in.PasswordLength = int(cred.LengthAtSet)
+			in.PasswordLength, in.MFAPending = int(cred.LengthAtSet), cred.MfaPending
 		case !errors.Is(err, pgx.ErrNoRows):
 			return err
 		}

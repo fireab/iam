@@ -89,8 +89,8 @@ func (w world) phone() To {
 	return To{AccountID: w.account, Kind: identity.KindPhone, Value: "+2519112345" + string(rune('0'+n/10)) + string(rune('0'+n%10))}
 }
 
-func (w world) in(budget int) SignIn {
-	return SignIn{TenantID: w.tenant, SMS: &policy.SMS{AllowedCountries: []string{"ET"}, DailyBudget: &budget},
+func (w world) in(budget int) Origin {
+	return Origin{TenantID: w.tenant, SMS: &policy.SMS{AllowedCountries: []string{"ET"}, DailyBudget: &budget},
 		Locale: "en", RemoteIP: uuid.NewString(), By: audit.Actor{Type: audit.ActorAccount, ID: &w.account}}
 }
 
@@ -135,7 +135,7 @@ func TestDailyBudget(t *testing.T) {
 func TestSMSLimits(t *testing.T) {
 	one := ratelimit.Rule{Limit: 1, Window: time.Hour}
 	ctx := context.Background()
-	limited := func(t *testing.T, w world, first, second To, a, b SignIn) {
+	limited := func(t *testing.T, w world, first, second To, a, b Origin) {
 		t.Helper()
 		if err := w.Send(ctx, first, a); err != nil {
 			t.Fatal(err)

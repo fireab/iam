@@ -1,0 +1,7 @@
+Subject: Your access to {{.Tenant}} was suspended
+
+An administrator suspended your access to {{.Tenant}}.
+
+Reason given: {{.Reason}}
+
+If you think this is a mistake, contact support.

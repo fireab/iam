@@ -39,10 +39,7 @@ type PasswordInfo struct {
 
 // Passwords sets and verifies password credentials (docs/08 §2).
 //
-// Ending the Account's other IAM Sessions after a change is driven by the
-// credential.changed outbox event, which the session module consumes once
-// IAM Sessions exist (M3): the change and the event commit together, so the
-// revocation cannot be lost, and it never makes a done change look failed.
+// A change ends the Account's other IAM Sessions in the same transaction.
 type Passwords struct {
 	pool     *db.Pool
 	hasher   *Hasher
@@ -69,10 +66,21 @@ func NewPasswords(pool *db.Pool, hasher *Hasher, breach *BreachCheck, sessions S
 // the credential.changed audit and outbox events in one transaction, which
 // also ends every IAM Session of the Account (docs/04 F10).
 func (p *Passwords) Set(ctx context.Context, accountID uuid.UUID, password string, minLength int, by audit.Actor) error {
-	return p.set(ctx, accountID, password, minLength, uuid.Nil, by)
+	return p.set(ctx, accountID, password, minLength, uuid.Nil, by, nil)
 }
 
-func (p *Passwords) set(ctx context.Context, accountID uuid.UUID, password string, minLength int, keep uuid.UUID, by audit.Actor) error {
+// Reset is Set for an Account that proved control of an Identifier instead
+// of knowing its password (docs/04 F12). An enrolled second factor must
+// then be passed at the next sign-in (mfa_pending), and the Account is told
+// (account.security_notice). claim runs last in the transaction and uses up
+// the proof: its error undoes the reset, and a password refused by the
+// checks leaves the proof usable.
+func (p *Passwords) Reset(ctx context.Context, accountID uuid.UUID, password string, minLength int, by audit.Actor, claim func(context.Context) error) error {
+	return p.set(ctx, accountID, password, minLength, uuid.Nil, by, claim)
+}
+
+// set stores the password; claim is set for a reset only.
+func (p *Passwords) set(ctx context.Context, accountID uuid.UUID, password string, minLength int, keep uuid.UUID, by audit.Actor, claim func(context.Context) error) error {
 	if err := CheckPasswordLength(password, minLength); err != nil {
 		return err
 	}
@@ -91,15 +99,17 @@ func (p *Passwords) set(ctx context.Context, accountID uuid.UUID, password strin
 	if err != nil {
 		return err
 	}
+	reset := claim != nil
 	return p.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if err := q.UpsertPasswordCredential(ctx, dbgen.UpsertPasswordCredentialParams{
 			AccountID: accountID, Hash: hash, LengthAtSet: int32(PasswordLength(password)), // #nosec G115 -- at most maxPasswordLength
+			MfaPending: reset,
 		}); err != nil {
 			return dbErr("store password", err)
 		}
 		if err := record(ctx, tx, by, "credential.changed", "account", accountID, accountID,
-			map[string]any{"credential": credentialPassword}); err != nil {
+			map[string]any{"credential": credentialPassword, "reset": reset}); err != nil {
 			return err
 		}
 		if _, err := events.Publish(ctx, tx, events.Event{Type: "credential.changed", Payload: credentialChanged{
@@ -111,6 +121,12 @@ func (p *Passwords) set(ctx context.Context, accountID uuid.UUID, password strin
 			if _, err := p.sessions.EndAccountSessions(ctx, tx, accountID, keep, session.ReasonPasswordChanged, by); err != nil {
 				return fmt.Errorf("identity: end other sessions: %w", err)
 			}
+		}
+		if reset {
+			if err := session.PublishNotice(ctx, tx, nil, accountID, session.NoticePasswordReset, "", nil); err != nil {
+				return err
+			}
+			return claim(ctx)
 		}
 		return nil
 	})
@@ -132,7 +148,7 @@ func (p *Passwords) Change(ctx context.Context, accountID uuid.UUID, current, ne
 	if !ok {
 		return ErrWrongPassword
 	}
-	return p.set(ctx, accountID, next, minLength, keep, by)
+	return p.set(ctx, accountID, next, minLength, keep, by, nil)
 }
 
 // Verify reports whether password is the Account's password. A wrong

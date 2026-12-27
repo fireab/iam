@@ -38,11 +38,39 @@ func NotifyAccount(ctx context.Context, tx pgx.Tx, tenantID *uuid.UUID, accountI
 	if by.Type != audit.ActorPlatformAdmin {
 		return nil
 	}
-	payload := map[string]any{"account_id": accountID, "notice": notice, "reason": by.Reason}
+	return PublishNotice(ctx, tx, tenantID, accountID, notice, by.Reason, details)
+}
+
+// EventSecurityNotice is a message to an Account about its own security. The
+// worker sends it (internal/notice); it is never a webhook.
+const EventSecurityNotice = "account.security_notice"
+
+// What an Account is told about. Each has its message texts in
+// internal/notify/templates (notice.<name>).
+const (
+	NoticePasswordReset       = "password_reset"
+	NoticeMFAReset            = "mfa_reset"
+	NoticeSessionRevoked      = "session_revoked"
+	NoticeAccountDisabled     = "account_disabled"
+	NoticeTenantAccessRevoked = "tenant_access_revoked"
+	NoticeMembershipSuspended = "membership.suspended" // the membership actions, as audited
+	NoticeMembershipRemoved   = "membership.removed"
+)
+
+// Notices lists every notice.
+var Notices = []string{
+	NoticePasswordReset, NoticeMFAReset, NoticeSessionRevoked, NoticeAccountDisabled,
+	NoticeTenantAccessRevoked, NoticeMembershipSuspended, NoticeMembershipRemoved,
+}
+
+// PublishNotice tells the Account of notice whoever caused it; see
+// NotifyAccount for tenantID.
+func PublishNotice(ctx context.Context, tx pgx.Tx, tenantID *uuid.UUID, accountID uuid.UUID, notice, reason string, details map[string]any) error {
+	payload := map[string]any{"account_id": accountID, "notice": notice, "reason": reason}
 	for k, v := range details {
 		payload[k] = v
 	}
-	if _, err := events.Publish(ctx, tx, events.Event{TenantID: tenantID, Type: "account.security_notice", Payload: payload}); err != nil {
+	if _, err := events.Publish(ctx, tx, events.Event{TenantID: tenantID, Type: EventSecurityNotice, Payload: payload}); err != nil {
 		return fmt.Errorf("session: %w", err)
 	}
 	return nil
@@ -105,7 +133,7 @@ func (s *Store) RevokeInTenant(ctx context.Context, tenantID, accountID uuid.UUI
 		}); err != nil {
 			return fmt.Errorf("session: %w", err)
 		}
-		return NotifyAccount(ctx, tx, &tenantID, accountID, "tenant_access_revoked", by, nil)
+		return NotifyAccount(ctx, tx, &tenantID, accountID, NoticeTenantAccessRevoked, by, nil)
 	})
 	return n, err
 }
@@ -174,7 +202,7 @@ func (s *Store) RevokeSession(ctx context.Context, sessionID uuid.UUID, by audit
 		if err := finishEnd(ctx, tx, accountID, ended, ReasonRevokedByAdmin, by); err != nil {
 			return err
 		}
-		return NotifyAccount(ctx, tx, nil, accountID, "session_revoked", by, map[string]any{"session_id": sessionID})
+		return NotifyAccount(ctx, tx, nil, accountID, NoticeSessionRevoked, by, map[string]any{"session_id": sessionID})
 	})
 	if err != nil {
 		return err

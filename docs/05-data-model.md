@@ -95,6 +95,7 @@ CREATE TABLE password_credentials (
   hash            text NOT NULL,        -- argon2id PHC string
   length_at_set   int  NOT NULL,        -- for Step-up when policy minimum increases
   must_change     boolean NOT NULL DEFAULT false,   -- temp password
+  mfa_pending     boolean NOT NULL DEFAULT false,   -- set by a password reset until a second factor is passed (F12)
   set_at          timestamptz NOT NULL DEFAULT now(),
   CHECK (hash LIKE '$argon2id$%'),
   CHECK (length_at_set > 0)
@@ -652,7 +653,8 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | `ar:{id}` | OIDC AuthRequest (client, redirect, PKCE challenge, nonce, scopes, tenant hint; then the login result and the resolved Active Tenant). The ID is 128 random bits (it travels in the login URL). Completed once; one code per request | 10 min; shortened to the code's 60 s once the code is issued |
 | `code:{sha256}` | SHA-256 of the auth code → AuthRequest ID (session and grant join in later tickets). zitadel/oidc builds the code as AES-GCM of the AuthRequest ID under a key derived from the master key | 60 s, consumed with `GETDEL` |
 | `ses:{sha256 of the cookie token}` | Cached IAM Session (no token in the key or value) | ≤ idle timeout |
-| `otp:{purpose}:{identifier}` (HMAC of the Identifier, and of the Account for a sign-in code) | HMAC of the email/SMS one-time code, wrong-attempt count, send count, last send time (Redis hash) | 10 min from the last send |
+| `otp:{purpose}:{identifier}` (HMAC of the Identifier, and of the Account for a sign-in code) | HMAC of the email/SMS one-time code, wrong-attempt count, send count, last send time (Redis hash) | 10 min from the last send; 15 min for a password reset |
+| `reset:{sha256 of the ticket}` | Account and Identifier (IDs) of a password reset whose code was right (F12) | 15 min, consumed with `GETDEL` |
 | `rl:{scope}:{key}` | Sliding-window rate-limit counters (IP, Identifier, Client, country) | window |
 | `pol:{tenant}:{client}:{defaults}:{ver}` | Effective policy | 10 min |
 | `cli:{client_id}:{ver}` | Client config | 10 min |

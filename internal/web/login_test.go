@@ -31,6 +31,7 @@ import (
 	"github.com/fireab/iam/internal/platform/telemetry"
 	"github.com/fireab/iam/internal/platform/testenv"
 	"github.com/fireab/iam/internal/ratelimit"
+	"github.com/fireab/iam/internal/recovery"
 	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
@@ -47,6 +48,8 @@ const (
 )
 
 type env struct {
+	resets   *recovery.Service
+	contact  *contact.Service
 	mfa      *mfa.Service
 	out      *outbox // what the notification providers were given
 	signer   token.Signer
@@ -66,7 +69,10 @@ type envLimits struct {
 	limiter  *ratelimit.Limiter // nil: built on the test Redis
 	provider oidcprovider.RateLimits
 	login    web.LoginLimits
+	reset    resetLimits
 }
+
+type resetLimits = recovery.Limits
 
 func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *env {
 	t.Helper()
@@ -169,8 +175,15 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		t.Fatal(err)
 	}
 	csrfKey, _ := keyring.DeriveKey(iamcrypto.PurposeLoginCSRF)
+	passwords = identity.NewPasswords(d.Pool, hasher, identity.NewBreachCheck(nil), sessions)
+	deps := recovery.Deps{Pool: d.Pool, Redis: rdb, OTPs: otps, Contact: codes, Passwords: passwords}
+	if lim != nil && lim.reset.PerIP.Limit > 0 {
+		deps.Limiter, deps.Limits = lim.limiter, lim.reset
+	}
+	resets := recovery.New(deps)
+	t.Cleanup(resets.Wait)
 	login, err := web.NewLogin(web.LoginConfig{
-		Requests: provider, Pool: d.Pool, Passwords: identity.NewPasswords(d.Pool, hasher, identity.NewBreachCheck(nil), sessions), Sessions: sessions,
+		Requests: provider, Pool: d.Pool, Passwords: passwords, Recovery: resets, Sessions: sessions,
 		MFA:    factors,
 		Issuer: srv.URL, CSRFKey: csrfKey, Contact: codes, PhoneRegion: "ET",
 		Limits: func() web.LoginLimits {
@@ -187,7 +200,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		Metrics: telemetry.NewMetrics(), Readiness: telemetry.NewReadiness(time.Second),
 		OIDC: provider.Handler(), Login: login.Handler(),
 	})
-	return &env{signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID, out: out, mfa: factors}
+	return &env{signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID, out: out, mfa: factors, resets: resets, contact: codes}
 }
 
 // browser is a client with cookies that does not follow redirects.

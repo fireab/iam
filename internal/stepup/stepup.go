@@ -91,6 +91,9 @@ type Input struct {
 	HasSMS         bool     // SMS factor enabled
 	VerifiedKinds  []string // Identifier kinds with a verified Identifier
 	PasswordLength int      // length at set time; 0: no password
+	// MFAPending: the password was reset and no second factor was passed
+	// since (docs/04 F12).
+	MFAPending bool
 	// OverSessionLimit: this session entering would put the Account above
 	// one of the Policy's session limits (the caller counts each limit in
 	// its own scope, F11).
@@ -134,6 +137,14 @@ func Evaluate(in Input) (Step, bool) {
 		}
 		if idle > 0 && in.LastSeen.Before(in.RequestStart) && in.Now.Sub(in.LastSeen) > idle {
 			return Step{Kind: Reauthenticate, Supported: true}, true
+		}
+	}
+
+	// After a password reset an enrolled factor is passed once, whatever
+	// the Policy asks: the reset proved one Identifier, not the Account.
+	if in.MFAPending {
+		if step, need := proveFactor(in); need {
+			return step, true
 		}
 	}
 
@@ -215,13 +226,21 @@ func mfaStep(in Input, allowed []string) Step {
 	if !totp && !sms {
 		return Step{Kind: MFAEnroll} // passkey only, or no SMS provider
 	}
-	proved := func(methods ...string) bool {
-		return slices.ContainsFunc(methods, func(m string) bool { return slices.Contains(in.AMR, m) })
-	}
-	if (in.HasTOTP || in.HasSMS) && !proved(token.AMRTOTP, token.AMRRecoveryCode, token.AMRSMS) {
-		return Step{Kind: MFAPrompt, Supported: in.HasTOTP || in.SendsSMS, TOTP: in.HasTOTP, SMS: in.HasSMS && in.SendsSMS}
+	if step, need := proveFactor(in); need {
+		return step
 	}
 	return Step{Kind: MFAEnroll, Supported: true, TOTP: totp, SMS: sms}
+}
+
+// proveFactor prompts for any factor the Account has, allowed by the Policy
+// or not, unless the session passed one or there is none.
+func proveFactor(in Input) (Step, bool) {
+	passed := slices.ContainsFunc([]string{token.AMRTOTP, token.AMRRecoveryCode, token.AMRSMS},
+		func(m string) bool { return slices.Contains(in.AMR, m) })
+	if passed || (!in.HasTOTP && !in.HasSMS) {
+		return Step{}, false
+	}
+	return Step{Kind: MFAPrompt, Supported: in.HasTOTP || in.SendsSMS, TOTP: in.HasTOTP, SMS: in.HasSMS && in.SendsSMS}, true
 }
 
 var mfaRank = map[policy.MFALevel]int{policy.MFANone: 0, policy.MFAAny: 1, policy.MFAPhishingResistant: 2}

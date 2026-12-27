@@ -1,0 +1,9 @@
+Subject: Reset your password
+
+Your password reset code is:
+
+    {{.Code}}
+
+Enter it on the page where you asked for it. It expires in {{.Minutes}} minutes and can be used once.
+
+If you did not ask for it, ignore this email: your password stays as it is. Never give this code to anyone.

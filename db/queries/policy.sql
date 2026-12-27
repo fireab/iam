@@ -1,6 +1,9 @@
 -- name: GetTenantPolicyForUpdate :one
 SELECT policy, version FROM tenant_policies WHERE tenant_id = @tenant_id FOR UPDATE;
 
+-- name: GetTenantPolicy :one
+SELECT policy FROM tenant_policies WHERE tenant_id = @tenant_id;
+
 -- name: UpdateTenantPolicy :one
 UPDATE tenant_policies
 SET policy = @policy, version = version + 1, updated_by = sqlc.narg(updated_by), updated_at = now()

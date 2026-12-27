@@ -255,7 +255,7 @@ Details (decided in 123ru7v3cj1):
   - `tenancy.SuspendMember` and `RemoveMember` revoke the Tenant's Grants. Suspending a suspended Membership writes nothing.
   - `identity.DisableAccount` ends every session.
   - `clients.SetEnablement` (disabling) revokes the Client's Grants in the Tenant.
-- **Platform Admin.** Every one of these actions by a Platform Admin needs a reason (`session.RequireReason` refuses it before any work, and the audit log refuses it too). The Account is told through the outbox (`account.security_notice`, with the admin's reason). It will be mailed once the Notifier is wired into the worker. `RevokeSession` is for Platform Admins only.
+- **Platform Admin.** Every one of these actions by a Platform Admin needs a reason (`session.RequireReason` refuses it before any work, and the audit log refuses it too). The Account is told through the outbox (`account.security_notice`, with the admin's reason), which the worker mails (F12). `RevokeSession` is for Platform Admins only.
 - **Coming back.** A session cut off in one Tenant (by an admin, its Membership or the Client being disabled) keeps its IAM Session. To enter that Tenant again, with any Client, it must authenticate again since the latest such revocation there (Step-up rule 1). The Grant is then renewed, so a stolen session cookie alone does not get back in. A suspended Membership or a disabled Client still blocks it until it is reactivated.
 - **Cache.** Ended sessions leave the lookup cache when they end. A trigger running in its caller's transaction drops them before that transaction commits, so a lookup in between can cache the old state for at most the cache's one minute.
 
@@ -273,11 +273,22 @@ Details (scope, locking, what counts as new, signing in again after an eviction)
 
 ## F12. Password reset and account recovery
 
-1. "Forgot password": enter an Identifier. The response is always "if it exists, we sent a code".
-2. A link or code is sent to the verified email or phone (single use, 15–30 min).
+1. "Forgot password": enter an Identifier. The response is always "if it belongs to an account, we sent it a code".
+2. A code is sent to the verified email or phone (single use, 15 min).
 3. The user sets a new password (breached-password check, Policy length) → revoke all IAM Sessions → audit + notification.
 4. If MFA is enrolled, it must still be passed after the reset (a recovery code is accepted).
 5. Lost MFA and no recovery codes: an **admin-assisted reset** by a Platform Admin, with a reason, audit and notification to the Account. The user then re-enrolls at next login.
+
+Details (decided in 123ru7v3cj6, `internal/recovery`):
+
+- **Pages.** `/login/reset` asks for the Identifier, `/login/reset/send` sends the code, `/login/reset/code` checks it and `/login/reset/password` sets the password. They return to the sign-in request they were opened from, but also work without one: it lasts 10 minutes, less than a slow email may take. The reset does not sign the user in.
+- **Code, not link.** A code cannot be used up by a mail scanner that opens links, and stays in the browser that asked. It has 8 digits, because anyone can ask for one and it alone replaces the password.
+- **Same answer for everyone.** A code is made, throttled and checked for every well-formed Identifier. Finding the Account and sending happen after the answer, so neither the page nor its time tells whether an Account exists. A code that cannot be sent is only logged. The audit record of a wrong code (`password.reset_failed`) names no Account.
+- **Who gets a code.** A verified Identifier of an active Account, except the phone of its SMS factor: that phone would be both the reset and the second factor. An SMS is paid by the first Tenant (by slug) where the Account is an active Member and whose Policy sends to that country; without one, no SMS is sent.
+- **New password.** A right code is exchanged for a one-time ticket (15 min), so a refused password does not cost a new code. The minimum length is the longest any of the Account's Tenants asks. Setting it uses up the ticket, ends every IAM Session, and writes `credential.changed` and the notice, in one transaction. It also lifts the failed-password lock of the Identifier used.
+- **MFA after a reset.** `password_credentials.mfa_pending` makes the Step-up ask for a factor the Account has, whatever the Tenant's Policy asks, until one is passed. A Tenant that cannot send the code of an Account's only factor (SMS) refuses the login meanwhile.
+- **Admin-assisted reset.** `mfa.Service.Reset` does it. Its endpoint, `POST /api/v1/platform/accounts/{acc}:reset-mfa`, comes with the Management API (M5): Platform Admins cannot sign in to an API before that.
+- **Notices.** The worker sends `account.security_notice` (`internal/notice`) to the Account's verified email in its language, or by SMS when it has only a phone.
 
 ---
 

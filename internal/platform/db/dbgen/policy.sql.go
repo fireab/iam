@@ -109,6 +109,17 @@ func (q *Queries) GetPolicyVersions(ctx context.Context, arg GetPolicyVersionsPa
 	return i, err
 }
 
+const getTenantPolicy = `-- name: GetTenantPolicy :one
+SELECT policy FROM tenant_policies WHERE tenant_id = $1
+`
+
+func (q *Queries) GetTenantPolicy(ctx context.Context, tenantID uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getTenantPolicy, tenantID)
+	var policy []byte
+	err := row.Scan(&policy)
+	return policy, err
+}
+
 const getTenantPolicyForUpdate = `-- name: GetTenantPolicyForUpdate :one
 SELECT policy, version FROM tenant_policies WHERE tenant_id = $1 FOR UPDATE
 `

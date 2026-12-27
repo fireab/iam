@@ -9,6 +9,7 @@ import (
 
 	"github.com/fireab/iam/internal/backchannel"
 	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/notice"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbtest"
 )
@@ -132,7 +133,7 @@ func TestWorkerAcknowledgesEventsWithoutConsumers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newDispatcher(d.Pool, backchannel.New(d.Pool, nil, "https://iam.test")).DispatchOnce(ctx); err != nil {
+	if _, err := newDispatcher(d.Pool, backchannel.New(d.Pool, nil, "https://iam.test"), notice.New(d.Pool, nil)).DispatchOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {

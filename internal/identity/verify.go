@@ -69,7 +69,7 @@ func (v *EmailVerification) Send(ctx context.Context, rawEmail string) error {
 	if err != nil {
 		return err
 	}
-	subject, body, err := text.Render(notify.CodeData{Code: code, Minutes: int(v.otps.TTL().Minutes())})
+	subject, body, err := text.Render(notify.CodeData{Code: code, Minutes: int(v.otps.TTL(redis.OTPVerify).Minutes())})
 	if err != nil {
 		return err
 	}
@@ -88,7 +88,7 @@ func (v *EmailVerification) Send(ctx context.Context, rawEmail string) error {
 // too many wrong attempts).
 func (v *EmailVerification) Verify(ctx context.Context, rawEmail, code string, by audit.Actor) (Identifier, error) {
 	email, err := NormalizeEmail(rawEmail)
-	if err != nil || len(code) != otpDigits {
+	if err != nil || len(code) != digits(redis.OTPVerify) {
 		return Identifier{}, ErrCodeInvalid
 	}
 	var out Identifier

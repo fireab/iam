@@ -94,6 +94,13 @@ var texts = map[string]string{ // #nosec G101 -- message IDs, not credentials
 	"verify_email_intro": "login.verify.email_intro",
 	"login_phone_intro":  "login.verify.phone_login",
 	"login_email_intro":  "login.verify.email_login",
+	"reset_link":         "login.reset.link",
+	"reset_title":        "login.reset.title",
+	"reset_intro":        "login.reset.intro",
+	"reset_nothing":      "login.reset.nothing",
+	"reset_done":         "login.reset.done",
+	"reset_done_return":  "login.reset.done_return",
+	"reset_back":         "login.reset.back",
 }
 
 // translate returns the template strings in the localizer's language.

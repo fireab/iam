@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -25,6 +24,7 @@ import (
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/ratelimit"
+	"github.com/fireab/iam/internal/tenancy"
 )
 
 // ActionSMSSent audits each SMS about to be handed to the gateway, on the Tenant's
@@ -61,12 +61,14 @@ type Service struct {
 	notifier notify.Notifier
 	limiter  *ratelimit.Limiter
 	limits   Limits
+	policies *policy.Resolver
 	sms      *prometheus.CounterVec
 }
 
 // New returns the service. A nil limiter sets no platform limits (tests).
 func New(pool *db.Pool, otps *identity.OTPs, notifier notify.Notifier, limiter *ratelimit.Limiter, limits Limits) *Service {
 	return &Service{pool: pool, otps: otps, notifier: notifier, limiter: limiter, limits: limits,
+		policies: policy.NewResolver(pool, nil),
 		sms: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "iam_sms_total",
 			Help: "One-time code SMS by country and result: sent, failed, or why it was refused (country, number, account, ip, country_rate, budget).",
@@ -110,37 +112,32 @@ type To struct {
 // Account's wrong guesses do not lock another out.
 func (t To) subject() string { return t.Value + "|" + t.AccountID.String() }
 
-// SignIn is the sign-in a code is sent in: the Tenant being entered pays
-// for its SMS under its Policy.
-type SignIn struct {
+// Origin is what a message is sent for. A Tenant pays for its SMS under its
+// Policy: the one being entered, or outside a sign-in one of the Account's
+// (Payer). Email needs none.
+type Origin struct {
 	TenantID uuid.UUID
 	SMS      *policy.SMS // the Tenant's effective sms settings
 	Locale   string
-	RemoteIP string // the rate limit's subject (ratelimit.PeerIP)
-	By       audit.Actor
+	RemoteIP string // the rate limit's subject (ratelimit.PeerIP); empty in the worker
+	// SignedOut: whoever asks has not entered a password (see admit).
+	SignedOut bool
+	By        audit.Actor
 }
 
 // Send sends a new code; the previous one stops working. The checks go from
 // free to costly, and the Tenant's budget is counted last, so refused
 // attempts never use it up. A message the gateway fails to take stays
 // counted: it may have been charged.
-func (s *Service) Send(ctx context.Context, to To, c SignIn) error {
-	if !s.Sends(to.Kind) {
-		return ErrUnavailable
-	}
-	country := ""
-	if to.Kind == identity.KindPhone {
-		country = identity.PhoneCountry(to.Value)
-		if c.SMS == nil || !slices.Contains(c.SMS.AllowedCountries, country) {
-			s.sms.WithLabelValues("country", country).Inc()
-			return ErrCountry
-		}
+func (s *Service) Send(ctx context.Context, to To, c Origin) error {
+	if err := s.reachable(to, c); err != nil {
+		return err
 	}
 	code, err := s.otps.Issue(ctx, redis.OTPLogin, to.subject())
 	if err != nil {
 		return err
 	}
-	if err := s.deliver(ctx, to, country, c, notify.CodeData{Code: code, Minutes: int(s.otps.TTL().Minutes())}); err != nil {
+	if err := s.deliver(ctx, to, c, notify.KindCode, notify.CodeData{Code: code, Minutes: int(s.otps.TTL(redis.OTPLogin).Minutes())}); err != nil {
 		// Not sent: the user must not be told to look for it. Counted all
 		// the same, so failing sends cannot be repeated without end.
 		if werr := s.otps.Withdraw(context.WithoutCancel(ctx), redis.OTPLogin, to.subject()); werr != nil {
@@ -151,15 +148,77 @@ func (s *Service) Send(ctx context.Context, to To, c SignIn) error {
 	return nil
 }
 
+// Message sends a message that is not one of Send's codes, under the same
+// limits and budget.
+func (s *Service) Message(ctx context.Context, to To, c Origin, kind notify.Kind, data any) error {
+	if err := s.reachable(to, c); err != nil {
+		return err
+	}
+	return s.deliver(ctx, to, c, kind, data)
+}
+
+// reachable reports, before anything is spent, whether the IAM and the
+// Tenant send to this address at all.
+func (s *Service) reachable(to To, c Origin) error {
+	if !s.Sends(to.Kind) {
+		return ErrUnavailable
+	}
+	if to.Kind != identity.KindPhone {
+		return nil
+	}
+	if country := identity.PhoneCountry(to.Value); !c.SMS.Reaches(country) {
+		s.sms.WithLabelValues("country", country).Inc()
+		return ErrCountry
+	}
+	return nil
+}
+
+// Payer fills in the Tenant that pays for an SMS to the Account outside a
+// sign-in: the first one, by slug, where it is an active Member and whose
+// Policy sends SMS to the number's country. ErrCountry if there is none.
+func (s *Service) Payer(ctx context.Context, to To, c Origin) (Origin, error) {
+	tenants, err := ActiveTenants(ctx, s.pool, to.AccountID)
+	if err != nil {
+		return c, err
+	}
+	country := identity.PhoneCountry(to.Value)
+	for _, id := range tenants {
+		p, err := s.policies.Tenant(ctx, id)
+		if err != nil {
+			return c, fmt.Errorf("contact: %w", err)
+		}
+		if p.SMS.On() && p.SMS.Reaches(country) {
+			c.TenantID, c.SMS = id, p.SMS
+			return c, nil
+		}
+	}
+	return c, ErrCountry
+}
+
+// ActiveTenants are the active Tenants an Account is an active Member of.
+func ActiveTenants(ctx context.Context, pool *db.Pool, accountID uuid.UUID) ([]uuid.UUID, error) {
+	var out []uuid.UUID
+	err := pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		ms, err := tenancy.AccountMemberships(ctx, tx, accountID)
+		for _, m := range ms {
+			if m.MembershipStatus == tenancy.MembershipActive && m.TenantStatus == string(dbgen.TenantStatusActive) {
+				out = append(out, m.Tenant.ID)
+			}
+		}
+		return err
+	})
+	return out, err
+}
+
 // deliver renders the message and hands it to the provider, an SMS only
 // once admitted.
-func (s *Service) deliver(ctx context.Context, to To, country string, c SignIn, data notify.CodeData) error {
+func (s *Service) deliver(ctx context.Context, to To, c Origin, kind notify.Kind, data any) error {
 	if to.Kind != identity.KindPhone {
 		// Not to flood other people's mailboxes from one Account.
-		if err := s.allow(ctx, redis.RateLimitIdentifier, "email", to.AccountID.String(), s.limits.PerNumber); err != nil {
+		if err := s.allow(ctx, redis.RateLimitIdentifier, "email_"+string(kind), to.AccountID.String(), s.limits.PerNumber); err != nil {
 			return err
 		}
-		subject, body, err := s.text(ctx, c, notify.ChannelEmail, data)
+		subject, body, err := s.text(ctx, c, kind, notify.ChannelEmail, data)
 		if err != nil {
 			return err
 		}
@@ -168,7 +227,8 @@ func (s *Service) deliver(ctx context.Context, to To, country string, c SignIn, 
 		}
 		return nil
 	}
-	_, body, err := s.text(ctx, c, notify.ChannelSMS, data)
+	country := identity.PhoneCountry(to.Value)
+	_, body, err := s.text(ctx, c, kind, notify.ChannelSMS, data)
 	if err != nil {
 		return err
 	}
@@ -186,7 +246,15 @@ func (s *Service) deliver(ctx context.Context, to To, country string, c SignIn, 
 // admit applies the platform's limits and then takes one SMS from the
 // Tenant's budget, auditing it in the same transaction. Unlike the sign-in
 // limits these fail closed: without Redis nothing is sent.
-func (s *Service) admit(ctx context.Context, to To, country string, c SignIn) error {
+func (s *Service) admit(ctx context.Context, to To, country string, c Origin) error {
+	// Whoever is not signed in has limits of their own, so that asking for
+	// someone's reset codes does not use up that person's sign-in codes.
+	// The country limit is shared, but they reach only half of it.
+	perCountry, name := s.limits.PerCountry, "sms"
+	if c.SignedOut {
+		name = "sms_signed_out"
+		perCountry.Limit = (perCountry.Limit + 1) / 2
+	}
 	for _, l := range []struct {
 		result  string
 		scope   redis.RateLimitScope
@@ -196,9 +264,16 @@ func (s *Service) admit(ctx context.Context, to To, country string, c SignIn) er
 		{"number", redis.RateLimitIdentifier, s.otps.Pseudonym(to.Value), s.limits.PerNumber},
 		{"account", redis.RateLimitIdentifier, to.AccountID.String(), s.limits.PerNumber},
 		{"ip", redis.RateLimitIP, c.RemoteIP, s.limits.PerIP},
-		{"country_rate", redis.RateLimitCountry, country, s.limits.PerCountry},
+		{"country_rate", redis.RateLimitCountry, country, perCountry},
 	} {
-		if err := s.allow(ctx, l.scope, "sms", l.subject, l.rule); err != nil {
+		if l.scope == redis.RateLimitIP && l.subject == "" {
+			continue
+		}
+		n := name
+		if l.scope == redis.RateLimitCountry {
+			n = "sms"
+		}
+		if err := s.allow(ctx, l.scope, n, l.subject, l.rule); err != nil {
 			var limited *LimitedError
 			if errors.As(err, &limited) {
 				s.sms.WithLabelValues(l.result, country).Inc()
@@ -259,16 +334,19 @@ func (s *Service) Check(ctx context.Context, to To, code string) error {
 // text is the Tenant's own text for the locale if it has one, else the
 // platform's. A Tenant text that cannot be used is logged and skipped: a
 // bad template must not lock a Tenant's Members out.
-func (s *Service) text(ctx context.Context, c SignIn, ch notify.Channel, data notify.CodeData) (subject, body string, err error) {
+func (s *Service) text(ctx context.Context, c Origin, kind notify.Kind, ch notify.Channel, data any) (subject, body string, err error) {
 	for _, locale := range notify.Locales(c.Locale) {
 		var row dbgen.GetNotificationTemplateRow
-		err := s.pool.InTenantTx(ctx, c.TenantID, func(tx pgx.Tx) error {
-			var err error
-			row, err = dbgen.New(tx).GetNotificationTemplate(ctx, dbgen.GetNotificationTemplateParams{
-				TenantID: c.TenantID, Kind: string(notify.KindCode), Channel: string(ch), Locale: locale,
+		err := pgx.ErrNoRows
+		if c.TenantID != uuid.Nil {
+			err = s.pool.InTenantTx(ctx, c.TenantID, func(tx pgx.Tx) error {
+				var err error
+				row, err = dbgen.New(tx).GetNotificationTemplate(ctx, dbgen.GetNotificationTemplateParams{
+					TenantID: c.TenantID, Kind: string(kind), Channel: string(ch), Locale: locale,
+				})
+				return err
 			})
-			return err
-		})
+		}
 		if err == nil {
 			subject, body, err = notify.Message{Subject: row.Subject.String, Body: row.Body}.Render(data)
 			if err == nil && ch == notify.ChannelSMS && utf8.RuneCountInString(body) > maxSMSLength {
@@ -283,7 +361,7 @@ func (s *Service) text(ctx context.Context, c SignIn, ch notify.Channel, data no
 		}
 		// The platform's text in the user's language comes before the
 		// Tenant's in another one.
-		if m, ok := notify.DefaultIn(notify.KindCode, ch, locale); ok {
+		if m, ok := notify.DefaultIn(kind, ch, locale); ok {
 			return m.Render(data)
 		}
 	}

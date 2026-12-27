@@ -1,0 +1,7 @@
+Subject: Your access to {{.Tenant}} was removed
+
+An administrator removed you from {{.Tenant}}.
+
+Reason given: {{.Reason}}
+
+If you think this is a mistake, contact support.

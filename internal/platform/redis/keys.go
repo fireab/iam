@@ -18,6 +18,7 @@ const (
 	AuthRequestTTL = 10 * time.Minute
 	CodeTTL        = 60 * time.Second
 	OTPTTL         = 10 * time.Minute // from the last send (docs/08 §2: 5–15 min)
+	RecoveryTTL    = 15 * time.Minute // a password reset code, and then its ticket (docs/04 F12)
 	PolicyTTL      = 10 * time.Minute
 	ClientTTL      = 10 * time.Minute
 	WebAuthnTTL    = 5 * time.Minute
@@ -52,6 +53,12 @@ const (
 // Identifier nor a guess of it can be checked against a key listing.
 func OTPKey(purpose OTPPurpose, pseudonym []byte) string {
 	return Prefix + "otp:" + string(purpose) + ":" + hex.EncodeToString(pseudonym)
+}
+
+// ResetTicketKey holds a password reset whose code was right, by the SHA-256
+// of the browser's ticket. Consume with GETDEL.
+func ResetTicketKey(ticketSHA256 []byte) string {
+	return Prefix + "reset:" + hex.EncodeToString(ticketSHA256)
 }
 
 // RateLimitScope is what a rate limit counts. Only these values build keys.
