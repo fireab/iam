@@ -63,6 +63,7 @@ type authRequest struct {
 	AuthTime  time.Time `json:"auth_time,omitzero"`
 	AMR       []string  `json:"amr,omitempty"`
 	ACR       string    `json:"acr,omitempty"`
+	LoginKind string    `json:"login_kind,omitempty"` // of a new login; a session's is on its row
 
 	// TenantID is the Active Tenant, set once resolved after the login
 	// (docs/03 §5); the Grant and the tokens belong to it.
@@ -147,6 +148,8 @@ type Login struct {
 	AuthTime  time.Time
 	AMR       []string // e.g. ["pwd"]
 	ACR       string
+	// LoginKind is the Identifier kind a new login signed in with.
+	LoginKind string
 	// Actor is who signed in (IP, user agent) for the audit records.
 	Actor audit.Actor
 	// NewSession: the login signed in afresh, and its IAM Session is
@@ -216,6 +219,7 @@ func (s *authRequests) complete(ctx context.Context, id string, l Login) (*authR
 			return 0, errAlreadyCompleted
 		}
 		ar.Subject, ar.SessionID, ar.AuthTime, ar.AMR, ar.ACR = l.Subject, l.SessionID, l.AuthTime, l.AMR, l.ACR
+		ar.LoginKind = l.LoginKind
 		out = *ar
 		return remaining, nil
 	})

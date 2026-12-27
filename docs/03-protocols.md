@@ -118,7 +118,7 @@ Details (decided in 123ru7v3k75):
 | `openid` | ID token, `sub` |
 | `profile` | `name`, `given_name`, `family_name`, `locale`, `picture`, `updated_at` |
 | `email` | `email`, `email_verified` (the primary email Identifier) |
-| `phone` | `phone_number`, `phone_number_verified` |
+| `phone` | `phone_number` (E.164), `phone_number_verified` (the primary phone Identifier) |
 | `offline_access` | A refresh token |
 | `roles` | `roles`, `permissions` for the requested audience |
 | `tenant:attributes` | Tenant Attributes mapped by the Client's Claim Mapping |

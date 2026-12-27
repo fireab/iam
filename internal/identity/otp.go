@@ -95,6 +95,18 @@ func (o *OTPs) Throttle(ctx context.Context, purpose redis.OTPPurpose, identifie
 	return o.send(ctx, purpose, identifier, nil)
 }
 
+// Withdraw drops a code that could not be delivered and lets a new one be
+// asked for at once. The counters stay.
+func (o *OTPs) Withdraw(ctx context.Context, purpose redis.OTPPurpose, identifier string) error {
+	key := o.key(purpose, identifier)
+	return o.update(ctx, key, func(e otpEntry) (func(goredis.Pipeliner), error) {
+		if !e.exists {
+			return nil, nil
+		}
+		return func(p goredis.Pipeliner) { p.HSet(ctx, key, "h", "", "t", 0) }, nil
+	})
+}
+
 func (o *OTPs) send(ctx context.Context, purpose redis.OTPPurpose, identifier string, sum []byte) error {
 	key := o.key(purpose, identifier)
 	return o.update(ctx, key, func(e otpEntry) (func(goredis.Pipeliner), error) {
@@ -189,9 +201,18 @@ func (o *OTPs) update(ctx context.Context, key string, fn func(otpEntry) (func(g
 
 // key is the entry's Redis key: the Identifier appears only as an HMAC.
 func (o *OTPs) key(purpose redis.OTPPurpose, identifier string) string {
+	return redis.OTPKey(purpose, o.pseudonym(identifier))
+}
+
+func (o *OTPs) pseudonym(identifier string) []byte {
 	m := hmac.New(sha256.New, o.idKey)
 	m.Write([]byte(identifier))
-	return redis.OTPKey(purpose, m.Sum(nil))
+	return m.Sum(nil)
+}
+
+// Pseudonym is the keyed hash that stands for an Identifier in Redis.
+func (o *OTPs) Pseudonym(identifier string) string {
+	return hex.EncodeToString(o.pseudonym(identifier))
 }
 
 // mac binds the code to its purpose and Identifier, so a code issued for one

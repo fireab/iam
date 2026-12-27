@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"time"
@@ -24,11 +25,27 @@ type Email struct {
 	Text    string
 }
 
-// Notifier delivers notifications (docs/09-tech-stack.md). Email only for
-// now: SMTP (Mailpit in dev); a transactional API adapter and SMS arrive
-// later.
-type Notifier interface {
+// SMS is one text message to one phone number (E.164).
+type SMS struct {
+	To   string
+	Text string
+}
+
+// EmailSender delivers email: SMTP, or HTTP for a transactional email API.
+type EmailSender interface {
 	SendEmail(ctx context.Context, e Email) error
+}
+
+// SMSSender delivers SMS: HTTP for a gateway or aggregator, SMSSink in dev.
+type SMSSender interface {
+	SendSMS(ctx context.Context, m SMS) error
+}
+
+// Notifier is the configured providers (docs/09-tech-stack.md). A nil one
+// means the IAM cannot send on that channel.
+type Notifier struct {
+	Email EmailSender
+	SMS   SMSSender
 }
 
 // SMTPConfig configures the SMTP adapter.
@@ -131,20 +148,20 @@ func (s *SMTP) SendEmail(ctx context.Context, e Email) error {
 		}
 	}
 	if err := c.Mail(s.from.Address); err != nil {
-		return fmt.Errorf("notify: smtp MAIL FROM: %w", err)
+		return fmt.Errorf("notify: smtp MAIL FROM: %w", withoutReply(err))
 	}
 	if err := c.Rcpt(to.Address); err != nil {
-		return fmt.Errorf("notify: smtp RCPT TO: %w", err)
+		return fmt.Errorf("notify: smtp RCPT TO: %w", withoutReply(err))
 	}
 	w, err := c.Data()
 	if err != nil {
-		return fmt.Errorf("notify: smtp DATA: %w", err)
+		return fmt.Errorf("notify: smtp DATA: %w", withoutReply(err))
 	}
 	if _, err := w.Write(msg); err != nil {
 		return fmt.Errorf("notify: smtp write: %w", err)
 	}
 	if err := w.Close(); err != nil {
-		return fmt.Errorf("notify: smtp end of data: %w", err)
+		return fmt.Errorf("notify: smtp end of data: %w", withoutReply(err))
 	}
 	return c.Quit()
 }
@@ -178,4 +195,14 @@ func (s *SMTP) message(to *mail.Address, e Email) ([]byte, error) {
 		return nil, err
 	}
 	return []byte(b.String()), nil
+}
+
+// withoutReply keeps the code of a server's refusal but not its text, which
+// often repeats the recipient's address and would end up in the logs.
+func withoutReply(err error) error {
+	var reply *textproto.Error
+	if errors.As(err, &reply) {
+		return fmt.Errorf("server answered %d", reply.Code)
+	}
+	return err
 }

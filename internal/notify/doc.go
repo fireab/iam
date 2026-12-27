@@ -1,2 +1,2 @@
-// Package notify owns the Notifier interface, email/SMS adapters and per-Tenant templates.
+// Package notify owns the Notifier (the configured providers), the email and SMS adapters and the message templates.
 package notify

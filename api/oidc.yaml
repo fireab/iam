@@ -81,7 +81,7 @@ paths:
                 code_challenge_methods_supported: [S256]
                 token_endpoint_auth_methods_supported: [none, client_secret_basic, client_secret_post, private_key_jwt]
                 id_token_signing_alg_values_supported: [ES256]
-                scopes_supported: [openid, profile, email, offline_access]
+                scopes_supported: [openid, profile, email, phone, offline_access]
                 subject_types_supported: [public]
                 request_parameter_supported: false
                 request_uri_parameter_supported: false
@@ -460,9 +460,10 @@ paths:
         `Cache-Control: no-store`. Claims follow the token's scopes: `profile` →
         `name`, `given_name`, `family_name`, `locale`, `picture`,
         `updated_at`; `email` → `email`, `email_verified` (the primary email
-        Identifier). `tenant_id` is always present: the access token's
-        Tenant (a token without one is refused). Phone claims arrive in M3,
-        Tenant attributes in M4.
+        Identifier); `phone` → `phone_number` (E.164),
+        `phone_number_verified` (the primary phone Identifier, if any).
+        `tenant_id` is always present: the access token's Tenant (a token
+        without one is refused). Tenant attributes arrive in M4.
       x-status: implemented
       security:
         - bearer: []
@@ -835,8 +836,9 @@ paths:
       operationId: loginIdentifierSubmit
       summary: Sign-in, step 1 submit
       description: |
-        Validates the address format only and shows the password page. The
-        page is the same whether or not an Account has the address (docs/08
+        Takes an email address or a phone number (E.164, or national in
+        `IAM_PHONE_REGION`), validates its format only and shows the password
+        page. The page is the same whether or not an Account has it (docs/08
         §5). Requires the CSRF token and a same-origin request (`Origin`, or
         `Sec-Fetch-Site: same-origin`).
       x-status: implemented
@@ -868,7 +870,8 @@ paths:
       operationId: loginPasswordSubmit
       summary: Sign-in, step 2 submit
       description: |
-        Checks the password. Unknown addresses, inactive Accounts and wrong
+        Checks the password for a verified email or phone Identifier.
+        Unknown or unverified Identifiers, inactive Accounts and wrong
         passwords cost the same (one credential read, one argon2id hash) and
         get the same page with a generic error (200). On success: an IAM
         Session is created (`__Host-iam_session` cookie: Secure, HttpOnly,
@@ -1050,17 +1053,24 @@ paths:
         2. `mfa_prompt`: the Policy (or `acr_values=urn:iam:acr:mfa`)
            requires a second factor and the session has none; enter a TOTP
            code (`/login/stepup/totp`) or a recovery code
-           (`/login/stepup/recovery`).
+           (`/login/stepup/recovery`), or where the Policy allows `sms`, a
+           code sent to the Account's phone (`/login/stepup/code/send`, then
+           `/login/stepup/code/verify`).
            `mfa_enroll`: the Account has no allowed second factor; scan
            the QR code (inline SVG of the `otpauth://` URI, with the secret
            for manual entry) and confirm with a code
-           (`/login/stepup/enroll`).
+           (`/login/stepup/enroll`), or where the Policy allows `sms`,
+           confirm a phone with the same two code forms.
         3. A phishing-resistant factor (passkey) is required: not available
            yet, so the request ends with `access_denied`.
-        4-5. A required Identifier is not verified, or the login Identifier
-           kind is not allowed for login: not available yet (phone
-           verification comes with SMS), so the request ends with
-           `access_denied`.
+        4. `verify_identifier`: an Identifier kind the Policy requires is not
+           verified on the Account; add it and confirm it with a code (the
+           two code forms).
+        5. `login_identifier`: the session signed in with an Identifier kind
+           the Policy does not allow for login; confirm one of an allowed
+           kind with a code.
+           Steps 2, 4 and 5 end the request with `access_denied` when they
+           need a code and the IAM has no provider to send it.
         6. `change_password`: the password is shorter than
            `password.min_length`; enter the current one and choose a new
            one (`/login/stepup/new-password`).
@@ -1413,6 +1423,126 @@ paths:
           $ref: "#/components/responses/LoginErrorPage"
         "500":
           $ref: "#/components/responses/LoginErrorPage"
+  /login/stepup/code/send:
+    post:
+      tags: [Login UI]
+      operationId: loginStepUpSendCode
+      summary: "Step-up: send a one-time code"
+      description: |
+        Rules 2, 4 and 5: sends a 6-digit code by SMS (or email, for an
+        email Identifier) and shows the form to enter it (200). Only this
+        form sends; showing a page never does. When the Account already has
+        a verified Identifier of the kind asked for, the code goes there and
+        `to` is ignored, so a password alone cannot move codes to another
+        phone. Otherwise `to` is a phone number (E.164, or national in
+        `IAM_PHONE_REGION`; mobile numbers only) or an email address.
+
+        A code works for 10 minutes, once, for this Account and address. A
+        new one can be asked for after 1 minute, 5 times at most. An SMS is
+        also limited per number, Account, IP and country (429), to the
+        Tenant's `sms.allowed_countries`, and to its `sms.daily_budget`
+        (docs/08 §5); each one handed to the gateway is audited as `sms.sent` on the Tenant's
+        chain. The answer is the same whether or not another Account has the
+        address. 422: a malformed address, a refusal above, or the provider
+        did not take the message.
+        Requires the CSRF token, a same-origin request and the IAM Session
+        that recorded the login. A post for a step that needs no code
+        changes nothing and redirects to `/login/stepup`.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [authRequest, csrf]
+              properties:
+                authRequest:
+                  type: string
+                csrf:
+                  type: string
+                to:
+                  type: string
+                  maxLength: 254
+                  description: Where to send the code, when the Account has no verified Identifier of the kind.
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              to: "0911234567"
+      responses:
+        "200":
+          $ref: "#/components/responses/LoginPage"
+        "303":
+          $ref: "#/components/responses/StepUpNext"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/stepup/code/verify:
+    post:
+      tags: [Login UI]
+      operationId: loginStepUpVerifyCode
+      summary: "Step-up: check a one-time code"
+      description: |
+        Rules 2, 4 and 5: checks the last code sent. A right one proves the
+        address: only now is a new Identifier added to the Account
+        (`identifier.added`, `identifier.verified`), and only now does its
+        owner learn that another Account has it (422). It is recorded on the
+        IAM Session as verified in it. For rule 2 the phone also becomes the
+        Account's SMS factor (`mfa.enrolled`), `sms` is added to the
+        session's `amr` and `acr` becomes `urn:iam:acr:mfa`; SMS never
+        counts as phishing-resistant. A wrong or expired code shows the form
+        again (422); after 5 wrong ones the code is locked until it expires.
+        Requires the CSRF token, a same-origin request and the IAM Session
+        that recorded the login. A post for a step that needs no code
+        changes nothing and redirects to `/login/stepup`.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [authRequest, csrf, code]
+              properties:
+                authRequest:
+                  type: string
+                csrf:
+                  type: string
+                to:
+                  type: string
+                  maxLength: 254
+                  description: As in the form that sent the code.
+                code:
+                  type: string
+                  pattern: "^[0-9 ]{6,8}$"
+                  description: The 6-digit code from the message.
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              to: "+251911234567"
+              code: "492039"
+      responses:
+        "303":
+          $ref: "#/components/responses/StepUpNext"
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
+        "422":
+          $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
   /login/logged-out:
     get:
       tags: [Login UI]
@@ -1706,8 +1836,9 @@ components:
               value: http://localhost:3000/callback?error=access_denied&error_description=the+tenant%27s+policy+requires+a+sign-in+step+that+cannot+be+completed&state=xyz
     LoginTooManyRequests:
       description: |
-        Too many sign-in posts from this address, or the Identifier is in
-        back-off or locked after failed passwords (docs/08 §5). The same
+        Too many sign-in posts from this address, the Identifier is in
+        back-off or locked after failed passwords, or an SMS is over a limit
+        (docs/08 §5). The same
         localized HTML page for known and unknown addresses, saying when to
         try again; retry after `Retry-After` seconds.
       headers:
@@ -1778,6 +1909,12 @@ components:
           format: email
         email_verified:
           type: boolean
+        phone_number:
+          type: string
+          description: E.164.
+          example: "+251911234567"
+        phone_number_verified:
+          type: boolean
     LoginIdentifierForm:
       type: object
       required: [authRequest, csrf, identifier]
@@ -1789,7 +1926,9 @@ components:
           description: HMAC of the `__Host-iam_csrf` cookie and the sign-in request; also accepted as `X-CSRF-Token`.
         identifier:
           type: string
-          format: email
+          maxLength: 254
+          description: An email address, or a mobile phone number (E.164, or national in `IAM_PHONE_REGION`).
+          examples: [ana@example.com, "+251911234567", "0911234567"]
     OAuthError:
       type: object
       required: [error]

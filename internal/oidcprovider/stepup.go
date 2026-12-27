@@ -1,6 +1,7 @@
 package oidcprovider
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
+	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/stepup"
 )
@@ -31,8 +33,8 @@ const (
 	actionStepUpDenied   = "login.step_up_denied"
 )
 
-// stepUpDeniedText describes a Step-up the IAM cannot run (passkey or phone
-// not available yet), or one prompt=none forbids.
+// stepUpDeniedText describes a Step-up the IAM cannot run (passkeys do not
+// exist yet, or no provider sends the code), or one prompt=none forbids.
 const stepUpDeniedText = "the tenant's policy requires a sign-in step that cannot be completed"
 
 // StepUp is the state of a request waiting for its Step-up: the step the
@@ -43,6 +45,8 @@ type StepUp struct {
 	ClientID  string
 	UILocales []string
 	AccountID uuid.UUID
+	TenantID  uuid.UUID   // the Active Tenant, whose budget an SMS uses
+	SMS       *policy.SMS // its effective sms settings
 	Step      stepup.Step
 	// Devices are the Account's other sessions in the session limit's
 	// scope, oldest first, for a SessionLimit step (F11, deny_new).
@@ -72,7 +76,7 @@ func (p *Provider) tenantSet(ctx context.Context, id string, tenantID uuid.UUID,
 	case errors.Is(err, session.ErrNotFound) && newSession:
 		// A new login: its session row is created once the login UI has
 		// the Next (with the lifetimes to create it with).
-		auth = session.Session{ID: ar.SessionID, AuthTime: ar.AuthTime, LastSeen: ar.AuthTime, AMR: ar.AMR, ACR: ar.ACR}
+		auth = session.Session{ID: ar.SessionID, AuthTime: ar.AuthTime, LastSeen: ar.AuthTime, AMR: ar.AMR, ACR: ar.ACR, LoginKind: ar.LoginKind}
 	case errors.Is(err, session.ErrNotFound):
 		// A reused session that ended meanwhile (logout, revocation,
 		// expiry): the login cannot go on with it.
@@ -123,7 +127,7 @@ func (p *Provider) StepUp(ctx context.Context, id string, sessionID uuid.UUID) (
 	if err != nil {
 		return StepUp{}, err
 	}
-	out := StepUp{ID: ar.ID, ClientID: ar.ClientID, UILocales: ar.UILocales, AccountID: accountID, Step: d.step}
+	out := StepUp{ID: ar.ID, ClientID: ar.ClientID, UILocales: ar.UILocales, AccountID: accountID, TenantID: ar.TenantID, SMS: d.sms, Step: d.step}
 	if d.step.Kind == stepup.SessionLimit {
 		out.Devices = d.devices
 	}
@@ -143,6 +147,7 @@ type decision struct {
 	step     stepup.Step
 	need     bool
 	timeouts session.Timeouts
+	sms      *policy.SMS
 	devices  []session.Device // the other sessions in the session limit's scope
 }
 
@@ -207,7 +212,8 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 	}
 	in := stepup.Input{
 		Now: time.Now(), Policy: pol, AuthTime: sess.AuthTime, LastSeen: sess.LastSeen, AMR: sess.AMR,
-		LoginKind: string(identity.KindEmail), // the only Identifier that signs in so far
+		LoginKinds: []string{cmp.Or(sess.LoginKind, string(identity.KindEmail))}, // empty: recorded before phones could sign in
+		SendsEmail: p.storage.sends(identity.KindEmail), SendsSMS: p.storage.sends(identity.KindPhone) && pol.SMS.On(),
 		ACRValues: ar.ACRValues, RequestStart: ar.CreatedAt,
 	}
 	if in.RevokedInTenant, err = p.storage.sessions.TenantRevocation(ctx, sess.ID, ar.TenantID); err != nil {
@@ -240,6 +246,11 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 			return err
 		}
 		in.HasTOTP = n > 0
+		factor, err := q.GetSMSFactorPhone(ctx, accountID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		in.HasSMS = err == nil
 		cred, err := q.GetPasswordCredential(ctx, accountID)
 		switch {
 		case err == nil:
@@ -252,9 +263,24 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 			return err
 		}
 		for _, i := range idents {
-			if i.Verified() && !slices.Contains(in.VerifiedKinds, string(i.Kind)) {
+			if !i.Verified() {
+				continue
+			}
+			if !slices.Contains(in.VerifiedKinds, string(i.Kind)) {
 				in.VerifiedKinds = append(in.VerifiedKinds, string(i.Kind))
 			}
+			if slices.Contains(sess.Verified, i.ID) {
+				in.LoginKinds = append(in.LoginKinds, string(i.Kind))
+			}
+		}
+		// Codes go to the phone the Account has: in a country this Tenant
+		// does not send to, the step is refused instead of never finishing.
+		phone := factor.ValueNorm
+		if i, ok := identity.Preferred(idents, identity.KindPhone); phone == "" && ok && i.Verified() {
+			phone = i.Value
+		}
+		if phone != "" && !pol.SMS.Reaches(identity.PhoneCountry(phone)) {
+			in.SendsSMS = false
 		}
 		return nil
 	})
@@ -263,7 +289,7 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 	}
 	step, need := stepup.Evaluate(in)
 	idle, absolute := pol.Session.Lifetimes()
-	return decision{step: step, need: need, timeouts: session.Timeouts{Idle: idle, Absolute: absolute}, devices: devices}, nil
+	return decision{step: step, need: need, timeouts: session.Timeouts{Idle: idle, Absolute: absolute}, sms: pol.SMS, devices: devices}, nil
 }
 
 // recordStepUp audits a Step-up the session needs, or one refused, on the

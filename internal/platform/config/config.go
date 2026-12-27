@@ -45,6 +45,8 @@ type Config struct {
 	Passwords Passwords
 	// RateLimits configures request limits (docs/08 §5).
 	RateLimits RateLimits
+	// Notify selects the email and SMS providers.
+	Notify Notify
 	// MasterKeyFile is the path of the master key file (a Docker secret).
 	// The key itself is never read from an environment variable
 	// (docs/08-security.md §3).
@@ -61,6 +63,38 @@ type Passwords struct {
 	// "local" (embedded list only). IAM_BREACH_CHECK; default hibp, local
 	// in dev so development needs no internet.
 	BreachCheck string
+}
+
+// The notification providers.
+const (
+	ProviderNone = "none"
+	ProviderSMTP = "smtp" // email only
+	ProviderHTTP = "http"
+	ProviderSink = "sink" // SMS only, dev only: each SMS arrives as an email
+)
+
+// Notify selects the providers of email and SMS (docs/09): changing one
+// needs configuration only.
+type Notify struct {
+	EmailProvider string // IAM_EMAIL_PROVIDER: smtp, http or none (default)
+	EmailFrom     string // IAM_EMAIL_FROM
+	SMTPURL       Secret // IAM_SMTP_URL, may carry the credentials
+	EmailAPI      ProviderAPI
+	SMSProvider   string // IAM_SMS_PROVIDER: http, sink or none (default)
+	SMSFrom       string // IAM_SMS_FROM: number or sender name
+	SMSAPI        ProviderAPI
+	// PhoneRegion is the country (ISO 3166-1 alpha-2) of phone numbers typed
+	// without a country code. IAM_PHONE_REGION, default ET.
+	PhoneRegion string
+}
+
+// ProviderAPI is the HTTP API of a provider (notify.HTTPConfig):
+// IAM_EMAIL_API_* or IAM_SMS_API_*.
+type ProviderAPI struct {
+	URL  string // _URL
+	Key  Secret // _KEY
+	Auth string // _AUTH: the header with the key; default "Authorization: Bearer {key}"
+	Body string // _BODY: the JSON body with placeholders; default per channel
 }
 
 // RateRule is a limit of Limit events per Window, written "N/duration".
@@ -80,6 +114,10 @@ type RateLimits struct {
 	// Introspection is called by APIs, often once per request they serve.
 	IntrospectIP     RateRule // IAM_RL_INTROSPECT_IP, default 6000/1m
 	IntrospectClient RateRule // IAM_RL_INTROSPECT_CLIENT, default 6000/1m
+	// SMS sent, across all Tenants: SMS costs money (docs/08 §5).
+	SMSNumber  RateRule // IAM_RL_SMS_NUMBER, default 5/1h: per number, and per Account
+	SMSIP      RateRule // IAM_RL_SMS_IP, default 20/1h
+	SMSCountry RateRule // IAM_RL_SMS_COUNTRY, default 1000/1h
 	// LoginBackoffAfter failed passwords within LoginFailureWindow start
 	// the back-off (1 s doubling, at most LoginBackoffMax); LoginLockAfter
 	// lock the Identifier for LoginLockFor.
@@ -147,11 +185,28 @@ func load(getenv func(string) string, readFile func(string) ([]byte, error)) (Co
 		RevokeIP:           r.rate("IAM_RL_REVOKE_IP", RateRule{60, time.Minute}),
 		IntrospectIP:       r.rate("IAM_RL_INTROSPECT_IP", RateRule{6000, time.Minute}),
 		IntrospectClient:   r.rate("IAM_RL_INTROSPECT_CLIENT", RateRule{6000, time.Minute}),
+		SMSNumber:          r.rate("IAM_RL_SMS_NUMBER", RateRule{5, time.Hour}),
+		SMSIP:              r.rate("IAM_RL_SMS_IP", RateRule{20, time.Hour}),
+		SMSCountry:         r.rate("IAM_RL_SMS_COUNTRY", RateRule{1000, time.Hour}),
 		LoginFailureWindow: r.duration("IAM_LOGIN_FAILURE_WINDOW", 15*time.Minute, time.Minute, 24*time.Hour),
 		LoginBackoffAfter:  r.number("IAM_LOGIN_BACKOFF_AFTER", 5, 1, 100),
 		LoginBackoffMax:    r.duration("IAM_LOGIN_BACKOFF_MAX", 5*time.Minute, time.Second, time.Hour),
 		LoginLockAfter:     r.number("IAM_LOGIN_LOCK_AFTER", 10, 1, 1000),
 		LoginLockFor:       r.duration("IAM_LOGIN_LOCK_FOR", 15*time.Minute, time.Minute, 24*time.Hour),
+	}
+	api := func(prefix string) ProviderAPI {
+		return ProviderAPI{URL: r.lookup(prefix+"_URL", ""), Key: Secret(r.lookup(prefix+"_KEY", "")),
+			Auth: r.lookup(prefix+"_AUTH", ""), Body: r.lookup(prefix+"_BODY", "")}
+	}
+	cfg.Notify = Notify{
+		EmailProvider: strings.ToLower(r.lookup("IAM_EMAIL_PROVIDER", ProviderNone)),
+		EmailFrom:     r.lookup("IAM_EMAIL_FROM", ""),
+		SMTPURL:       Secret(r.lookup("IAM_SMTP_URL", "")),
+		EmailAPI:      api("IAM_EMAIL_API"),
+		SMSProvider:   strings.ToLower(r.lookup("IAM_SMS_PROVIDER", ProviderNone)),
+		SMSFrom:       r.lookup("IAM_SMS_FROM", ""),
+		SMSAPI:        api("IAM_SMS_API"),
+		PhoneRegion:   r.lookup("IAM_PHONE_REGION", "ET"),
 	}
 	if cfg.RateLimits.LoginLockAfter < cfg.RateLimits.LoginBackoffAfter {
 		r.err = errors.Join(r.err, errors.New("IAM_LOGIN_LOCK_AFTER must not be below IAM_LOGIN_BACKOFF_AFTER"))
@@ -200,8 +255,48 @@ func (c Config) validate() error {
 	if c.Passwords.BreachCheck != BreachCheckHIBP && c.Passwords.BreachCheck != BreachCheckLocal {
 		errs = append(errs, fmt.Errorf("IAM_BREACH_CHECK must be hibp or local, got %q", c.Passwords.BreachCheck))
 	}
+	if err := c.Notify.validate(c.Env); err != nil {
+		errs = append(errs, err)
+	}
 	if c.Env == EnvProduction && c.Log.Format != "json" {
 		errs = append(errs, errors.New("IAM_LOG_FORMAT must be json in production"))
+	}
+	return errors.Join(errs...)
+}
+
+// validate checks that each chosen provider has what it needs; the values
+// themselves are checked when its adapter is built.
+func (n Notify) validate(env Environment) error {
+	var errs []error
+	need := func(name string, set bool, provider string) {
+		if !set {
+			errs = append(errs, fmt.Errorf("%s is required with %s", name, provider))
+		}
+	}
+	switch n.EmailProvider {
+	case ProviderNone:
+	case ProviderSMTP:
+		need("IAM_SMTP_URL", n.SMTPURL.IsSet(), "IAM_EMAIL_PROVIDER=smtp")
+		need("IAM_EMAIL_FROM", n.EmailFrom != "", "IAM_EMAIL_PROVIDER=smtp")
+	case ProviderHTTP:
+		need("IAM_EMAIL_API_URL", n.EmailAPI.URL != "", "IAM_EMAIL_PROVIDER=http")
+		need("IAM_EMAIL_API_KEY", n.EmailAPI.Key.IsSet(), "IAM_EMAIL_PROVIDER=http")
+		need("IAM_EMAIL_FROM", n.EmailFrom != "", "IAM_EMAIL_PROVIDER=http")
+	default:
+		errs = append(errs, fmt.Errorf("IAM_EMAIL_PROVIDER must be smtp, http or none, got %q", n.EmailProvider))
+	}
+	switch n.SMSProvider {
+	case ProviderNone:
+	case ProviderHTTP:
+		need("IAM_SMS_API_URL", n.SMSAPI.URL != "", "IAM_SMS_PROVIDER=http")
+		need("IAM_SMS_API_KEY", n.SMSAPI.Key.IsSet(), "IAM_SMS_PROVIDER=http")
+	case ProviderSink:
+		if env != EnvDev {
+			errs = append(errs, errors.New("IAM_SMS_PROVIDER=sink is for dev only"))
+		}
+		need("IAM_EMAIL_PROVIDER", n.EmailProvider != ProviderNone, "IAM_SMS_PROVIDER=sink")
+	default:
+		errs = append(errs, fmt.Errorf("IAM_SMS_PROVIDER must be http, sink or none, got %q", n.SMSProvider))
 	}
 	return errors.Join(errs...)
 }

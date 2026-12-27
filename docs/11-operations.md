@@ -4,7 +4,7 @@
 
 | Env | Topology |
 |---|---|
-| local | `docker compose -f deploy/compose/dev.yml up`: iam (serve+worker), Postgres, Redis, Mailpit, SMS sink |
+| local | `docker compose -f deploy/compose/dev.yml up`: iam (serve+worker), Postgres, Redis, Mailpit (which also receives every SMS, as an email to `<digits>@sms.invalid`) |
 | staging | 1 app host, Postgres + Redis, conformance suite + k6 run against it |
 | production | 2+ app hosts (each: `iam serve` ×N + one `iam worker`), LB with TLS, Postgres primary + standby, Redis |
 
@@ -21,6 +21,12 @@ services:
       IAM_ISSUER: https://iam.example.com
       IAM_DB_URL_FILE: /run/secrets/iam_db_url
       IAM_REDIS_URL: redis://redis.internal:6379/0
+      IAM_EMAIL_PROVIDER: smtp                    # or http: IAM_EMAIL_API_URL, _KEY_FILE, _AUTH, _BODY
+      IAM_EMAIL_FROM: Central IAM <no-reply@iam.example.com>
+      IAM_SMTP_URL_FILE: /run/secrets/iam_smtp_creds
+      IAM_SMS_PROVIDER: http                      # any JSON gateway: IAM_SMS_API_AUTH and _BODY adapt it
+      IAM_SMS_API_URL: https://sms.example.com/send
+      IAM_SMS_API_KEY_FILE: /run/secrets/iam_sms_creds
     secrets: [iam_master_key, iam_db_url, iam_sms_creds, iam_smtp_creds]
     deploy: { replicas: 2 }
     healthcheck: { test: ["CMD", "/iam", "health"], interval: 10s }
@@ -62,7 +68,7 @@ Worker jobs take a PostgreSQL advisory lock, so running one worker per host is s
 
 ## 6. Observability
 
-**Metrics (Prometheus):** `iam_login_total{result,tenant}`, `iam_mfa_challenge_total{factor,result}`, `iam_token_issued_total{grant,client}`, `iam_token_latency_seconds`, `iam_refresh_reuse_detected_total`, `iam_rate_limited_total{scope}`, `iam_rate_limit_unavailable_total`, `iam_argon2_queue_depth`, `iam_argon2_busy_total`, `iam_argon2_duration_seconds`, `iam_breach_check_errors_total`, `iam_outbox_lag_seconds`, `iam_outbox_dispatched_total{result}`, `iam_outbox_dead_events`, `iam_outbox_dispatch_errors_total`, `iam_webhook_delivery_total{result}`, `iam_sms_sent_total{tenant,country}`, DB/Redis pool stats.
+**Metrics (Prometheus):** `iam_login_total{result,tenant}`, `iam_mfa_challenge_total{factor,result}`, `iam_token_issued_total{grant,client}`, `iam_token_latency_seconds`, `iam_refresh_reuse_detected_total`, `iam_rate_limited_total{scope}`, `iam_rate_limit_unavailable_total`, `iam_argon2_queue_depth`, `iam_argon2_busy_total`, `iam_argon2_duration_seconds`, `iam_breach_check_errors_total`, `iam_outbox_lag_seconds`, `iam_outbox_dispatched_total{result}`, `iam_outbox_dead_events`, `iam_outbox_dispatch_errors_total`, `iam_webhook_delivery_total{result}`, `iam_sms_total{result,country}` (per Tenant: the `sms_usage` table), DB/Redis pool stats.
 
 **Alerts:**
 - token p99 > 100 ms for 5 min

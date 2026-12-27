@@ -12,6 +12,9 @@ import (
 )
 
 type Querier interface {
+	// An Identifier was proved with a code during the session (Step-up rules 4
+	// and 5). A use: the idle window starts over.
+	AddVerifiedIdentifier(ctx context.Context, arg AddVerifiedIdentifierParams) (IamSession, error)
 	// Takes an advisory lock for the rest of the transaction (keys: db/locks.go).
 	AdvisoryXactLock(ctx context.Context, arg AdvisoryXactLockParams) error
 	// Due, undelivered events, locked for this transaction. SKIP LOCKED lets
@@ -34,6 +37,7 @@ type Querier interface {
 	// (or confirming) drops the others.
 	DeletePendingTOTP(ctx context.Context, accountID uuid.UUID) error
 	DeleteRecoveryCodes(ctx context.Context, accountID uuid.UUID) error
+	DeleteSMSFactor(ctx context.Context, accountID uuid.UUID) (int64, error)
 	DeleteTOTP(ctx context.Context, arg DeleteTOTPParams) (int64, error)
 	// No row when the Account does not exist or is already disabled.
 	DisableAccount(ctx context.Context, arg DisableAccountParams) (Account, error)
@@ -63,6 +67,7 @@ type Querier interface {
 	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
+	GetNotificationTemplate(ctx context.Context, arg GetNotificationTemplateParams) (GetNotificationTemplateRow, error)
 	GetPasswordCredential(ctx context.Context, accountID uuid.UUID) (PasswordCredential, error)
 	GetPendingTOTP(ctx context.Context, arg GetPendingTOTPParams) (TotpCredential, error)
 	// The layers with their versions in one statement, so a cache entry is
@@ -77,6 +82,8 @@ type Querier interface {
 	GetRefreshToken(ctx context.Context, tokenHash []byte) (GetRefreshTokenRow, error)
 	// The same, locked for rotation.
 	GetRefreshTokenForUpdate(ctx context.Context, tokenHash []byte) (GetRefreshTokenForUpdateRow, error)
+	// The verified phone an Account's SMS factor sends to.
+	GetSMSFactorPhone(ctx context.Context, accountID uuid.UUID) (AccountIdentifier, error)
 	GetSessionAccount(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetSessionStatus(ctx context.Context, id uuid.UUID) (SessionStatus, error)
 	GetTenant(ctx context.Context, id uuid.UUID) (Tenant, error)
@@ -190,6 +197,10 @@ type Querier interface {
 	RehashPasswordCredential(ctx context.Context, arg RehashPasswordCredentialParams) (int64, error)
 	// Puts a dead-lettered event back in the queue (03 §9: "can be replayed").
 	ReplayOutboxEvent(ctx context.Context, id uuid.UUID) (int64, error)
+	// Counts one SMS against the Tenant's budget for the UTC day, atomically.
+	// No row comes back once the budget is spent. The first of a day is always
+	// counted: the caller refuses a budget of 0 itself.
+	ReserveSMS(ctx context.Context, arg ReserveSMSParams) (int32, error)
 	// Every active Grant of an Account in one Tenant (tenant scope), whatever
 	// its IAM Session (F10): the sessions and other Tenants' Grants stay.
 	RevokeAccountGrantsInTenant(ctx context.Context, arg RevokeAccountGrantsInTenantParams) ([]RevokeAccountGrantsInTenantRow, error)
@@ -215,6 +226,7 @@ type Querier interface {
 	SetMembershipStatus(ctx context.Context, arg SetMembershipStatusParams) (Membership, error)
 	// Only a verified Identifier can become primary.
 	SetPrimaryIdentifier(ctx context.Context, arg SetPrimaryIdentifierParams) (int64, error)
+	SetSMSFactor(ctx context.Context, arg SetSMSFactorParams) error
 	// Records the session's factors (Step-up, docs/06 section 4). auth_time is the
 	// primary authentication's and stays. A use: the idle window starts over.
 	SetSessionFactors(ctx context.Context, arg SetSessionFactorsParams) (IamSession, error)
@@ -226,6 +238,10 @@ type Querier interface {
 	TouchSession(ctx context.Context, arg TouchSessionParams) (IamSession, error)
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
+	// MFA reset: a lost phone must not stay the only one codes go to, so the
+	// Account's phones are to be confirmed again. Not when a phone is its only
+	// way to sign in.
+	UnverifyPhones(ctx context.Context, accountID uuid.UUID) (int64, error)
 	UpdateTenantPolicy(ctx context.Context, arg UpdateTenantPolicyParams) (int32, error)
 	UpsertClientPolicy(ctx context.Context, arg UpsertClientPolicyParams) (int32, error)
 	// One Grant per (IAM Session, Client, Tenant): a new code exchange of the

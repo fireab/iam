@@ -54,3 +54,24 @@ SELECT count(*) FROM recovery_codes WHERE account_id = @account_id AND used_at I
 -- name: DeleteAllTOTP :execrows
 -- Every TOTP credential of an Account, confirmed or not (MFA reset, F12).
 DELETE FROM totp_credentials WHERE account_id = @account_id;
+
+-- name: SetSMSFactor :exec
+INSERT INTO sms_factor (account_id, identifier_id) VALUES (@account_id, @identifier_id)
+ON CONFLICT (account_id) DO UPDATE SET identifier_id = EXCLUDED.identifier_id, enabled_at = now();
+
+-- name: GetSMSFactorPhone :one
+-- The verified phone an Account's SMS factor sends to.
+SELECT i.* FROM sms_factor f JOIN account_identifiers i ON i.id = f.identifier_id
+WHERE f.account_id = @account_id AND i.account_id = f.account_id AND i.kind = 'phone' AND i.verified_at IS NOT NULL;
+
+-- name: DeleteSMSFactor :execrows
+DELETE FROM sms_factor WHERE account_id = @account_id;
+
+-- name: UnverifyPhones :execrows
+-- MFA reset: a lost phone must not stay the only one codes go to, so the
+-- Account's phones are to be confirmed again. Not when a phone is its only
+-- way to sign in.
+UPDATE account_identifiers i SET verified_at = NULL
+WHERE i.account_id = @account_id AND i.kind = 'phone' AND i.verified_at IS NOT NULL
+  AND EXISTS (SELECT 1 FROM account_identifiers o
+              WHERE o.account_id = i.account_id AND o.kind = 'email' AND o.verified_at IS NOT NULL);

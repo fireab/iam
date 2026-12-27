@@ -23,8 +23,10 @@ import (
 
 	"github.com/fireab/iam/internal/buildinfo"
 	"github.com/fireab/iam/internal/clients"
+	"github.com/fireab/iam/internal/contact"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
+	"github.com/fireab/iam/internal/notify"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/crypto"
@@ -123,7 +125,11 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		sessions := session.NewStore(infra.pool, infra.rdb)
 		limiter := ratelimit.New(infra.rdb)
 		deps.Metrics.Registry.MustRegister(limiter.Collectors()...)
-		provider, err := newProvider(cfg, infra, signer, sessions, limiter)
+		codes, err := newContact(cfg, infra, deps, limiter)
+		if err != nil {
+			return err
+		}
+		provider, err := newProvider(cfg, infra, signer, sessions, limiter, codes)
 		if err != nil {
 			return err
 		}
@@ -153,7 +159,7 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 			Requests: provider, Pool: infra.pool, Passwords: passwords,
 			Sessions: sessions, MFA: mfa.NewService(infra.pool, infra.keyring, limiter, mfaIssuer, sessions),
 			Issuer: strings.TrimSuffix(cfg.Issuer, "/"), CSRFKey: csrfKey,
-			Limits: loginLimits,
+			Limits: loginLimits, Contact: codes, PhoneRegion: cfg.Notify.PhoneRegion,
 		})
 		if err != nil {
 			return err
@@ -266,8 +272,68 @@ func newPasswords(cfg config.Config, in infra, deps server.Deps, sessions identi
 	return identity.NewPasswords(in.pool, hasher, breach, sessions), nil
 }
 
+// newNotifier builds the configured email and SMS providers (docs/09).
+func newNotifier(cfg config.Config) (notify.Notifier, error) {
+	n, dev := cfg.Notify, cfg.Env == config.EnvDev
+	overHTTP := func(api config.ProviderAPI, from, defaultBody string) (*notify.HTTP, error) {
+		body := api.Body
+		if body == "" {
+			body = defaultBody
+		}
+		return notify.NewHTTP(notify.HTTPConfig{URL: api.URL, Key: api.Key.Reveal(), Auth: api.Auth, From: from, Body: body, AllowPlaintext: dev})
+	}
+	var out notify.Notifier
+	switch n.EmailProvider {
+	case config.ProviderSMTP:
+		smtp, err := notify.NewSMTP(notify.SMTPConfig{URL: n.SMTPURL.Reveal(), From: n.EmailFrom, AllowPlaintext: dev})
+		if err != nil {
+			return notify.Notifier{}, err
+		}
+		out.Email = smtp
+	case config.ProviderHTTP:
+		api, err := overHTTP(n.EmailAPI, n.EmailFrom, notify.DefaultEmailBody)
+		if err != nil {
+			return notify.Notifier{}, fmt.Errorf("IAM_EMAIL_API_*: %w", err)
+		}
+		out.Email = api
+	}
+	switch n.SMSProvider {
+	case config.ProviderSink:
+		out.SMS = notify.SMSSink{Email: out.Email}
+	case config.ProviderHTTP:
+		api, err := overHTTP(n.SMSAPI, n.SMSFrom, notify.DefaultSMSBody)
+		if err != nil {
+			return notify.Notifier{}, fmt.Errorf("IAM_SMS_API_*: %w", err)
+		}
+		out.SMS = api
+	}
+	slog.Info("notification providers", "email", n.EmailProvider, "sms", n.SMSProvider)
+	return out, nil
+}
+
+// newContact builds the one-time code service on the providers.
+func newContact(cfg config.Config, in infra, deps server.Deps, limiter *ratelimit.Limiter) (*contact.Service, error) {
+	if !identity.ValidRegion(cfg.Notify.PhoneRegion) {
+		return nil, fmt.Errorf("IAM_PHONE_REGION must be a two-letter country code such as ET, got %q", cfg.Notify.PhoneRegion)
+	}
+	notifier, err := newNotifier(cfg)
+	if err != nil {
+		return nil, err
+	}
+	otps, err := identity.NewOTPs(in.rdb, in.keyring)
+	if err != nil {
+		return nil, err
+	}
+	rl := cfg.RateLimits
+	svc := contact.New(in.pool, otps, notifier, limiter, contact.Limits{
+		PerNumber: rule(rl.SMSNumber), PerIP: rule(rl.SMSIP), PerCountry: rule(rl.SMSCountry),
+	})
+	deps.Metrics.Registry.MustRegister(svc.Collectors()...)
+	return svc, nil
+}
+
 // newProvider builds the OpenID Provider on the domain modules.
-func newProvider(cfg config.Config, in infra, signer token.Signer, sessions *session.Store, limiter *ratelimit.Limiter) (*oidcprovider.Provider, error) {
+func newProvider(cfg config.Config, in infra, signer token.Signer, sessions *session.Store, limiter *ratelimit.Limiter, codes *contact.Service) (*oidcprovider.Provider, error) {
 	registry := clients.NewRegistry(in.pool, in.rdb)
 	issuer := strings.TrimSuffix(cfg.Issuer, "/")
 	auth, err := clients.NewAuthenticator(registry, in.pool, issuer+oidcprovider.TokenPath, issuer)
@@ -287,7 +353,8 @@ func newProvider(cfg config.Config, in infra, signer token.Signer, sessions *ses
 		}}
 	copy(pc.CryptoKey[:], key)
 	return oidcprovider.NewProvider(pc, oidcprovider.NewStorage(oidcprovider.StorageDeps{
-		Pool: in.pool, Redis: in.rdb, Registry: registry, Auth: auth, Signer: signer, Sessions: sessions,
+		Sends: codes.Sends,
+		Pool:  in.pool, Redis: in.rdb, Registry: registry, Auth: auth, Signer: signer, Sessions: sessions,
 		JWKS: token.NewJWKSCache(token.NewKeyStore(in.pool, in.keyring), in.rdb),
 	}))
 }

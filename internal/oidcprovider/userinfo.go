@@ -171,7 +171,8 @@ func (s *Storage) verifyAccessToken(ctx context.Context, raw, issuer string) (*a
 // SetUserinfoFromToken answers /oidc/userinfo with the claims the token's
 // scopes allow (OIDC Core §5.4): profile → name, given_name, family_name,
 // locale, picture, updated_at; email → email, email_verified (the primary
-// email Identifier). Phone claims arrive in M3, Tenant attributes in M4.
+// email Identifier); phone → phone_number, phone_number_verified. Tenant
+// attributes arrive in M4.
 func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserInfo, _, subject, _ string) error {
 	c, ok := ctx.Value(accessClaimsKey{}).(*accessClaims)
 	if !ok || c.Subject != subject {
@@ -212,11 +213,13 @@ func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserI
 			userinfo.Locale = oidc.NewLocale(tag)
 		}
 	}
-	if slices.Contains(scopes, oidc.ScopeEmail) {
-		for _, i := range idents {
-			if i.Kind == identity.KindEmail && i.Primary {
-				userinfo.Email, userinfo.EmailVerified = i.Value, oidc.Bool(i.Verified())
-			}
+	for _, i := range idents {
+		switch {
+		case !i.Primary:
+		case i.Kind == identity.KindEmail && slices.Contains(scopes, oidc.ScopeEmail):
+			userinfo.Email, userinfo.EmailVerified = i.Value, oidc.Bool(i.Verified())
+		case i.Kind == identity.KindPhone && slices.Contains(scopes, oidc.ScopePhone):
+			userinfo.PhoneNumber, userinfo.PhoneNumberVerified = i.Value, oidc.Bool(i.Verified())
 		}
 	}
 	return nil

@@ -486,8 +486,52 @@ func announce(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, action string
 	return nil
 }
 
+// EnableSMS makes a verified phone Identifier the Account's SMS factor, in
+// the transaction that recorded its verification. Audited and published
+// like any enrollment.
+func (s *Service) EnableSMS(ctx context.Context, tx pgx.Tx, accountID, identifierID uuid.UUID, by audit.Actor) error {
+	if err := dbgen.New(tx).SetSMSFactor(ctx, dbgen.SetSMSFactorParams{AccountID: accountID, IdentifierID: identifierID}); err != nil {
+		return fmt.Errorf("mfa: enable sms: %w", err)
+	}
+	details := map[string]any{"factor": "sms", "identifier_id": identifierID}
+	if err := record(ctx, tx, by, accountID, ActionEnrolled, audit.Success, details); err != nil {
+		return err
+	}
+	return announce(ctx, tx, accountID, ActionEnrolled, details)
+}
+
+// SMSPhone returns the phone of the Account's SMS factor, or ErrNotFound.
+func (s *Service) SMSPhone(ctx context.Context, accountID uuid.UUID) (string, error) {
+	var phone string
+	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		row, err := dbgen.New(tx).GetSMSFactorPhone(ctx, accountID)
+		phone = row.ValueNorm
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("mfa: sms factor: %w", err)
+	}
+	return phone, nil
+}
+
+// RecordSMS audits the result of a code sent to the SMS factor, as
+// VerifyTOTP does for its own.
+func (s *Service) RecordSMS(ctx context.Context, accountID uuid.UUID, ok bool, by audit.Actor) error {
+	result := audit.Failure
+	if ok {
+		result = audit.Success
+	}
+	return s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		return record(ctx, tx, by, accountID, ActionVerified, result, map[string]any{"factor": "sms"})
+	})
+}
+
 // Reset removes every factor of the Account (TOTP credentials, confirmed or
-// not, and recovery codes), so it enrolls again at its next login, and ends
+// not, the SMS factor and recovery codes; its phones must be
+// confirmed again), so it enrolls again at its next login, and ends
 // its other IAM Sessions (docs/04 F10): keep is the session making the
 // change, uuid.Nil for an admin-assisted reset (F12), which ends them all.
 // One transaction: audited as mfa.reset, published as mfa.removed. A
@@ -509,7 +553,15 @@ func (s *Service) Reset(ctx context.Context, accountID, keep uuid.UUID, by audit
 		if err := q.DeleteRecoveryCodes(ctx, accountID); err != nil {
 			return fmt.Errorf("mfa: drop recovery codes: %w", err)
 		}
-		details := map[string]any{"factor": "all", "totp_removed": n}
+		sms, err := q.DeleteSMSFactor(ctx, accountID)
+		if err != nil {
+			return fmt.Errorf("mfa: reset sms: %w", err)
+		}
+		phones, err := q.UnverifyPhones(ctx, accountID)
+		if err != nil {
+			return fmt.Errorf("mfa: reset phones: %w", err)
+		}
+		details := map[string]any{"factor": "all", "totp_removed": n, "sms_removed": sms, "phones_unverified": phones}
 		if err := record(ctx, tx, by, accountID, ActionReset, audit.Success, details); err != nil {
 			return err
 		}

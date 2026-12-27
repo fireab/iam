@@ -74,6 +74,10 @@ type Session struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	LastSeen  time.Time `json:"last_seen"`  // its last use: entering a Tenant, a factor, a re-authentication
 	CreatedAt time.Time `json:"created_at"` // the sign-in that created it
+	// LoginKind is the Identifier kind it signed in with; Verified are the
+	// Identifiers proved with a code during it (Step-up rule 5).
+	LoginKind string      `json:"login_kind"`
+	Verified  []uuid.UUID `json:"verified,omitempty"`
 }
 
 // New describes a session to create after a successful login.
@@ -83,6 +87,7 @@ type New struct {
 	AuthTime  time.Time
 	AMR       []string // e.g. ["pwd"]
 	ACR       string
+	LoginKind string // the Identifier kind signed in with; default email
 	UserAgent string
 	IP        *netip.Addr
 	// Timeouts of the effective Policy, when the Active Tenant is known
@@ -115,6 +120,9 @@ func (s *Store) Create(ctx context.Context, tx pgx.Tx, in New) (Session, string,
 	if in.ID == uuid.Nil {
 		in.ID = uuid.Must(uuid.NewV7())
 	}
+	if in.LoginKind == "" {
+		in.LoginKind = string(dbgen.IdentifierKindEmail)
+	}
 	lt := in.Timeouts.orDefaults()
 	label := DeviceLabel(in.UserAgent)
 	row, err := dbgen.New(tx).InsertSession(ctx, dbgen.InsertSessionParams{
@@ -124,6 +132,7 @@ func (s *Store) Create(ctx context.Context, tx pgx.Tx, in New) (Session, string,
 		DeviceLabel:  pgtype.Text{String: label, Valid: label != ""},
 		IdleTimeoutS: lt.idleSeconds(), AbsoluteS: lt.absoluteSeconds(),
 		IdleExpiresAt: ts(now.Add(min(lt.Idle, lt.Absolute))), ExpiresAt: ts(in.AuthTime.Add(lt.Absolute)),
+		LoginKind: dbgen.IdentifierKind(in.LoginKind),
 	})
 	if err != nil {
 		return Session{}, "", fmt.Errorf("session: insert: %w", err)
@@ -211,6 +220,26 @@ func (s *Store) AddFactor(ctx context.Context, sessionToken string, accountID uu
 	}
 	s.uncache(ctx, sessionToken)
 	return sess, nil
+}
+
+// AddVerified records that accountID just proved one of its Identifiers
+// with a code in the session of a cookie token (Step-up rules 4 and 5).
+// The cache entry is dropped.
+func (s *Store) AddVerified(ctx context.Context, sessionToken string, accountID, identifierID uuid.UUID) error {
+	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		_, err := dbgen.New(tx).AddVerifiedIdentifier(ctx, dbgen.AddVerifiedIdentifierParams{
+			IdentifierID: identifierID, TokenHash: tokenHash(sessionToken), AccountID: accountID,
+		})
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("session: add verified identifier: %w", err)
+	}
+	s.uncache(ctx, sessionToken)
+	return nil
 }
 
 // Get returns the active session with this ID, read from PostgreSQL (the
@@ -319,6 +348,7 @@ func fromRow(r dbgen.IamSession) Session {
 		ID: r.ID, AccountID: r.AccountID, AuthTime: r.AuthTime.Time, AMR: r.Amr, ACR: r.Acr,
 		IdleUntil: r.IdleExpiresAt.Time, ExpiresAt: r.ExpiresAt.Time,
 		LastSeen: r.LastSeenAt.Time, CreatedAt: r.CreatedAt.Time,
+		LoginKind: string(r.LoginKind), Verified: r.VerifiedIdentifiers,
 	}
 }
 

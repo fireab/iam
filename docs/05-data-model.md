@@ -85,7 +85,8 @@ CREATE TABLE account_identifiers (
   verified_at  timestamptz,
   is_primary   boolean NOT NULL DEFAULT false,
   created_at   timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (kind, value_norm)            -- globally unique
+  UNIQUE (kind, value_norm),           -- globally unique
+  CHECK (kind <> 'phone' OR value_norm ~ '^\+[1-9][0-9]{6,14}$')
 );
 CREATE INDEX ON account_identifiers (account_id);
 
@@ -399,6 +400,7 @@ CREATE TABLE iam_sessions (
   amr             text[] NOT NULL,
   acr             text NOT NULL,
   verified_identifiers uuid[] NOT NULL DEFAULT '{}',   -- verified during this session (Step-up)
+  login_kind      identifier_kind NOT NULL DEFAULT 'email',   -- the Identifier kind signed in with (Step-up rule 5)
   user_agent      text,
   ip              inet,
   device_label    text,                       -- "Firefox on Linux", from the User-Agent
@@ -560,13 +562,21 @@ CREATE TABLE webhook_deliveries (
 
 CREATE TABLE notification_templates (
   id         uuid PRIMARY KEY,
-  tenant_id  uuid REFERENCES tenants(id) ON DELETE CASCADE,   -- NULL = platform default
-  kind       text NOT NULL,             -- invitation | activation | otp | reset | security_alert
-  channel    text NOT NULL,             -- email | sms
+  tenant_id  uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,   -- platform defaults are files in the binary
+  kind       text NOT NULL,             -- code (later: invitation | activation | reset | security_alert)
+  channel    text NOT NULL CHECK (channel IN ('email', 'sms')),
   locale     text NOT NULL,             -- en | am
-  subject    text,
-  body       text NOT NULL,             -- text/template, no raw HTML from tenants
-  UNIQUE NULLS NOT DISTINCT (tenant_id, kind, channel, locale)
+  subject    text,                      -- email only
+  body       text NOT NULL,             -- plain text with {{.Name}} placeholders only
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, kind, channel, locale)
+);
+
+CREATE TABLE sms_usage (                 -- policy sms.daily_budget (docs/08 §5)
+  tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  day       date NOT NULL,               -- UTC
+  sent      int  NOT NULL CHECK (sent > 0),
+  PRIMARY KEY (tenant_id, day)
 );
 
 CREATE TABLE assets (                    -- tenant logos
@@ -642,9 +652,9 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | `ar:{id}` | OIDC AuthRequest (client, redirect, PKCE challenge, nonce, scopes, tenant hint; then the login result and the resolved Active Tenant). The ID is 128 random bits (it travels in the login URL). Completed once; one code per request | 10 min; shortened to the code's 60 s once the code is issued |
 | `code:{sha256}` | SHA-256 of the auth code → AuthRequest ID (session and grant join in later tickets). zitadel/oidc builds the code as AES-GCM of the AuthRequest ID under a key derived from the master key | 60 s, consumed with `GETDEL` |
 | `ses:{sha256 of the cookie token}` | Cached IAM Session (no token in the key or value) | ≤ idle timeout |
-| `otp:{purpose}:{identifier}` | HMAC of the email/SMS one-time code, wrong-attempt count, send count, last send time (Redis hash) | 10 min from the last send |
-| `rl:{scope}:{key}` | Sliding-window rate-limit counters (IP, Identifier, Client) | window |
-| `pol:{tenant}:{client}:{ver}` | Effective policy | 10 min |
+| `otp:{purpose}:{identifier}` (HMAC of the Identifier, and of the Account for a sign-in code) | HMAC of the email/SMS one-time code, wrong-attempt count, send count, last send time (Redis hash) | 10 min from the last send |
+| `rl:{scope}:{key}` | Sliding-window rate-limit counters (IP, Identifier, Client, country) | window |
+| `pol:{tenant}:{client}:{defaults}:{ver}` | Effective policy | 10 min |
 | `cli:{client_id}:{ver}` | Client config | 10 min |
 | `wa:{id}` | WebAuthn ceremony challenge | 5 min |
 | `jwks` | Public JWKS document (published keys; each instance also keeps it in memory) | 1 min |
@@ -655,6 +665,7 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 |---|---|
 | `refresh_tokens` used/expired | delete after 30 days |
 | `iam_sessions` / `grants` revoked/expired | delete after 90 days |
+| `sms_usage` | delete days older than 90 days |
 | `outbox_events` processed | delete after 7 days |
 | `outbox_events` dead-lettered | delete after 30 days (replay before then) |
 | `webhook_deliveries` | keep 30 days |

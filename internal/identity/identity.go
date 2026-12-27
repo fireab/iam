@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,12 +35,14 @@ const (
 	StatusPendingDeletion = dbgen.AccountStatusPendingDeletion
 )
 
-// Kind is an Identifier kind. Only email exists in M1; phone and username
-// arrive in M3.
+// Kind is an Identifier kind. Usernames do not exist yet.
 type Kind = dbgen.IdentifierKind
 
-// KindEmail is the email Identifier kind.
-const KindEmail = dbgen.IdentifierKindEmail
+// The Identifier kinds.
+const (
+	KindEmail = dbgen.IdentifierKindEmail
+	KindPhone = dbgen.IdentifierKindPhone
+)
 
 // Account is one person's global identity, shared across Tenants (ADR 0002).
 type Account struct {
@@ -69,17 +72,24 @@ func (i Identifier) Verified() bool { return i.VerifiedAt != nil }
 
 // NewAccount describes an Account to create.
 type NewAccount struct {
-	Email       string // required; normalised by CreateAccount
+	Email       string // required unless Phone is set; normalised by CreateAccount
+	Phone       string // in international form; used when Email is empty
 	DisplayName string
 	Locale      string // default "en"
 	Status      Status // default pending
 }
 
-// CreateAccount creates an Account with its email as the primary (not yet
-// verified) Identifier, and writes the account.created audit event, all in
-// tx. It returns ErrIdentifierTaken if another Account has the email.
+// CreateAccount creates an Account with its email or phone as the primary
+// (not yet verified) Identifier, and writes the account.created audit
+// event, all in tx. It returns ErrIdentifierTaken if another Account has it.
 func CreateAccount(ctx context.Context, tx pgx.Tx, in NewAccount, by audit.Actor) (Account, Identifier, error) {
-	email, err := NormalizeEmail(in.Email)
+	kind, value, err := KindEmail, "", error(nil)
+	if in.Email == "" && in.Phone != "" {
+		kind = KindPhone
+		value, err = NormalizePhone(in.Phone, "")
+	} else {
+		value, err = NormalizeEmail(in.Email)
+	}
 	if err != nil {
 		return Account{}, Identifier{}, err
 	}
@@ -98,12 +108,12 @@ func CreateAccount(ctx context.Context, tx pgx.Tx, in NewAccount, by audit.Actor
 		return Account{}, Identifier{}, fmt.Errorf("identity: insert account: %w", err)
 	}
 	acc := toAccount(row)
-	ident, err := insertIdentifier(ctx, q, acc.ID, KindEmail, email, true)
+	ident, err := insertIdentifier(ctx, q, acc.ID, kind, value, true)
 	if err != nil {
 		return Account{}, Identifier{}, err
 	}
 	if err := record(ctx, tx, by, "account.created", "account", acc.ID, acc.ID,
-		map[string]any{"status": string(acc.Status), "identifier_kind": string(KindEmail)}); err != nil {
+		map[string]any{"status": string(acc.Status), "identifier_kind": string(kind)}); err != nil {
 		return Account{}, Identifier{}, err
 	}
 	// The state change, its audit event and its outbox event commit together
@@ -138,15 +148,80 @@ func AddEmail(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, rawEmail stri
 	if err != nil {
 		return Identifier{}, err
 	}
-	ident, err := insertIdentifier(ctx, dbgen.New(tx), accountID, KindEmail, email, false)
+	return add(ctx, tx, accountID, KindEmail, email, by)
+}
+
+func add(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, kind Kind, value string, by audit.Actor) (Identifier, error) {
+	ident, err := insertIdentifier(ctx, dbgen.New(tx), accountID, kind, value, false)
 	if err != nil {
 		return Identifier{}, err
 	}
 	if err := record(ctx, tx, by, "identifier.added", "identifier", ident.ID, accountID,
-		map[string]any{"identifier_kind": string(KindEmail)}); err != nil {
+		map[string]any{"identifier_kind": string(kind)}); err != nil {
 		return Identifier{}, err
 	}
 	return ident, nil
+}
+
+// AddVerified records that the Account proved control of a normalised
+// email address or phone number: it is added if the Account does not have
+// it, marked verified, and becomes the primary one if the Account has no
+// verified primary of its kind. ErrIdentifierTaken: another Account has it.
+func AddVerified(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, kind Kind, value string, by audit.Actor) (Identifier, error) {
+	ident, err := Lookup(ctx, tx, kind, value)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		ident, err = add(ctx, tx, accountID, kind, value, by)
+	case err == nil && ident.AccountID != accountID:
+		err = ErrIdentifierTaken
+	}
+	if err != nil {
+		return Identifier{}, err
+	}
+	if ident, err = MarkVerified(ctx, tx, ident.ID, by); err != nil {
+		return Identifier{}, err
+	}
+	all, err := ListIdentifiers(ctx, tx, accountID)
+	if err != nil {
+		return Identifier{}, err
+	}
+	if slices.ContainsFunc(all, func(i Identifier) bool { return i.Kind == kind && i.Primary && i.Verified() }) {
+		return ident, nil
+	}
+	if err := SetPrimary(ctx, tx, accountID, ident, by); err != nil {
+		return Identifier{}, err
+	}
+	ident.Primary = true
+	return ident, nil
+}
+
+// Lookup finds the Identifier with this normalised value, or ErrNotFound.
+func Lookup(ctx context.Context, tx pgx.Tx, kind Kind, value string) (Identifier, error) {
+	row, err := dbgen.New(tx).GetIdentifierByValue(ctx, dbgen.GetIdentifierByValueParams{Kind: kind, ValueNorm: value})
+	if err != nil {
+		return Identifier{}, dbErr("lookup identifier", err)
+	}
+	return toIdentifier(row), nil
+}
+
+// Preferred returns the Account's Identifier of a kind that messages go to
+// and pages show: the verified ones first, among them the primary.
+func Preferred(idents []Identifier, kind Kind) (Identifier, bool) {
+	var best Identifier
+	rank := -1
+	for _, i := range idents {
+		r := 0
+		if i.Verified() {
+			r += 2
+		}
+		if i.Primary {
+			r++
+		}
+		if i.Kind == kind && r > rank {
+			best, rank = i, r
+		}
+	}
+	return best, rank >= 0
 }
 
 // LookupEmail finds the email Identifier with this address (any spelling).
@@ -156,11 +231,7 @@ func LookupEmail(ctx context.Context, tx pgx.Tx, rawEmail string) (Identifier, e
 	if err != nil {
 		return Identifier{}, ErrNotFound
 	}
-	row, err := dbgen.New(tx).GetIdentifierByValue(ctx, dbgen.GetIdentifierByValueParams{Kind: KindEmail, ValueNorm: email})
-	if err != nil {
-		return Identifier{}, dbErr("lookup identifier", err)
-	}
-	return toIdentifier(row), nil
+	return Lookup(ctx, tx, KindEmail, email)
 }
 
 // ListIdentifiers returns an Account's Identifiers.

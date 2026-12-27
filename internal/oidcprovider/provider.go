@@ -83,7 +83,7 @@ func NewProvider(cfg ProviderConfig, s *Storage) (*Provider, error) {
 		AuthMethodPrivateKeyJWT:  true,
 		GrantTypeRefreshToken:    true,
 		RequestObjectSupported:   false,
-		SupportedScopes:          []string{oidc.ScopeOpenID, oidc.ScopeProfile, oidc.ScopeEmail, oidc.ScopeOfflineAccess},
+		SupportedScopes:          []string{oidc.ScopeOpenID, oidc.ScopeProfile, oidc.ScopeEmail, oidc.ScopePhone, oidc.ScopeOfflineAccess},
 		// Back-channel logout tokens carry sid (docs/04 F9).
 		BackChannelLogoutSupported:        true,
 		BackChannelLogoutSessionSupported: true,
@@ -175,7 +175,7 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 // claimsSupported are the claims this provider can return (docs/03 §7).
 var claimsSupported = []string{
 	"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "acr", "amr", "sid", "azp", "at_hash", "tenant_id", "tenant",
-	"name", "given_name", "family_name", "locale", "picture", "updated_at", "email", "email_verified",
+	"name", "given_name", "family_name", "locale", "picture", "updated_at", "email", "email_verified", "phone_number", "phone_number_verified",
 }
 
 // discoveryConfig is the document, built once: it depends only on the

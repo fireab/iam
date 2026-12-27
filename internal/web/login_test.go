@@ -19,8 +19,10 @@ import (
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
+	"github.com/fireab/iam/internal/contact"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
+	"github.com/fireab/iam/internal/notify"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/config"
 	iamcrypto "github.com/fireab/iam/internal/platform/crypto"
@@ -45,6 +47,8 @@ const (
 )
 
 type env struct {
+	mfa      *mfa.Service
+	out      *outbox // what the notification providers were given
 	signer   token.Signer
 	clientID string // unique: test databases share one Redis client cache
 	srv      *httptest.Server
@@ -150,9 +154,16 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 	codeKey, _ := keyring.DeriveKey(iamcrypto.PurposeOIDCCode)
 	copy(pc.CryptoKey[:], codeKey)
 	sessions := session.NewStore(d.Pool, rdb)
+	otps, err := identity.NewOTPs(rdb, keyring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &outbox{}
+	factors := mfa.NewService(d.Pool, keyring, nil, "Central IAM", sessions)
+	codes := contact.New(d.Pool, otps, notify.Notifier{Email: out, SMS: out}, nil, contact.Limits{})
 	provider, err := oidcprovider.NewProvider(pc, oidcprovider.NewStorage(oidcprovider.StorageDeps{
 		Pool: d.Pool, Redis: rdb, Registry: registry, Auth: auth, Signer: signer, Sessions: sessions,
-		JWKS: token.NewJWKSCache(keys, nil),
+		JWKS: token.NewJWKSCache(keys, nil), Sends: codes.Sends,
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -160,8 +171,8 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 	csrfKey, _ := keyring.DeriveKey(iamcrypto.PurposeLoginCSRF)
 	login, err := web.NewLogin(web.LoginConfig{
 		Requests: provider, Pool: d.Pool, Passwords: identity.NewPasswords(d.Pool, hasher, identity.NewBreachCheck(nil), sessions), Sessions: sessions,
-		MFA:    mfa.NewService(d.Pool, keyring, nil, "Central IAM", sessions),
-		Issuer: srv.URL, CSRFKey: csrfKey,
+		MFA:    factors,
+		Issuer: srv.URL, CSRFKey: csrfKey, Contact: codes, PhoneRegion: "ET",
 		Limits: func() web.LoginLimits {
 			if lim == nil {
 				return web.LoginLimits{}
@@ -176,7 +187,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		Metrics: telemetry.NewMetrics(), Readiness: telemetry.NewReadiness(time.Second),
 		OIDC: provider.Handler(), Login: login.Handler(),
 	})
-	return &env{signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID}
+	return &env{signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID, out: out, mfa: factors}
 }
 
 // browser is a client with cookies that does not follow redirects.
@@ -305,7 +316,7 @@ func TestLoginEndToEnd(t *testing.T) {
 		t.Fatalf("password page = %d\n%s", pw.status, pw.body)
 	}
 	wrong := b.submitPassword(t, id, pw, userEmail, "not the password")
-	if wrong.status != http.StatusOK || !strings.Contains(wrong.body, "The email or password is incorrect.") {
+	if wrong.status != http.StatusOK || !strings.Contains(wrong.body, "The sign-in details or password are incorrect.") {
 		t.Fatalf("wrong password = %d", wrong.status)
 	}
 

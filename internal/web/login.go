@@ -25,6 +25,7 @@ import (
 	"github.com/nicksnyder/go-i18n/v2/i18n"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/contact"
 	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
@@ -95,6 +96,12 @@ type LoginConfig struct {
 	CSRFKey []byte
 	// Limits throttle the sign-in forms; a nil Limiter allows everything.
 	Limits LoginLimits
+	// Contact sends and checks one-time codes on the Step-up pages; nil
+	// when no provider is configured (the provider then refuses such steps).
+	Contact *contact.Service
+	// PhoneRegion is the country (ISO 3166-1 alpha-2) of phone numbers
+	// typed without a country code.
+	PhoneRegion string
 }
 
 // LoginLimits are the sign-in limits (docs/08 §5): form posts per IP, and
@@ -163,6 +170,8 @@ func (l *Login) Handler() http.Handler {
 	mux.HandleFunc("POST "+stepUpEnrollPath, l.stepUpEnroll)
 	mux.HandleFunc("POST "+stepUpNewPasswordPath, l.stepUpNewPasswordSubmit)
 	mux.HandleFunc("POST "+stepUpSignOutPath, l.stepUpSignOut)
+	mux.HandleFunc("POST "+stepUpSendCodePath, l.stepUpSendCode)
+	mux.HandleFunc("POST "+stepUpVerifyCodePath, l.stepUpVerifyCode)
 	mux.HandleFunc("GET "+oidcprovider.LoggedOutPath, l.loggedOut)
 	mux.Handle("GET "+staticPrefix, l.static)
 	return mux
@@ -174,13 +183,16 @@ type page struct {
 	T           map[string]string
 	AuthRequest string
 	CSRF        string
-	Email       string
+	Email       string // the email or phone typed, or the Account's
 	SigningInAs string
 	Error       string
 	Tenants     []tenantOption // tenant chooser
 	// Step-up pages (docs/04 F2).
 	Step          string        // stepup.Kind, or "recovery_codes"
 	Intro         string        // a localized line with data
+	Reason        string        // why an Identifier must be proved
+	TOTP          bool          // the authenticator app is offered
+	Code          *codeForm     // a one-time code is offered
 	QR            template.HTML // inline SVG of the otpauth URI
 	OTPAuthURI    template.URL
 	Secret        string // TOTP secret, for manual entry
@@ -261,7 +273,7 @@ func (l *Login) load(w http.ResponseWriter, r *http.Request, id string) (view, b
 	return view{w: w, r: r, ar: ar, lc: l.localizer(r, ar.UILocales)}, true
 }
 
-// identifierPage is step 1: the email address, unless the browser's IAM
+// identifierPage is step 1: the email address or phone number, unless the browser's IAM
 // Session can be used (docs/04 F1).
 func (l *Login) identifierPage(w http.ResponseWriter, r *http.Request) {
 	v, ok := l.load(w, r, r.URL.Query().Get("authRequest"))
@@ -289,37 +301,37 @@ func (l *Login) identifierPage(w http.ResponseWriter, r *http.Request) {
 	l.identifierForm(v, v.ar.LoginHint, "")
 }
 
-func (l *Login) identifierForm(v view, email, errID string) {
+func (l *Login) identifierForm(v view, typed, errID string) {
 	t := translate(v.lc)
-	p := page{Title: t["title"], T: t, AuthRequest: v.ar.ID, Email: email,
+	p := page{Title: t["title"], T: t, AuthRequest: v.ar.ID, Email: typed,
 		CSRF: l.csrfToken(l.csrfCookieValue(v.w, v.r), v.ar.ID)}
 	status := http.StatusOK
 	if errID != "" {
-		// Only a malformed address gets here: nothing about Accounts.
+		// Only a malformed value gets here: nothing about Accounts.
 		p.Error, status = msg(v.lc, errID, nil), http.StatusUnprocessableEntity
 	}
 	l.render(v.w, status, "identifier", p)
 }
 
 // identifierSubmit moves to step 2. The password page is the same whether
-// or not an Account has this address (docs/08 §5): nothing is looked up.
+// or not an Account has this Identifier (docs/08 §5): nothing is looked up.
 func (l *Login) identifierSubmit(w http.ResponseWriter, r *http.Request) {
 	v, ok := l.posted(w, r)
 	if !ok {
 		return
 	}
-	email, err := identity.NormalizeEmail(r.PostFormValue("identifier"))
+	_, value, err := identity.ParseIdentifier(r.PostFormValue("identifier"), l.cfg.PhoneRegion)
 	if err != nil {
-		l.identifierForm(v, r.PostFormValue("identifier"), "login.error.email_invalid")
+		l.identifierForm(v, r.PostFormValue("identifier"), "login.error.identifier_invalid")
 		return
 	}
-	l.passwordForm(v, email, "")
+	l.passwordForm(v, value, "")
 }
 
-func (l *Login) passwordForm(v view, email, errID string) {
+func (l *Login) passwordForm(v view, identifier, errID string) {
 	t := translate(v.lc)
-	p := page{Title: t["title"], T: t, AuthRequest: v.ar.ID, Email: email,
-		SigningInAs: msg(v.lc, "login.signing_in_as", map[string]string{"Email": email}),
+	p := page{Title: t["title"], T: t, AuthRequest: v.ar.ID, Email: identifier,
+		SigningInAs: msg(v.lc, "login.signing_in_as", map[string]string{"Identifier": identifier}),
 		CSRF:        l.csrfToken(l.csrfCookieValue(v.w, v.r), v.ar.ID)}
 	if errID != "" {
 		p.Error = msg(v.lc, errID, nil)
@@ -373,11 +385,11 @@ func (l *Login) tooMany(w http.ResponseWriter, lc *i18n.Localizer, retryAfter ti
 }
 
 // pseudonym is the rate-limit subject of an Identifier: an HMAC of the
-// normalised address (the raw input, lowercased, when it is not a valid
-// one), never the address itself, computed alike for known and unknown
+// normalised value (the raw input, lowercased, when it is not a valid
+// one), never the value itself, computed alike for known and unknown
 // addresses.
 func (l *Login) pseudonym(identifier string) string {
-	norm, err := identity.NormalizeEmail(identifier)
+	_, norm, err := identity.ParseIdentifier(identifier, l.cfg.PhoneRegion)
 	if err != nil {
 		norm = strings.ToLower(strings.TrimSpace(identifier))
 	}
@@ -396,7 +408,7 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	email, emailErr := identity.NormalizeEmail(r.PostFormValue("identifier"))
+	kind, value, parseErr := identity.ParseIdentifier(r.PostFormValue("identifier"), l.cfg.PhoneRegion)
 	password := r.PostFormValue("password")
 	actor := audit.Actor{Type: audit.ActorAccount, IP: clientIP(r), UserAgent: r.UserAgent()}
 
@@ -417,9 +429,9 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 
 	var acc identity.Account
 	found := false
-	if emailErr == nil {
+	if parseErr == nil {
 		err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-			ident, err := identity.LookupEmail(ctx, tx, email)
+			ident, err := identity.Lookup(ctx, tx, kind, value)
 			if err != nil {
 				return err
 			}
@@ -454,11 +466,11 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 			account = &acc.ID
 		}
 		l.recordFailure(ctx, actor, account, v.ar.ClientID, "bad_credentials")
-		l.passwordForm(v, email, "login.error.credentials")
+		l.passwordForm(v, value, "login.error.credentials")
 		return
 	}
 	lim.Limiter.Succeeded(ctx, subject)
-	l.signIn(v, acc.ID, actor)
+	l.signIn(v, acc.ID, kind, actor)
 }
 
 // signIn claims the sign-in request first (a second tab finishing the same
@@ -467,13 +479,13 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 // Client and no IAM Session is created. Otherwise it creates the IAM
 // Session with its audit and outbox records in one transaction, sets the
 // cookie and continues: to the provider callback, or the tenant chooser.
-func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
+func (l *Login) signIn(v view, accountID uuid.UUID, kind identity.Kind, actor audit.Actor) {
 	ctx := v.r.Context()
 	now := time.Now()
 	sessionID := uuid.Must(uuid.NewV7())
 	next, err := l.cfg.Requests.CompleteLogin(ctx, v.ar.ID, oidcprovider.Login{
 		Subject: identity.Subject(accountID), SessionID: sessionID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
-		Actor: actor, NewSession: true,
+		Actor: actor, NewSession: true, LoginKind: string(kind),
 	})
 	if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
 		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
@@ -495,7 +507,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, actor audit.Actor) {
 		var err error
 		sess, cookieValue, err = l.cfg.Sessions.Create(ctx, tx, session.New{
 			ID: sessionID, AccountID: accountID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
-			UserAgent: actor.UserAgent, IP: actor.IP, Timeouts: next.SessionTimeouts,
+			UserAgent: actor.UserAgent, IP: actor.IP, Timeouts: next.SessionTimeouts, LoginKind: string(kind),
 		})
 		if err != nil {
 			return err

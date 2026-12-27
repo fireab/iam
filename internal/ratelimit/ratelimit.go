@@ -104,6 +104,19 @@ func (l *Limiter) Allow(ctx context.Context, scope redis.RateLimitScope, name, s
 	return l.run(ctx, scope, name, subject, rule, true)
 }
 
+// AllowStrict is Allow for events that cost money: when Redis cannot be
+// asked it returns the error instead of allowing the event.
+func (l *Limiter) AllowStrict(ctx context.Context, scope redis.RateLimitScope, name, subject string, rule Rule) (Decision, error) {
+	if l.off() {
+		return allowed, nil
+	}
+	d, err := l.ask(ctx, scope, name, subject, rule, true)
+	if err != nil {
+		l.unavailable.Inc()
+	}
+	return d, err
+}
+
 // Check reports whether an event would fit, without recording it; Record
 // counts it afterwards. Together they count only events that turn out to
 // matter (a per-Client limit counts authenticated requests only, so
@@ -133,6 +146,15 @@ func (l *Limiter) run(ctx context.Context, scope redis.RateLimitScope, name, sub
 	if l.off() {
 		return allowed
 	}
+	d, err := l.ask(ctx, scope, name, subject, rule, record)
+	if err != nil {
+		l.failOpen(ctx, err)
+		return allowed
+	}
+	return d
+}
+
+func (l *Limiter) ask(ctx context.Context, scope redis.RateLimitScope, name, subject string, rule Rule, record bool) (Decision, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	now := l.now().UnixMilli()
@@ -143,14 +165,13 @@ func (l *Limiter) run(ctx context.Context, scope redis.RateLimitScope, name, sub
 	wait, err := window.Run(ctx, l.rdb, []string{redis.RateLimitKey(scope, name, subject)},
 		now, rule.Window.Milliseconds(), rule.Limit, m).Int64()
 	if err != nil {
-		l.failOpen(ctx, err)
-		return allowed
+		return Decision{}, err
 	}
 	if wait > 0 {
 		l.limited.WithLabelValues(string(scope)).Inc()
-		return Decision{RetryAfter: time.Duration(wait) * time.Millisecond}
+		return Decision{RetryAfter: time.Duration(wait) * time.Millisecond}, nil
 	}
-	return allowed
+	return allowed, nil
 }
 
 func (l *Limiter) failOpen(ctx context.Context, err error) {

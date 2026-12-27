@@ -5,76 +5,157 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"text/template"
+	"text/template/parse"
 )
 
-// Kind is a notification template. Only these values select templates.
+// Kind is what a message is for. Only these values select templates.
 type Kind string
 
-// The template kinds.
+// KindCode is a one-time code (CodeData).
+const KindCode Kind = "code"
+
+// Channel is how a message travels.
+type Channel string
+
+// The channels.
 const (
-	KindVerifyEmail Kind = "verify_email"
+	ChannelEmail Channel = "email"
+	ChannelSMS   Channel = "sms"
 )
 
-// DefaultLocale is used when a template has no translation for the
-// requested locale.
+// CodeData fills a KindCode template.
+type CodeData struct {
+	Code    string
+	Minutes int
+}
+
+// DefaultLocale is used when there is no text for the requested locale.
 const DefaultLocale = "en"
+
+// Message is the text of a message before its data is filled in: a
+// platform default (Default) or a Tenant's own (notification_templates).
+// {{.Name}} stands for a field of the data; nothing else of the template
+// language is allowed, since Tenants write these.
+type Message struct {
+	Subject string // email only
+	Body    string
+}
+
+// ErrBadTemplate is returned for a text that is not plain text with the
+// allowed placeholders, or leaves out the code.
+var ErrBadTemplate = errors.New("notify: invalid message template")
+
+// Render fills in a one-time code message.
+func (m Message) Render(d CodeData) (subject, body string, err error) {
+	if !strings.Contains(strings.ReplaceAll(m.Body, " ", ""), "{{.Code}}") {
+		return "", "", fmt.Errorf("%w: the body must contain {{.Code}}", ErrBadTemplate)
+	}
+	if subject, err = fillIn(m.Subject, d); err != nil {
+		return "", "", err
+	}
+	if strings.ContainsAny(subject, "\r\n") {
+		return "", "", fmt.Errorf("%w: the subject must be one line", ErrBadTemplate)
+	}
+	body, err = fillIn(m.Body, d)
+	return subject, body, err
+}
+
+func fillIn(text string, data any) (string, error) {
+	t, err := template.New("message").Option("missingkey=error").Parse(text)
+	if err != nil || len(t.Templates()) > 1 {
+		return "", fmt.Errorf("%w: only {{.Name}} placeholders are allowed", ErrBadTemplate)
+	}
+	if t.Tree == nil {
+		return "", nil // empty text
+	}
+	for _, n := range t.Root.Nodes {
+		if !plain(n) {
+			return "", fmt.Errorf("%w: only {{.Name}} placeholders are allowed", ErrBadTemplate)
+		}
+	}
+	var b bytes.Buffer
+	if err := t.Execute(&b, data); err != nil {
+		return "", fmt.Errorf("%w: unknown placeholder", ErrBadTemplate)
+	}
+	return b.String(), nil
+}
+
+// plain reports whether a template node is text or a single {{.Field}}.
+func plain(n parse.Node) bool {
+	switch n := n.(type) {
+	case *parse.TextNode:
+		return true
+	case *parse.ActionNode:
+		if len(n.Pipe.Decl) > 0 || len(n.Pipe.Cmds) != 1 || len(n.Pipe.Cmds[0].Args) != 1 {
+			return false
+		}
+		f, ok := n.Pipe.Cmds[0].Args[0].(*parse.FieldNode)
+		return ok && len(f.Ident) == 1
+	default:
+		return false
+	}
+}
+
+// Locales returns the locales to look a text up in, best first: the
+// requested one, its language, then DefaultLocale.
+func Locales(locale string) []string {
+	lang, _, _ := strings.Cut(locale, "-")
+	return slices.Compact([]string{locale, lang, DefaultLocale})
+}
+
+// Default returns the platform's text for a message.
+func Default(kind Kind, ch Channel, locale string) (Message, error) {
+	for _, l := range Locales(locale) {
+		if m, ok := DefaultIn(kind, ch, l); ok {
+			return m, nil
+		}
+	}
+	return Message{}, fmt.Errorf("notify: no template %q for %s", kind, ch)
+}
+
+// DefaultIn is Default without falling back to another locale.
+func DefaultIn(kind Kind, ch Channel, locale string) (Message, bool) {
+	m, ok := defaults[locale+"/"+string(kind)+"."+string(ch)]
+	return m, ok
+}
 
 //go:embed templates
 var templateFS embed.FS
 
-// Render fills the email template for kind in locale (falling back to
-// DefaultLocale). A template's first line is "Subject: ...", then a blank
-// line, then the plain-text body.
-func Render(kind Kind, locale string, data any) (subject, body string, err error) {
-	t := lookup(kind, locale)
-	if t == nil {
-		return "", "", fmt.Errorf("notify: no template %q", kind)
-	}
-	var buf bytes.Buffer
-	if err := t.Execute(&buf, data); err != nil {
-		return "", "", fmt.Errorf("notify: render %q: %w", kind, err)
-	}
-	head, body, ok := strings.Cut(buf.String(), "\n\n")
-	subject, found := strings.CutPrefix(head, "Subject: ")
-	if !ok || !found || strings.ContainsAny(subject, "\r\n") {
-		return "", "", errors.New("notify: template must start with a one-line \"Subject: \" header and a blank line")
-	}
-	return subject, body, nil
-}
-
-func lookup(kind Kind, locale string) *template.Template {
-	for _, l := range []string{locale, DefaultLocale} {
-		if t := byLocale[l+"/"+string(kind)]; t != nil {
-			return t
-		}
-	}
-	return nil
-}
-
-// byLocale maps "locale/kind" to its template: the platform defaults, parsed
-// once at start. Per-Tenant templates (notification_templates, docs/05 §2)
-// arrive with tenancy.
-var byLocale = func() map[string]*template.Template {
-	m := map[string]*template.Template{}
-	entries, err := templateFS.ReadDir("templates")
+// defaults maps "locale/kind.channel" to the platform's texts, read once
+// at start from templates/{locale}/{kind}.{channel}.txt. An email file's
+// first line is "Subject: ...", then a blank line, then the body.
+var defaults = func() map[string]Message {
+	out := map[string]Message{}
+	dirs, err := templateFS.ReadDir("templates")
 	if err != nil {
 		panic(err)
 	}
-	for _, dir := range entries {
+	for _, dir := range dirs {
 		files, err := templateFS.ReadDir("templates/" + dir.Name())
 		if err != nil {
 			panic(err)
 		}
 		for _, f := range files {
-			name := strings.TrimSuffix(f.Name(), ".txt")
 			src, err := templateFS.ReadFile("templates/" + dir.Name() + "/" + f.Name())
 			if err != nil {
 				panic(err)
 			}
-			m[dir.Name()+"/"+name] = template.Must(template.New(name).Option("missingkey=error").Parse(string(src)))
+			name := strings.TrimSuffix(f.Name(), ".txt")
+			m := Message{Body: strings.TrimRight(string(src), "\n")}
+			if strings.HasSuffix(name, "."+string(ChannelEmail)) {
+				head, body, ok := strings.Cut(string(src), "\n\n")
+				subject, found := strings.CutPrefix(head, "Subject: ")
+				if !ok || !found {
+					panic("notify: template " + f.Name() + " must start with a \"Subject: \" line and a blank line")
+				}
+				m = Message{Subject: subject, Body: body}
+			}
+			out[dir.Name()+"/"+name] = m
 		}
 	}
-	return m
+	return out
 }()

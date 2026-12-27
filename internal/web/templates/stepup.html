@@ -1,7 +1,23 @@
 {{define "content"}}
 <h1>{{.Title}}</h1>
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
-{{if eq .Step "reauthenticate"}}
+{{if and .Code .Code.Sent}}
+<p>{{.Intro}}</p>
+<form method="post" action="/login/stepup/code/verify" novalidate>
+  {{template "code_fields" .}}
+  <label for="code">{{.T.code_label}}</label>
+  <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required autofocus>
+  <button type="submit">{{.T.verify}}</button>
+</form>
+<form method="post" action="/login/stepup/code/send" novalidate>
+  {{template "code_fields" .}}
+  <button type="submit" class="secondary">{{.T.code_resend}}</button>
+</form>
+<p class="alt"><a href="/login/stepup?authRequest={{.AuthRequest}}">{{.T.code_restart}}</a></p>
+{{else if or (eq .Step "verify_identifier") (eq .Step "login_identifier")}}
+<p>{{.Reason}}</p>
+{{template "code_send" .}}
+{{else if eq .Step "reauthenticate"}}
 <p>{{.T.reauth_intro}}</p>
 <p class="who">{{.Email}}</p>
 <form method="post" action="/login/stepup/password" novalidate>
@@ -13,6 +29,7 @@
   <button type="submit">{{.T.continue}}</button>
 </form>
 {{else if eq .Step "mfa_prompt"}}
+{{if .TOTP}}
 <p>{{.T.mfa_intro}}</p>
 <form method="post" action="/login/stepup/totp" novalidate>
   <input type="hidden" name="authRequest" value="{{.AuthRequest}}">
@@ -31,7 +48,15 @@
     <button type="submit">{{.T.verify}}</button>
   </form>
 </details>
+{{if .Code}}
+<details class="alt-factor">
+  <summary>{{.T.code_or_sms}}</summary>
+  {{template "code_send" .}}
+</details>
+{{end}}
+{{else}}{{template "code_send" .}}{{end}}
 {{else if eq .Step "mfa_enroll"}}
+{{if .TOTP}}
 <p>{{.T.enroll_intro}}</p>
 <div class="qr-box">{{.QR}}</div>
 <p class="manual">{{.T.enroll_manual}} <code class="secret">{{.Secret}}</code></p>
@@ -44,6 +69,16 @@
   <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required autofocus>
   <button type="submit">{{.T.verify}}</button>
 </form>
+{{if .Code}}
+<details class="alt-factor">
+  <summary>{{.T.code_or_sms}}</summary>
+  {{template "code_send" .}}
+</details>
+{{end}}
+{{else}}
+<p>{{.T.enroll_sms_intro}}</p>
+{{template "code_send" .}}
+{{end}}
 {{else if eq .Step "recovery_codes"}}
 <p>{{.T.codes_intro}}</p>
 <ul class="codes">{{range .RecoveryCodes}}<li><code>{{.}}</code></li>{{end}}</ul>
@@ -81,3 +116,16 @@
 </ul>
 {{end}}
 {{end}}
+{{define "code_fields"}}<input type="hidden" name="authRequest" value="{{.AuthRequest}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  {{if not .Code.Known}}<input type="hidden" name="to" value="{{.Code.To}}">{{end}}{{end}}
+{{define "code_send"}}<form method="post" action="/login/stepup/code/send" novalidate>
+  <input type="hidden" name="authRequest" value="{{.AuthRequest}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  {{if .Code.Known}}<p>{{.T.code_known}} <span class="who">{{.Code.Target}}</span></p>
+  {{else if eq .Code.Kind "phone"}}<label for="to">{{.T.phone_label}}</label>
+  <input id="to" name="to" type="tel" autocomplete="tel" value="{{.Code.To}}" required>
+  {{else}}<label for="to">{{.T.email_label}}</label>
+  <input id="to" name="to" type="email" autocomplete="email" value="{{.Code.To}}" required>
+  {{end}}<button type="submit">{{.T.code_send}}</button>
+</form>{{end}}
