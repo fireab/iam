@@ -30,6 +30,7 @@ type Policy struct {
 	Tokens      *Tokens      `json:"tokens,omitempty"`
 	Reauth      *Reauth      `json:"reauth,omitempty"`
 	Onboarding  *Onboarding  `json:"onboarding,omitempty"`
+	SMS         *SMS         `json:"sms,omitempty"`      // Tenant Policy only
 	Branding    *Branding    `json:"branding,omitempty"` // Tenant Policy only
 }
 
@@ -88,6 +89,12 @@ type Onboarding struct {
 	DefaultMethod     *string   `json:"default_method,omitempty"`
 	LinkTTL           *Duration `json:"link_ttl,omitempty"`
 	ResendLimitPerDay *int      `json:"resend_limit_per_day,omitempty"`
+}
+
+// SMS bounds what the Tenant spends on SMS (docs/08 §5).
+type SMS struct {
+	AllowedCountries []string `json:"allowed_countries,omitempty"` // ISO 3166-1 alpha-2
+	DailyBudget      *int     `json:"daily_budget,omitempty"`      // messages per UTC day
 }
 
 // Branding of the Tenant's login pages.
@@ -169,7 +176,7 @@ func dur(v time.Duration) *Duration { d := Duration(v); return &d }
 func ptr[T any](v T) *T             { return &v }
 
 // Defaults is the platform's policy where a Tenant sets nothing (docs/06
-// §2), which is also every Tenant's starting point: an empty stored Tenant
+// §2; SMS is a second factor only where a Tenant allows it), which is also every Tenant's starting point: an empty stored Tenant
 // Policy means exactly this. It matches the lifetimes the IAM used before
 // policies existed.
 func Defaults() Policy {
@@ -177,7 +184,7 @@ func Defaults() Policy {
 		Version:     SchemaVersion,
 		Identifiers: &Identifiers{Required: []string{"email"}, AllowedForLogin: []string{"email", "phone"}},
 		Password:    &Password{MinLength: ptr(10), CheckBreached: ptr(true)},
-		MFA:         &MFA{Required: ptr(MFANone), AllowedFactors: []string{"totp", "passkey", "sms"}, RememberDeviceDays: ptr(0)},
+		MFA:         &MFA{Required: ptr(MFANone), AllowedFactors: []string{"totp", "passkey"}, RememberDeviceDays: ptr(0)},
 		Session: &Session{IdleTimeout: dur(30 * time.Minute), AbsoluteLifetime: dur(12 * time.Hour),
 			OnLimit: ptr(OnLimitEvictOldest)},
 		Tokens: &Tokens{AccessTokenTTL: dur(10 * time.Minute), RefreshTokenLifetime: dur(720 * time.Hour),
@@ -185,6 +192,7 @@ func Defaults() Policy {
 		Reauth: &Reauth{},
 		Onboarding: &Onboarding{AllowedMethods: []string{"email_link", "sms_code"}, DefaultMethod: ptr("email_link"),
 			LinkTTL: dur(72 * time.Hour), ResendLimitPerDay: ptr(3)},
+		SMS:      &SMS{AllowedCountries: []string{"ET"}, DailyBudget: ptr(500)},
 		Branding: &Branding{},
 	}
 }

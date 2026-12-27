@@ -12,6 +12,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/op"
 
 	"github.com/fireab/iam/internal/clients"
+	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/policy"
@@ -57,6 +58,7 @@ type Storage struct {
 	pool     *db.Pool
 	rdb      *redis.Client
 	policies *policy.Resolver
+	sends    func(identity.Kind) bool
 }
 
 // StorageDeps are the modules the adapter delegates to.
@@ -69,13 +71,20 @@ type StorageDeps struct {
 	Sessions *session.Store
 	// JWKS serves the published keys (required).
 	JWKS *token.JWKSCache
+	// Sends reports whether codes can be sent to an Identifier kind
+	// (contact.Service.Sends); nil means none can.
+	Sends func(identity.Kind) bool
 }
 
 var _ op.Storage = (*Storage)(nil)
 
 // NewStorage returns the adapter.
 func NewStorage(d StorageDeps) *Storage {
+	if d.Sends == nil {
+		d.Sends = func(identity.Kind) bool { return false }
+	}
 	return &Storage{
+		sends:    d.Sends,
 		registry: d.Registry, auth: d.Auth, requests: newAuthRequests(d.Redis), signer: d.Signer,
 		sessions: d.Sessions, jwks: d.JWKS, pool: d.Pool, rdb: d.Redis,
 		policies: policy.NewResolver(d.Pool, d.Redis),

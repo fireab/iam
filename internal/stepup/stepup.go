@@ -41,9 +41,12 @@ const (
 // Step is what the session must do next.
 type Step struct {
 	Kind Kind
-	// Supported is false for a step the IAM cannot run yet (passkeys, phone
-	// verification): the login is refused instead of prompted.
+	// Supported is false for a step the IAM cannot run (passkeys do not
+	// exist yet; no provider sends the code): the login is refused instead
+	// of prompted.
 	Supported bool
+	// TOTP and SMS are the factors offered (MFAPrompt, MFAEnroll).
+	TOTP, SMS bool
 	// IdentifierKind is the Identifier kind to verify (VerifyIdentifier),
 	// or an allowed one (LoginIdentifier).
 	IdentifierKind string
@@ -64,8 +67,11 @@ type Input struct {
 	// factors), before this request: the start of its idle time.
 	LastSeen time.Time
 	AMR      []string
-	// LoginKind is the Identifier kind the session signed in with.
-	LoginKind string
+	// LoginKinds are the Identifier kinds the session signed in with or
+	// proved with a code since.
+	LoginKinds []string
+	// SendsEmail and SendsSMS: the IAM can send codes that way.
+	SendsEmail, SendsSMS bool
 
 	// The authorization request.
 	MaxAge    *time.Duration // max_age, if sent (0 for prompt=login)
@@ -82,6 +88,7 @@ type Input struct {
 
 	// The Account.
 	HasTOTP        bool
+	HasSMS         bool     // SMS factor enabled
 	VerifiedKinds  []string // Identifier kinds with a verified Identifier
 	PasswordLength int      // length at set time; 0: no password
 	// OverSessionLimit: this session entering would put the Account above
@@ -158,18 +165,22 @@ func Evaluate(in Input) (Step, bool) {
 	if p.Identifiers != nil {
 		for _, kind := range p.Identifiers.Required {
 			if !slices.Contains(in.VerifiedKinds, kind) {
-				// Not run yet: signing in already needs a verified email,
-				// and phone verification arrives with SMS.
-				return Step{Kind: VerifyIdentifier, IdentifierKind: kind}, true
+				return Step{Kind: VerifyIdentifier, IdentifierKind: kind, Supported: in.sends(kind)}, true
 			}
 		}
-		// 5. Signed in with an Identifier kind allowed for login.
-		if in.LoginKind != "" && !slices.Contains(p.Identifiers.AllowedForLogin, in.LoginKind) {
+		// 5. Signed in with an Identifier kind allowed for login, or proved
+		// one of an allowed kind since. One the Account already has is
+		// asked for before a new one.
+		allowed := p.Identifiers.AllowedForLogin
+		if !slices.ContainsFunc(in.LoginKinds, func(k string) bool { return slices.Contains(allowed, k) }) {
 			kind := ""
-			if len(p.Identifiers.AllowedForLogin) > 0 {
-				kind = p.Identifiers.AllowedForLogin[0]
+			if len(allowed) > 0 {
+				kind = allowed[0]
 			}
-			return Step{Kind: LoginIdentifier, IdentifierKind: kind}, true // only email signs in so far
+			if i := slices.IndexFunc(allowed, func(k string) bool { return slices.Contains(in.VerifiedKinds, k) }); i >= 0 {
+				kind = allowed[i]
+			}
+			return Step{Kind: LoginIdentifier, IdentifierKind: kind, Supported: in.sends(kind)}, true
 		}
 	}
 
@@ -187,18 +198,30 @@ func Evaluate(in Input) (Step, bool) {
 	return Step{}, false
 }
 
-// mfaStep is rule 2's step: prompt for a factor the Account has, else
-// force enrollment. Only TOTP can be prompted for or enrolled so far.
+// sends reports whether a code can be sent to an Identifier of this kind.
+func (in Input) sends(kind string) bool {
+	return (kind == "email" && in.SendsEmail) || (kind == "phone" && in.SendsSMS)
+}
+
+// mfaStep is rule 2's step: prompt for an allowed factor the Account has,
+// else force enrollment of one. An Account whose factors are all of a kind
+// this Tenant does not allow proves one of them first: a password alone
+// must never add a factor beside an existing one, or it could replace it.
 func mfaStep(in Input, allowed []string) Step {
-	totp := slices.Contains(allowed, "totp")
-	switch {
-	case totp && in.HasTOTP:
-		return Step{Kind: MFAPrompt, Supported: true}
-	case totp:
-		return Step{Kind: MFAEnroll, Supported: true}
-	default: // passkey or SMS only
-		return Step{Kind: MFAEnroll}
+	totp, sms := slices.Contains(allowed, "totp"), slices.Contains(allowed, "sms") && in.SendsSMS
+	if (totp && in.HasTOTP) || (sms && in.HasSMS) {
+		return Step{Kind: MFAPrompt, Supported: true, TOTP: totp && in.HasTOTP, SMS: sms && in.HasSMS}
 	}
+	if !totp && !sms {
+		return Step{Kind: MFAEnroll} // passkey only, or no SMS provider
+	}
+	proved := func(methods ...string) bool {
+		return slices.ContainsFunc(methods, func(m string) bool { return slices.Contains(in.AMR, m) })
+	}
+	if (in.HasTOTP || in.HasSMS) && !proved(token.AMRTOTP, token.AMRRecoveryCode, token.AMRSMS) {
+		return Step{Kind: MFAPrompt, Supported: in.HasTOTP || in.SendsSMS, TOTP: in.HasTOTP, SMS: in.HasSMS && in.SendsSMS}
+	}
+	return Step{Kind: MFAEnroll, Supported: true, TOTP: totp, SMS: sms}
 }
 
 var mfaRank = map[policy.MFALevel]int{policy.MFANone: 0, policy.MFAAny: 1, policy.MFAPhishingResistant: 2}

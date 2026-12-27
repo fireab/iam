@@ -292,7 +292,7 @@ func TestSchemaMatchesCode(t *testing.T) {
 		without []string
 	}{
 		"tenant": {TenantSchema, nil},
-		"client": {ClientSchema, []string{"branding", "identifiers.required"}},
+		"client": {ClientSchema, []string{"branding", "sms", "identifiers.required"}},
 	} {
 		var s map[string]any
 		if err := json.Unmarshal(c.schema, &s); err != nil {
@@ -410,7 +410,14 @@ func edges(t *testing.T, schema, path string, def map[string]any) {
 		expect("not-a-value", false)
 	}
 	if items, ok := def["items"].(map[string]any); ok {
-		for _, v := range items["enum"].([]any) {
+		enum, _ := items["enum"].([]any)
+		if items["pattern"] == "^[A-Z]{2}$" {
+			enum = []any{"ET", "KE"}
+		}
+		if len(enum) == 0 {
+			t.Errorf("%s %s: the list's values are not checked", schema, path)
+		}
+		for _, v := range enum {
 			expect([]any{v}, true)
 		}
 		expect([]any{"not-a-value"}, false)

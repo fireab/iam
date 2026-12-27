@@ -33,6 +33,8 @@ const (
 	stepUpEnrollPath      = "/login/stepup/enroll"       // rule 2: confirm a new TOTP
 	stepUpNewPasswordPath = "/login/stepup/new-password" // #nosec G101 -- a URL path; rule 6: change password
 	stepUpSignOutPath     = "/login/stepup/sign-out"     // rule 7: sign another device out (deny_new)
+	stepUpSendCodePath    = "/login/stepup/code/send"    // rules 2, 4 and 5: send a one-time code
+	stepUpVerifyCodePath  = "/login/stepup/code/verify"  // rules 2, 4 and 5: the code
 )
 
 // actionReauthenticated audits a Step-up re-authentication (rule 1).
@@ -47,6 +49,8 @@ type stepUpView struct {
 	sess  session.Session
 	token string // the session cookie value
 	lc    *i18n.Localizer
+	to    string // where a code goes, as entered (codeForm.To)
+	sent  bool   // a code is on its way
 }
 
 // stepUpPage shows the step the session needs next.
@@ -121,12 +125,23 @@ func (l *Login) showStep(v stepUpView, errID string, enrollment *mfa.Enrollment)
 	if errID != "" {
 		p.Error, status = msg(v.lc, errID, nil), http.StatusUnprocessableEntity
 	}
-	email, err := l.primaryEmail(ctx, v.st.AccountID)
+	name, err := l.accountName(ctx, v.st.AccountID)
 	if err != nil {
 		l.serverError(v.w, v.r, v.lc, "step-up account", err)
 		return
 	}
-	p.Email = email
+	p.Email, p.TOTP = name, v.st.Step.TOTP
+	cs, err := l.codeStep(ctx, v)
+	if err != nil {
+		l.serverError(v.w, v.r, v.lc, "step-up code", err)
+		return
+	}
+	if cs != nil {
+		p.Code = cs.form(v.to, v.sent)
+		if v.sent {
+			p.Intro = msg(v.lc, "login.code.sent", map[string]string{"To": p.Code.Target})
+		}
+	}
 	switch v.st.Step.Kind {
 	case stepup.Reauthenticate:
 		p.Title = t["reauth_title"]
@@ -134,8 +149,11 @@ func (l *Login) showStep(v stepUpView, errID string, enrollment *mfa.Enrollment)
 		p.Title = t["mfa_title"]
 	case stepup.MFAEnroll:
 		p.Title = t["enroll_title"]
+		if !p.TOTP || v.sent {
+			break // no authenticator app allowed, or the user chose SMS
+		}
 		if enrollment == nil {
-			e, err := l.cfg.MFA.BeginTOTP(ctx, v.st.AccountID, email, "")
+			e, err := l.cfg.MFA.BeginTOTP(ctx, v.st.AccountID, name, "")
 			if err != nil {
 				l.serverError(v.w, v.r, v.lc, "begin totp enrollment", err)
 				return
@@ -148,6 +166,12 @@ func (l *Login) showStep(v stepUpView, errID string, enrollment *mfa.Enrollment)
 		}
 		p.Enrollment, p.Secret = enrollment.ID.String(), enrollment.Secret
 		p.OTPAuthURI = template.URL(enrollment.URI) // #nosec G203 -- otpauth URI built by mfa from a random secret
+	case stepup.VerifyIdentifier:
+		p.Title = t["verify_"+p.Code.Kind+"_title"]
+		p.Reason = t["verify_"+p.Code.Kind+"_intro"]
+	case stepup.LoginIdentifier:
+		p.Title = t["verify_"+p.Code.Kind+"_title"]
+		p.Reason = t["login_"+p.Code.Kind+"_intro"]
 	case stepup.ChangePassword:
 		p.Title = t["newpw_title"]
 		p.Intro = msg(v.lc, "login.newpw.intro", map[string]string{"Min": strconv.Itoa(v.st.Step.MinLength)})
@@ -162,20 +186,28 @@ func (l *Login) showStep(v stepUpView, errID string, enrollment *mfa.Enrollment)
 	l.render(v.w, status, "stepup", p)
 }
 
-// primaryEmail is the Account's primary email, shown on the Step-up pages
-// (the user is signed in, so showing it reveals nothing).
-func (l *Login) primaryEmail(ctx context.Context, accountID uuid.UUID) (string, error) {
-	var email string
+// accountName is the Account's email, or its phone when it has none, shown
+// on the Step-up pages: the user signed in with one of them.
+func (l *Login) accountName(ctx context.Context, accountID uuid.UUID) (string, error) {
+	idents, err := l.identifiers(ctx, accountID)
+	if err != nil {
+		return "", err
+	}
+	if i, ok := identity.Preferred(idents, identity.KindEmail); ok {
+		return i.Value, nil
+	}
+	i, _ := identity.Preferred(idents, identity.KindPhone)
+	return i.Value, nil
+}
+
+func (l *Login) identifiers(ctx context.Context, accountID uuid.UUID) ([]identity.Identifier, error) {
+	var idents []identity.Identifier
 	err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		idents, err := identity.ListIdentifiers(ctx, tx, accountID)
-		for _, i := range idents {
-			if i.Kind == identity.KindEmail && (i.Primary || email == "") {
-				email = i.Value
-			}
-		}
+		var err error
+		idents, err = identity.ListIdentifiers(ctx, tx, accountID)
 		return err
 	})
-	return email, err
+	return idents, err
 }
 
 // postedStep checks a Step-up form post and loads its state for the step
@@ -206,13 +238,13 @@ func (l *Login) stepUpPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	email, err := l.primaryEmail(ctx, v.st.AccountID)
+	name, err := l.accountName(ctx, v.st.AccountID)
 	if err != nil {
 		l.serverError(w, r, v.lc, "step-up account", err)
 		return
 	}
 	lim := l.cfg.Limits
-	subject := l.pseudonym(email)
+	subject := l.pseudonym(name)
 	if d := lim.Limiter.Attempt(ctx, subject, lim.Failures); !d.Allowed {
 		l.tooMany(w, v.lc, d.RetryAfter)
 		return
@@ -250,6 +282,10 @@ func (l *Login) stepUpPassword(w http.ResponseWriter, r *http.Request) {
 func (l *Login) stepUpTOTP(w http.ResponseWriter, r *http.Request) {
 	v, ok := l.postedStep(w, r, stepup.MFAPrompt)
 	if !ok {
+		return
+	}
+	if !v.st.Step.TOTP {
+		l.toNextStep(v)
 		return
 	}
 	err := l.cfg.MFA.VerifyTOTP(r.Context(), v.st.AccountID, r.PostFormValue("code"), v.actor())
@@ -307,6 +343,10 @@ func (l *Login) stepUpEnroll(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !v.st.Step.TOTP {
+		l.toNextStep(v)
+		return
+	}
 	ctx := r.Context()
 	enrollmentID, err := uuid.Parse(r.PostFormValue("enrollment"))
 	if err != nil {
@@ -317,8 +357,8 @@ func (l *Login) stepUpEnroll(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var again *mfa.Enrollment
 		if errors.Is(err, mfa.ErrInvalidCode) {
-			email, eerr := l.primaryEmail(ctx, v.st.AccountID)
-			if e, perr := l.cfg.MFA.PendingTOTP(ctx, v.st.AccountID, enrollmentID, email); eerr == nil && perr == nil {
+			name, eerr := l.accountName(ctx, v.st.AccountID)
+			if e, perr := l.cfg.MFA.PendingTOTP(ctx, v.st.AccountID, enrollmentID, name); eerr == nil && perr == nil {
 				again = &e
 			}
 		}
@@ -354,13 +394,13 @@ func (l *Login) stepUpNewPasswordSubmit(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
-	email, err := l.primaryEmail(ctx, v.st.AccountID)
+	name, err := l.accountName(ctx, v.st.AccountID)
 	if err != nil {
 		l.serverError(w, r, v.lc, "step-up account", err)
 		return
 	}
 	lim := l.cfg.Limits
-	subject := l.pseudonym(email)
+	subject := l.pseudonym(name)
 	if d := lim.Limiter.Attempt(ctx, subject, lim.Failures); !d.Allowed {
 		l.tooMany(w, v.lc, d.RetryAfter)
 		return

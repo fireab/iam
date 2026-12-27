@@ -210,6 +210,28 @@
         }
       }
     },
+    "sms": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowed_countries": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}$"
+          },
+          "uniqueItems": true,
+          "description": "Countries (ISO 3166-1 alpha-2) SMS may be sent to.",
+          "minItems": 1
+        },
+        "daily_budget": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000,
+          "description": "SMS the Tenant may send per UTC day; 0 stops all SMS."
+        }
+      }
+    },
     "branding": {
       "type": "object",
       "additionalProperties": false,

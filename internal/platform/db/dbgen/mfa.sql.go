@@ -81,6 +81,18 @@ func (q *Queries) DeleteRecoveryCodes(ctx context.Context, accountID uuid.UUID) 
 	return err
 }
 
+const deleteSMSFactor = `-- name: DeleteSMSFactor :execrows
+DELETE FROM sms_factor WHERE account_id = $1
+`
+
+func (q *Queries) DeleteSMSFactor(ctx context.Context, accountID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSMSFactor, accountID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteTOTP = `-- name: DeleteTOTP :execrows
 DELETE FROM totp_credentials WHERE id = $1 AND account_id = $2 AND confirmed_at IS NOT NULL
 `
@@ -121,6 +133,27 @@ func (q *Queries) GetPendingTOTP(ctx context.Context, arg GetPendingTOTPParams) 
 		&i.Label,
 		&i.LastUsedStep,
 		&i.ConfirmedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getSMSFactorPhone = `-- name: GetSMSFactorPhone :one
+SELECT i.id, i.account_id, i.kind, i.value_norm, i.verified_at, i.is_primary, i.created_at FROM sms_factor f JOIN account_identifiers i ON i.id = f.identifier_id
+WHERE f.account_id = $1 AND i.account_id = f.account_id AND i.kind = 'phone' AND i.verified_at IS NOT NULL
+`
+
+// The verified phone an Account's SMS factor sends to.
+func (q *Queries) GetSMSFactorPhone(ctx context.Context, accountID uuid.UUID) (AccountIdentifier, error) {
+	row := q.db.QueryRow(ctx, getSMSFactorPhone, accountID)
+	var i AccountIdentifier
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.Kind,
+		&i.ValueNorm,
+		&i.VerifiedAt,
+		&i.IsPrimary,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -249,6 +282,21 @@ func (q *Queries) MarkRecoveryCodeUsed(ctx context.Context, id uuid.UUID) (int64
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setSMSFactor = `-- name: SetSMSFactor :exec
+INSERT INTO sms_factor (account_id, identifier_id) VALUES ($1, $2)
+ON CONFLICT (account_id) DO UPDATE SET identifier_id = EXCLUDED.identifier_id, enabled_at = now()
+`
+
+type SetSMSFactorParams struct {
+	AccountID    uuid.UUID
+	IdentifierID uuid.UUID
+}
+
+func (q *Queries) SetSMSFactor(ctx context.Context, arg SetSMSFactorParams) error {
+	_, err := q.db.Exec(ctx, setSMSFactor, arg.AccountID, arg.IdentifierID)
+	return err
 }
 
 const useTOTPStep = `-- name: UseTOTPStep :execrows

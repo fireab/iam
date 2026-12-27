@@ -16,25 +16,6 @@ import (
 	"time"
 )
 
-func TestRenderVerifyEmail(t *testing.T) {
-	subject, body, err := Render(KindVerifyEmail, "am", struct {
-		Code    string
-		Minutes int
-	}{"042133", 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(subject, "042133") || !strings.Contains(body, "042133") || !strings.Contains(body, "10 minutes") {
-		t.Errorf("subject %q body %q", subject, body)
-	}
-	if _, _, err := Render(KindVerifyEmail, "en", struct{ Code string }{"1"}); err == nil {
-		t.Error("missing template field accepted")
-	}
-	if _, _, err := Render("nope", "en", nil); err == nil {
-		t.Error("unknown template accepted")
-	}
-}
-
 // fakeSMTP is a minimal SMTP server that records one message.
 type fakeSMTP struct {
 	addr     string

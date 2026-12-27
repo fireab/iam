@@ -189,9 +189,18 @@ func (o *OTPs) update(ctx context.Context, key string, fn func(otpEntry) (func(g
 
 // key is the entry's Redis key: the Identifier appears only as an HMAC.
 func (o *OTPs) key(purpose redis.OTPPurpose, identifier string) string {
+	return redis.OTPKey(purpose, o.pseudonym(identifier))
+}
+
+func (o *OTPs) pseudonym(identifier string) []byte {
 	m := hmac.New(sha256.New, o.idKey)
 	m.Write([]byte(identifier))
-	return redis.OTPKey(purpose, m.Sum(nil))
+	return m.Sum(nil)
+}
+
+// Pseudonym is the keyed hash that stands for an Identifier in Redis.
+func (o *OTPs) Pseudonym(identifier string) string {
+	return hex.EncodeToString(o.pseudonym(identifier))
 }
 
 // mac binds the code to its purpose and Identifier, so a code issued for one

@@ -54,3 +54,15 @@ SELECT count(*) FROM recovery_codes WHERE account_id = @account_id AND used_at I
 -- name: DeleteAllTOTP :execrows
 -- Every TOTP credential of an Account, confirmed or not (MFA reset, F12).
 DELETE FROM totp_credentials WHERE account_id = @account_id;
+
+-- name: SetSMSFactor :exec
+INSERT INTO sms_factor (account_id, identifier_id) VALUES (@account_id, @identifier_id)
+ON CONFLICT (account_id) DO UPDATE SET identifier_id = EXCLUDED.identifier_id, enabled_at = now();
+
+-- name: GetSMSFactorPhone :one
+-- The verified phone an Account's SMS factor sends to.
+SELECT i.* FROM sms_factor f JOIN account_identifiers i ON i.id = f.identifier_id
+WHERE f.account_id = @account_id AND i.account_id = f.account_id AND i.kind = 'phone' AND i.verified_at IS NOT NULL;
+
+-- name: DeleteSMSFactor :execrows
+DELETE FROM sms_factor WHERE account_id = @account_id;

@@ -62,6 +62,7 @@ const (
 	RateLimitIP         RateLimitScope = "ip"
 	RateLimitIdentifier RateLimitScope = "identifier"
 	RateLimitClient     RateLimitScope = "client"
+	RateLimitCountry    RateLimitScope = "country"
 )
 
 // RateLimitKey holds a sliding window for one rule (name, e.g. "token") and

@@ -47,8 +47,8 @@
 | Load balancer / TLS | Caddy (automatic TLS) or nginx/HAProxy | ◻ |
 | Backups | `pgBackRest` or WAL-G (base backups + WAL to object storage, encrypted) | ◻ |
 | Secrets | Docker secrets (master key, DB password, provider creds) | ✅ |
-| Email | `Notifier` interface: SMTP adapter + one transactional API adapter | ✅ interface |
-| SMS | `Notifier` interface: adapter for a local SMS gateway / aggregator | ✅ interface |
+| Email | `Notifier`: SMTP adapter, or an HTTP adapter for a transactional email API (`IAM_EMAIL_PROVIDER`) | ✅ |
+| SMS | `Notifier`: HTTP adapter for a gateway / aggregator (`IAM_SMS_PROVIDER`). URL, key header and JSON body are configuration, so a provider is changed without code | ✅ adapter, ◻ provider |
 | Monitoring | Prometheus + Grafana, Loki for logs, Tempo/Jaeger for traces; Alertmanager | ◻ |
 
 ## Engineering tooling

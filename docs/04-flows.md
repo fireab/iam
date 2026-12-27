@@ -285,7 +285,7 @@ Details (scope, locking, what counts as new, signing in again after an eviction)
 
 - **TOTP:** generate a secret → show the QR code (`otpauth://`) → confirm with a code → store the secret envelope-encrypted → issue 10 recovery codes (shown once, stored hashed).
 - **Passkey:** WebAuthn `navigator.credentials.create` with `rp.id = iam.example.com` and `userVerification = preferred` → store the credential ID, public key and sign count.
-- **SMS (only if the Tenant enabled it):** verify the phone → mark it usable as a factor (`amr: sms`, never `phr`).
+- **SMS (only if the Tenant enabled it):** verify the phone → mark it usable as a factor (`amr: sms`, never `phr`). Details: docs/06 §4 "Phone and SMS (decided in 123ru7v3cht)".
 
 Details (decided in 123ru7v3chm, `internal/mfa`):
 

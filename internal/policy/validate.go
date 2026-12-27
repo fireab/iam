@@ -64,6 +64,8 @@ var (
 	maxActiveMax             = 100
 	maxResendPerDay          = 10
 	maxDisplayName           = 100
+	maxSMSBudget             = 100000
+	countryPattern           = regexp.MustCompile(`^[A-Z]{2}$`)
 	colorPattern             = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 	localePattern            = regexp.MustCompile(`^[a-z]{2,3}(-[A-Z]{2})?$`)
 	assetPattern             = regexp.MustCompile(`^ast_[A-Za-z0-9_-]{1,60}$`)
@@ -91,6 +93,9 @@ func ValidateClient(p Policy, above Policy) error {
 	var errs fieldList
 	if p.Branding != nil {
 		errs.add("branding", "is set by the Tenant Policy only")
+	}
+	if p.SMS != nil {
+		errs.add("sms", "is set by the Tenant Policy only")
 	}
 	if p.Identifiers != nil && p.Identifiers.Required != nil {
 		errs.add("identifiers.required", "is set by the Tenant Policy only")
@@ -160,6 +165,10 @@ func checkValues(p Policy, errs *fieldList) {
 		}
 		checkDur(errs, "onboarding.link_ttl", o.LinkTTL, linkTTLLo, linkTTLHi)
 		checkInt(errs, "onboarding.resend_limit_per_day", o.ResendLimitPerDay, 0, maxResendPerDay)
+	}
+	if m := p.SMS; m != nil {
+		checkCountries(errs, "sms.allowed_countries", m.AllowedCountries)
+		checkInt(errs, "sms.daily_budget", m.DailyBudget, 0, maxSMSBudget)
 	}
 	if b := p.Branding; b != nil {
 		if b.DisplayName != nil && (strings.TrimSpace(*b.DisplayName) == "" || len([]rune(*b.DisplayName)) > maxDisplayName) {
@@ -281,6 +290,22 @@ func checkSet(errs *fieldList, field string, v, allowed []string, nonEmpty bool)
 			return
 		}
 		seen[e] = true
+	}
+}
+
+func checkCountries(errs *fieldList, field string, v []string) {
+	if v != nil && len(v) == 0 {
+		errs.add(field, "must not be empty (sms.daily_budget 0 stops all SMS)")
+	}
+	for i, c := range v {
+		if !countryPattern.MatchString(c) {
+			errs.add(field, "must hold two-letter country codes such as ET, not %q", c)
+			return
+		}
+		if slices.Contains(v[:i], c) {
+			errs.add(field, "lists %s twice", c)
+			return
+		}
 	}
 }
 

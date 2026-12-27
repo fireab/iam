@@ -43,6 +43,10 @@ func Overlay(base, p Policy) Policy {
 		setPtr(&out.Onboarding.LinkTTL, o.LinkTTL)
 		setPtr(&out.Onboarding.ResendLimitPerDay, o.ResendLimitPerDay)
 	}
+	if m := p.SMS; m != nil {
+		set(&out.SMS.AllowedCountries, m.AllowedCountries)
+		setPtr(&out.SMS.DailyBudget, m.DailyBudget)
+	}
 	if b := p.Branding; b != nil {
 		setPtr(&out.Branding.DisplayName, b.DisplayName)
 		setPtr(&out.Branding.LogoAssetID, b.LogoAssetID)
@@ -56,7 +60,7 @@ func Overlay(base, p Policy) Policy {
 // for every setting c sets (docs/06 §1): numbers take the minimum
 // (lifetimes, limits) or the maximum (password length), sets intersect,
 // requirements take the stronger one (mfa.required, check_breached,
-// on_limit). Branding and identifiers.required come from base only.
+// on_limit). Branding, sms and identifiers.required come from base only.
 //
 // Combine never loosens base, even when c would (ValidateClient refuses
 // that at save time; a Tenant Policy tightened later can leave an older
@@ -145,6 +149,9 @@ func clone(p Policy) Policy {
 		o := *p.Onboarding
 		o.AllowedMethods = cp(o.AllowedMethods)
 		out.Onboarding = &o
+	}
+	if p.SMS != nil {
+		out.SMS = &SMS{AllowedCountries: cp(p.SMS.AllowedCountries), DailyBudget: p.SMS.DailyBudget}
 	}
 	if p.Branding != nil {
 		out.Branding = ptr(*p.Branding)

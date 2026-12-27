@@ -24,11 +24,27 @@ type Email struct {
 	Text    string
 }
 
-// Notifier delivers notifications (docs/09-tech-stack.md). Email only for
-// now: SMTP (Mailpit in dev); a transactional API adapter and SMS arrive
-// later.
-type Notifier interface {
+// SMS is one text message to one phone number (E.164).
+type SMS struct {
+	To   string
+	Text string
+}
+
+// EmailSender delivers email: SMTP, or HTTP for a transactional email API.
+type EmailSender interface {
 	SendEmail(ctx context.Context, e Email) error
+}
+
+// SMSSender delivers SMS: HTTP for a gateway or aggregator, SMSSink in dev.
+type SMSSender interface {
+	SendSMS(ctx context.Context, m SMS) error
+}
+
+// Notifier is the configured providers (docs/09-tech-stack.md). A nil one
+// means the IAM cannot send on that channel.
+type Notifier struct {
+	Email EmailSender
+	SMS   SMSSender
 }
 
 // SMTPConfig configures the SMTP adapter.

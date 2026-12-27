@@ -1,8 +1,8 @@
 -- name: InsertSession :one
 INSERT INTO iam_sessions (id, token_hash, account_id, auth_time, amr, acr, user_agent, ip, device_label,
-                          idle_timeout_s, absolute_s, idle_expires_at, expires_at)
+                          idle_timeout_s, absolute_s, idle_expires_at, expires_at, login_kind)
 VALUES (@id, @token_hash, @account_id, @auth_time, @amr, @acr, sqlc.narg(user_agent), sqlc.narg(ip), sqlc.narg(device_label),
-        @idle_timeout_s, @absolute_s, @idle_expires_at, @expires_at)
+        @idle_timeout_s, @absolute_s, @idle_expires_at, @expires_at, @login_kind)
 RETURNING *;
 
 -- name: GetActiveSessionByTokenHash :one
@@ -91,3 +91,14 @@ RETURNING id, token_hash;
 
 -- name: GetSessionAccount :one
 SELECT account_id FROM iam_sessions WHERE id = @id;
+
+-- name: AddVerifiedIdentifier :one
+-- An Identifier was proved with a code during the session (Step-up rules 4
+-- and 5). A use: the idle window starts over.
+UPDATE iam_sessions
+SET verified_identifiers = array_append(array_remove(verified_identifiers, sqlc.arg(identifier_id)::uuid), sqlc.arg(identifier_id)::uuid),
+    last_seen_at         = now(),
+    idle_expires_at      = least(now() + make_interval(secs => idle_timeout_s), expires_at)
+WHERE token_hash = @token_hash AND account_id = @account_id AND status = 'active'
+  AND idle_expires_at > now() AND expires_at > now()
+RETURNING *;

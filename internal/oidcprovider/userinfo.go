@@ -212,11 +212,13 @@ func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserI
 			userinfo.Locale = oidc.NewLocale(tag)
 		}
 	}
-	if slices.Contains(scopes, oidc.ScopeEmail) {
-		for _, i := range idents {
-			if i.Kind == identity.KindEmail && i.Primary {
-				userinfo.Email, userinfo.EmailVerified = i.Value, oidc.Bool(i.Verified())
-			}
+	for _, i := range idents {
+		switch {
+		case !i.Primary:
+		case i.Kind == identity.KindEmail && slices.Contains(scopes, oidc.ScopeEmail):
+			userinfo.Email, userinfo.EmailVerified = i.Value, oidc.Bool(i.Verified())
+		case i.Kind == identity.KindPhone && slices.Contains(scopes, oidc.ScopePhone):
+			userinfo.PhoneNumber, userinfo.PhoneNumberVerified = i.Value, oidc.Bool(i.Verified())
 		}
 	}
 	return nil

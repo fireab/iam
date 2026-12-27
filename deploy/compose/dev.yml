@@ -4,7 +4,7 @@
 #
 # iam (serve) and worker run the same image, as in production. Postgres and
 # Redis are exposed on localhost so `go run ./cmd/iam serve` also works
-# against them. Mailpit catches all email: UI at http://localhost:8025.
+# against them. Mailpit catches all email and SMS: UI at http://localhost:8025.
 #
 # Dev credentials below are for this local stack only. Production reads
 # secrets from Docker secrets (<NAME>_FILE), never from this file.
@@ -19,6 +19,11 @@ x-iam-env: &iam-env
   IAM_MIGRATE_DB_URL: postgres://iam:iam@postgres:5432/iam?sslmode=disable
   IAM_REDIS_URL: redis://redis:6379/0
   IAM_MASTER_KEY_FILE: /run/secrets/iam_master_key
+  # Email and SMS both land in Mailpit; an SMS is sent to <digits>@sms.invalid.
+  IAM_EMAIL_PROVIDER: smtp
+  IAM_EMAIL_FROM: Central IAM <no-reply@iam.localhost>
+  IAM_SMTP_URL: smtp://mailpit:1025
+  IAM_SMS_PROVIDER: sink
 
 # Both services carry the build so `up --build` never tries to pull iam:dev
 # from a registry; the second build is fully cached.
@@ -111,9 +116,6 @@ services:
     ports:
       - "127.0.0.1:8025:8025" # web UI
       - "127.0.0.1:1025:1025" # SMTP
-
-  # The SMS sink arrives with the Notifier in M3 (phone Identifier + SMS OTP
-  # ticket), together with the SMS adapter it receives from.
 
 secrets:
   # Dev-only key (marked DEV ONLY, refused outside IAM_ENV=dev).

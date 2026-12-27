@@ -512,6 +512,7 @@ type IamSession struct {
 	CreatedAt           pgtype.Timestamptz
 	IdleTimeoutS        int32
 	AbsoluteS           int32
+	LoginKind           IdentifierKind
 }
 
 type LastUsedTenant struct {
@@ -531,6 +532,17 @@ type Membership struct {
 	AddedVia   string
 	CreatedAt  pgtype.Timestamptz
 	UpdatedAt  pgtype.Timestamptz
+}
+
+type NotificationTemplate struct {
+	ID        uuid.UUID
+	TenantID  uuid.UUID
+	Kind      string
+	Channel   string
+	Locale    string
+	Subject   pgtype.Text
+	Body      string
+	UpdatedAt pgtype.Timestamptz
 }
 
 type OutboxEvent struct {
@@ -587,6 +599,18 @@ type SigningKey struct {
 	ActivatedAt      pgtype.Timestamptz
 	RetiredAt        pgtype.Timestamptz
 	CreatedAt        pgtype.Timestamptz
+}
+
+type SmsFactor struct {
+	AccountID    uuid.UUID
+	IdentifierID uuid.UUID
+	EnabledAt    pgtype.Timestamptz
+}
+
+type SmsUsage struct {
+	TenantID uuid.UUID
+	Day      pgtype.Date
+	Sent     int32
 }
 
 type Tenant struct {

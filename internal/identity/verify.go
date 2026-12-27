@@ -23,18 +23,12 @@ import (
 type EmailVerification struct {
 	pool *db.Pool
 	otps *OTPs
-	mail notify.Notifier
+	mail notify.EmailSender
 }
 
 // NewEmailVerification returns the service.
-func NewEmailVerification(pool *db.Pool, otps *OTPs, mail notify.Notifier) *EmailVerification {
+func NewEmailVerification(pool *db.Pool, otps *OTPs, mail notify.EmailSender) *EmailVerification {
 	return &EmailVerification{pool: pool, otps: otps, mail: mail}
-}
-
-// verifyEmailData fills the verify_email template.
-type verifyEmailData struct {
-	Code    string
-	Minutes int
 }
 
 // Send emails a new code to the email Identifier, if it exists and is not
@@ -71,8 +65,11 @@ func (v *EmailVerification) Send(ctx context.Context, rawEmail string) error {
 	if err != nil {
 		return err
 	}
-	subject, body, err := notify.Render(notify.KindVerifyEmail, acc.Locale,
-		verifyEmailData{Code: code, Minutes: int(v.otps.TTL().Minutes())})
+	text, err := notify.Default(notify.KindCode, notify.ChannelEmail, acc.Locale)
+	if err != nil {
+		return err
+	}
+	subject, body, err := text.Render(notify.CodeData{Code: code, Minutes: int(v.otps.TTL().Minutes())})
 	if err != nil {
 		return err
 	}

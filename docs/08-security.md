@@ -21,7 +21,7 @@
 | TOTP seed | Envelope-encrypted; ±1 step window; last-used step stored to block reuse |
 | Passkey | Public key only; sign-count regression is flagged; `rp.id` = IAM host |
 | Recovery codes | 10 × 10 characters (32-symbol alphabet, 50 bits each), stored as HMAC-SHA256 under a key derived (HKDF) from the master key version recorded on the row, single use; wrong codes share the TOTP attempt limit |
-| Email/SMS OTP | 6 digits, stored in Redis only as HMAC-SHA256 under a key derived (HKDF) from the master key and bound to purpose + Identifier, 5 attempts then locked until expiry, 10 min TTL, resend throttled (1 per minute, 5 per entry); emailed directly, never through the outbox, so the plain code is never written to PostgreSQL |
+| Email/SMS OTP | 6 digits, stored in Redis only as HMAC-SHA256 under a key derived (HKDF) from the master key and bound to purpose + Identifier (a sign-in code also to the Account that asked), 5 attempts then locked until expiry, 10 min TTL, resend throttled (1 per minute, 5 per entry); sent directly, never through the outbox, so the plain code is never written to PostgreSQL |
 | Client secrets | 256-bit random, shown once, SHA-256 stored, optional expiry |
 | Refresh tokens / codes / invitation tokens | 256-bit random, SHA-256 stored |
 
@@ -57,6 +57,10 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
   - The client IP is the TCP peer. Behind the load balancer (M8) it must come from the trusted proxy header, or every user shares one limit.
 - **Logout:** RP-initiated logout needs an `id_token_hint`. It ends the browser's own session and the hint's `sid` only when that is the browser's session or the hint is unexpired, so a leaked old ID token cannot sign a user out in other browsers. Refusals show a localized error page, never redirect to the requested URI.
 - **SMS toll-fraud controls:** per-number, per-IP and per-country rate limits, a daily budget per Tenant, a country allow-list per Tenant, and a challenge before sending when traffic is anomalous.
+  - Decided in 123ru7v3cht (`internal/contact`). In order: the Tenant's `sms.allowed_countries` (default ET), the code's own throttle (1 per minute, 5 per entry), then across all Tenants 5/1h per number and per Account (`IAM_RL_SMS_NUMBER`), 20/1h per IP (`IAM_RL_SMS_IP`) and 1000/1h per country (`IAM_RL_SMS_COUNTRY`), and last the Tenant's `sms.daily_budget` (default 500 per UTC day), counted atomically in PostgreSQL (`sms_usage`). A refused SMS never uses up the budget; one the gateway fails to take does, since it may have been charged.
+  - Unlike the sign-in limits, these **fail closed**: without Redis no SMS is sent.
+  - Each SMS sent is audited as `sms.sent` on the Tenant's chain with its country, never the number, and counted in `iam_sms_total{result,country}`.
+  - The challenge is not built yet: today an SMS can only be sent by a user who has already entered a password. It comes with password reset, the first flow that sends to someone who has not signed in.
 - Webhook URLs and `backchannel_logout_uri` are checked against SSRF on registration and at each connection, after DNS resolution (`internal/platform/safehttp`): no private, loopback, link-local, CGNAT or multicast addresses, no proxy, and redirects are not followed. Development Clients may use http on loopback.
 
 ## 6. Platform Admin safeguards (ADR 0005)

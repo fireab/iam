@@ -29,6 +29,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Env != EnvDev || cfg.HTTPAddr != ":8080" || cfg.Issuer != "http://localhost:8080" {
 		t.Errorf("unexpected defaults: %+v", cfg)
 	}
+	if n := cfg.Notify; n.EmailProvider != ProviderNone || n.SMSProvider != ProviderNone || n.PhoneRegion != "ET" {
+		t.Errorf("unexpected notification defaults: %+v", n)
+	}
 	if cfg.Log.Level != "info" || cfg.Log.Format != "json" {
 		t.Errorf("unexpected log defaults: %+v", cfg.Log)
 	}
@@ -72,6 +75,12 @@ func TestLoadErrors(t *testing.T) {
 		{"staging needs https", map[string]string{"IAM_ENV": "staging", "IAM_ISSUER": "http://iam.example.com"}, "must use https in staging"},
 		{"issuer with query", map[string]string{"IAM_ENV": "dev", "IAM_ISSUER": "https://iam.example.com/?a=b"}, "must not have a query or fragment"},
 		{"relative issuer", map[string]string{"IAM_ENV": "dev", "IAM_ISSUER": "iam.example.com"}, "absolute http(s) URL"},
+		{"smtp without URL", map[string]string{"IAM_ENV": "dev", "IAM_EMAIL_PROVIDER": "smtp"}, "IAM_SMTP_URL is required"},
+		{"email API without key", map[string]string{"IAM_ENV": "dev", "IAM_EMAIL_PROVIDER": "http"}, "IAM_EMAIL_API_KEY is required"},
+		{"sms API without URL", map[string]string{"IAM_ENV": "dev", "IAM_SMS_PROVIDER": "http"}, "IAM_SMS_API_URL is required"},
+		{"unknown sms provider", map[string]string{"IAM_ENV": "dev", "IAM_SMS_PROVIDER": "pigeon"}, "IAM_SMS_PROVIDER must be"},
+		{"sms sink outside dev", map[string]string{"IAM_ENV": "staging", "IAM_ISSUER": "https://iam.example.com", "IAM_SMS_PROVIDER": "sink",
+			"IAM_EMAIL_PROVIDER": "smtp", "IAM_SMTP_URL": "smtp://m:25", "IAM_EMAIL_FROM": "a@b.c"}, "sink is for dev only"},
 		{"production text logs", map[string]string{"IAM_ENV": "production", "IAM_ISSUER": "https://iam.example.com", "IAM_LOG_FORMAT": "text"}, "must be json in production"},
 	}
 	for _, tt := range tests {

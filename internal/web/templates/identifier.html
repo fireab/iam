@@ -5,7 +5,7 @@
   <input type="hidden" name="authRequest" value="{{.AuthRequest}}">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <label for="identifier">{{.T.identifier_label}}</label>
-  <input id="identifier" name="identifier" type="email" value="{{.Email}}" autocomplete="username email" autocapitalize="none" spellcheck="false" required autofocus>
+  <input id="identifier" name="identifier" type="text" value="{{.Email}}" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
   <button type="submit">{{.T.continue}}</button>
 </form>
 {{end}}
