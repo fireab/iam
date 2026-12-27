@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"time"
@@ -147,20 +148,20 @@ func (s *SMTP) SendEmail(ctx context.Context, e Email) error {
 		}
 	}
 	if err := c.Mail(s.from.Address); err != nil {
-		return fmt.Errorf("notify: smtp MAIL FROM: %w", err)
+		return fmt.Errorf("notify: smtp MAIL FROM: %w", withoutReply(err))
 	}
 	if err := c.Rcpt(to.Address); err != nil {
-		return fmt.Errorf("notify: smtp RCPT TO: %w", err)
+		return fmt.Errorf("notify: smtp RCPT TO: %w", withoutReply(err))
 	}
 	w, err := c.Data()
 	if err != nil {
-		return fmt.Errorf("notify: smtp DATA: %w", err)
+		return fmt.Errorf("notify: smtp DATA: %w", withoutReply(err))
 	}
 	if _, err := w.Write(msg); err != nil {
 		return fmt.Errorf("notify: smtp write: %w", err)
 	}
 	if err := w.Close(); err != nil {
-		return fmt.Errorf("notify: smtp end of data: %w", err)
+		return fmt.Errorf("notify: smtp end of data: %w", withoutReply(err))
 	}
 	return c.Quit()
 }
@@ -194,4 +195,14 @@ func (s *SMTP) message(to *mail.Address, e Email) ([]byte, error) {
 		return nil, err
 	}
 	return []byte(b.String()), nil
+}
+
+// withoutReply keeps the code of a server's refusal but not its text, which
+// often repeats the recipient's address and would end up in the logs.
+func withoutReply(err error) error {
+	var reply *textproto.Error
+	if errors.As(err, &reply) {
+		return fmt.Errorf("server answered %d", reply.Code)
+	}
+	return err
 }

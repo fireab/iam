@@ -89,8 +89,8 @@ func (w world) phone() To {
 	return To{AccountID: w.account, Kind: identity.KindPhone, Value: "+2519112345" + string(rune('0'+n/10)) + string(rune('0'+n%10))}
 }
 
-func (w world) in(budget int) Context {
-	return Context{TenantID: w.tenant, SMS: &policy.SMS{AllowedCountries: []string{"ET"}, DailyBudget: &budget},
+func (w world) in(budget int) SignIn {
+	return SignIn{TenantID: w.tenant, SMS: &policy.SMS{AllowedCountries: []string{"ET"}, DailyBudget: &budget},
 		Locale: "en", RemoteIP: uuid.NewString(), By: audit.Actor{Type: audit.ActorAccount, ID: &w.account}}
 }
 
@@ -135,7 +135,7 @@ func TestDailyBudget(t *testing.T) {
 func TestSMSLimits(t *testing.T) {
 	one := ratelimit.Rule{Limit: 1, Window: time.Hour}
 	ctx := context.Background()
-	limited := func(t *testing.T, w world, first, second To, a, b Context) {
+	limited := func(t *testing.T, w world, first, second To, a, b SignIn) {
 		t.Helper()
 		if err := w.Send(ctx, first, a); err != nil {
 			t.Fatal(err)
@@ -212,6 +212,29 @@ func TestCodeWorksOnceForItsAccount(t *testing.T) {
 	}
 }
 
+func TestUndeliveredCodeIsWithdrawn(t *testing.T) {
+	w := newWorld(t, Limits{roomy, roomy, roomy})
+	ctx := context.Background()
+	to := w.phone()
+	w.gw.err = errors.New("down")
+	if err := w.Send(ctx, to, w.in(9)); err == nil {
+		t.Fatal("a failed delivery succeeded")
+	}
+	code := regexp.MustCompile(`\d{6}`).FindString(w.gw.last.Text)
+	if err := w.Check(ctx, to, code); !errors.Is(err, identity.ErrCodeInvalid) {
+		t.Errorf("undelivered code: %v", err)
+	}
+	// No minute to wait for a code that never left, but it counted.
+	for range 4 {
+		if err := w.Send(ctx, to, w.in(9)); err == nil || errors.Is(err, identity.ErrResendTooSoon) {
+			t.Errorf("again: %v", err)
+		}
+	}
+	if err := w.Send(ctx, to, w.in(9)); !errors.Is(err, identity.ErrTooManyResends) {
+		t.Errorf("sixth send: %v", err)
+	}
+}
+
 func TestTenantTemplates(t *testing.T) {
 	w := newWorld(t, Limits{roomy, roomy, roomy})
 	ctx := context.Background()
@@ -245,6 +268,10 @@ func TestTenantTemplates(t *testing.T) {
 	// A locale the platform has no text for: the Tenant's English.
 	if got := send("fr"); !strings.HasPrefix(got, "Acme code ") {
 		t.Errorf("fr = %q", got)
+	}
+	set("en", "{{.Code}}"+strings.Repeat("x", 400))
+	if got := send("en"); !strings.Contains(got, "is your verification code") {
+		t.Errorf("too long = %q", got)
 	}
 	// A broken text falls back instead of locking Members out.
 	set("en", "{{.Secret}} {{.Code}}")

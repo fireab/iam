@@ -66,3 +66,12 @@ WHERE f.account_id = @account_id AND i.account_id = f.account_id AND i.kind = 'p
 
 -- name: DeleteSMSFactor :execrows
 DELETE FROM sms_factor WHERE account_id = @account_id;
+
+-- name: UnverifyPhones :execrows
+-- MFA reset: a lost phone must not stay the only one codes go to, so the
+-- Account's phones are to be confirmed again. Not when a phone is its only
+-- way to sign in.
+UPDATE account_identifiers i SET verified_at = NULL
+WHERE i.account_id = @account_id AND i.kind = 'phone' AND i.verified_at IS NOT NULL
+  AND EXISTS (SELECT 1 FROM account_identifiers o
+              WHERE o.account_id = i.account_id AND o.kind = 'email' AND o.verified_at IS NOT NULL);

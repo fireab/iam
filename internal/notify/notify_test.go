@@ -172,22 +172,27 @@ func TestSMTPToMailpit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	to := fmt.Sprintf("mailpit-%d@example.com", time.Now().UnixNano())
+	n := time.Now().UnixNano()
+	to := fmt.Sprintf("mailpit-%d@example.com", n)
 	if err := s.SendEmail(context.Background(), Email{To: to, Subject: "Mailpit test", Text: "hello"}); err != nil {
 		t.Fatal(err)
 	}
-	resp, err := http.Get(api + "/api/v1/search?query=" + url.QueryEscape("to:"+to))
-	if err != nil {
+	// The dev SMS sink: the SMS arrives as an email to the number.
+	if err := (SMSSink{Email: s}).SendSMS(context.Background(), SMS{To: fmt.Sprintf("+%d", n), Text: "hello"}); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	var found struct {
-		MessagesCount int `json:"messages_count"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&found); err != nil {
-		t.Fatal(err)
-	}
-	if found.MessagesCount != 1 {
-		t.Errorf("mailpit has %d messages to %s, want 1", found.MessagesCount, to)
+	for _, to := range []string{to, fmt.Sprintf("%d@sms.invalid", n)} {
+		resp, err := http.Get(api + "/api/v1/search?query=" + url.QueryEscape("to:"+to))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found struct {
+			MessagesCount int `json:"messages_count"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&found)
+		_ = resp.Body.Close()
+		if err != nil || found.MessagesCount != 1 {
+			t.Errorf("mailpit has %d messages to %s, want 1 (%v)", found.MessagesCount, to, err)
+		}
 	}
 }

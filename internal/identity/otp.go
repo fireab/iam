@@ -95,6 +95,18 @@ func (o *OTPs) Throttle(ctx context.Context, purpose redis.OTPPurpose, identifie
 	return o.send(ctx, purpose, identifier, nil)
 }
 
+// Withdraw drops a code that could not be delivered and lets a new one be
+// asked for at once. The counters stay.
+func (o *OTPs) Withdraw(ctx context.Context, purpose redis.OTPPurpose, identifier string) error {
+	key := o.key(purpose, identifier)
+	return o.update(ctx, key, func(e otpEntry) (func(goredis.Pipeliner), error) {
+		if !e.exists {
+			return nil, nil
+		}
+		return func(p goredis.Pipeliner) { p.HSet(ctx, key, "h", "", "t", 0) }, nil
+	})
+}
+
 func (o *OTPs) send(ctx context.Context, purpose redis.OTPPurpose, identifier string, sum []byte) error {
 	key := o.key(purpose, identifier)
 	return o.update(ctx, key, func(e otpEntry) (func(goredis.Pipeliner), error) {

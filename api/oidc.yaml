@@ -1441,7 +1441,7 @@ paths:
         new one can be asked for after 1 minute, 5 times at most. An SMS is
         also limited per number, Account, IP and country (429), to the
         Tenant's `sms.allowed_countries`, and to its `sms.daily_budget`
-        (docs/08 §5); each one sent is audited as `sms.sent` on the Tenant's
+        (docs/08 §5); each one handed to the gateway is audited as `sms.sent` on the Tenant's
         chain. The answer is the same whether or not another Account has the
         address. 422: a malformed address, a refusal above, or the provider
         did not take the message.
@@ -1836,8 +1836,9 @@ components:
               value: http://localhost:3000/callback?error=access_denied&error_description=the+tenant%27s+policy+requires+a+sign-in+step+that+cannot+be+completed&state=xyz
     LoginTooManyRequests:
       description: |
-        Too many sign-in posts from this address, or the Identifier is in
-        back-off or locked after failed passwords (docs/08 §5). The same
+        Too many sign-in posts from this address, the Identifier is in
+        back-off or locked after failed passwords, or an SMS is over a limit
+        (docs/08 §5). The same
         localized HTML page for known and unknown addresses, saying when to
         try again; retry after `Retry-After` seconds.
       headers:
@@ -1925,7 +1926,9 @@ components:
           description: HMAC of the `__Host-iam_csrf` cookie and the sign-in request; also accepted as `X-CSRF-Token`.
         identifier:
           type: string
-          format: email
+          maxLength: 254
+          description: An email address, or a mobile phone number (E.164, or national in `IAM_PHONE_REGION`).
+          examples: [ana@example.com, "+251911234567", "0911234567"]
     OAuthError:
       type: object
       required: [error]

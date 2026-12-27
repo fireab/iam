@@ -230,8 +230,9 @@ func (l *Login) toNextStep(v stepUpView) {
 	l.redirect(view{w: v.w, r: v.r, ar: oidcprovider.LoginRequest{ID: v.st.ID}, lc: v.lc}, l.stepUpURL(v.st.ID))
 }
 
-// stepUpPassword is rule 1: the password again. It counts toward the same
-// per-Identifier back-off and lock as the sign-in form.
+// stepUpPassword is rule 1: the password again. Wrong ones count toward
+// the back-off and lock of the Account's email (its phone if it has none),
+// which the sign-in form shares.
 func (l *Login) stepUpPassword(w http.ResponseWriter, r *http.Request) {
 	v, ok := l.postedStep(w, r, stepup.Reauthenticate)
 	if !ok {
@@ -296,6 +297,10 @@ func (l *Login) stepUpTOTP(w http.ResponseWriter, r *http.Request) {
 func (l *Login) stepUpRecovery(w http.ResponseWriter, r *http.Request) {
 	v, ok := l.postedStep(w, r, stepup.MFAPrompt)
 	if !ok {
+		return
+	}
+	if !v.st.Step.TOTP { // they back up TOTP: never spend one where it cannot count
+		l.toNextStep(v)
 		return
 	}
 	_, err := l.cfg.MFA.UseRecoveryCode(r.Context(), v.st.AccountID, r.PostFormValue("recovery_code"), v.actor())

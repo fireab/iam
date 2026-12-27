@@ -238,6 +238,10 @@ type Querier interface {
 	TouchSession(ctx context.Context, arg TouchSessionParams) (IamSession, error)
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
+	// MFA reset: a lost phone must not stay the only one codes go to, so the
+	// Account's phones are to be confirmed again. Not when a phone is its only
+	// way to sign in.
+	UnverifyPhones(ctx context.Context, accountID uuid.UUID) (int64, error)
 	UpdateTenantPolicy(ctx context.Context, arg UpdateTenantPolicyParams) (int32, error)
 	UpsertClientPolicy(ctx context.Context, arg UpsertClientPolicyParams) (int32, error)
 	// One Grant per (IAM Session, Client, Tenant): a new code exchange of the

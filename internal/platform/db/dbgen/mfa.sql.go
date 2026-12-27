@@ -299,6 +299,24 @@ func (q *Queries) SetSMSFactor(ctx context.Context, arg SetSMSFactorParams) erro
 	return err
 }
 
+const unverifyPhones = `-- name: UnverifyPhones :execrows
+UPDATE account_identifiers i SET verified_at = NULL
+WHERE i.account_id = $1 AND i.kind = 'phone' AND i.verified_at IS NOT NULL
+  AND EXISTS (SELECT 1 FROM account_identifiers o
+              WHERE o.account_id = i.account_id AND o.kind = 'email' AND o.verified_at IS NOT NULL)
+`
+
+// MFA reset: a lost phone must not stay the only one codes go to, so the
+// Account's phones are to be confirmed again. Not when a phone is its only
+// way to sign in.
+func (q *Queries) UnverifyPhones(ctx context.Context, accountID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, unverifyPhones, accountID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const useTOTPStep = `-- name: UseTOTPStep :execrows
 UPDATE totp_credentials SET last_used_step = $1
 WHERE id = $2 AND confirmed_at IS NOT NULL AND (last_used_step IS NULL OR last_used_step < $1)

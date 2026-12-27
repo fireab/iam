@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -73,8 +72,8 @@ func (i Identifier) Verified() bool { return i.VerifiedAt != nil }
 
 // NewAccount describes an Account to create.
 type NewAccount struct {
-	Email       string // this or Phone is required; normalised by CreateAccount
-	Phone       string // in international form
+	Email       string // required unless Phone is set; normalised by CreateAccount
+	Phone       string // in international form; used when Email is empty
 	DisplayName string
 	Locale      string // default "en"
 	Status      Status // default pending
@@ -82,25 +81,17 @@ type NewAccount struct {
 
 // CreateAccount creates an Account with its email or phone as the primary
 // (not yet verified) Identifier, and writes the account.created audit
-// event, all in tx. Given both, the phone is added as well and the email is
-// the one returned. It returns ErrIdentifierTaken if another Account has
-// one of them.
+// event, all in tx. It returns ErrIdentifierTaken if another Account has it.
 func CreateAccount(ctx context.Context, tx pgx.Tx, in NewAccount, by audit.Actor) (Account, Identifier, error) {
-	var kinds []string
-	var values []string
-	if in.Email != "" || in.Phone == "" {
-		email, err := NormalizeEmail(in.Email)
-		if err != nil {
-			return Account{}, Identifier{}, err
-		}
-		kinds, values = append(kinds, string(KindEmail)), append(values, email)
+	kind, value, err := KindEmail, "", error(nil)
+	if in.Email == "" && in.Phone != "" {
+		kind = KindPhone
+		value, err = NormalizePhone(in.Phone, "")
+	} else {
+		value, err = NormalizeEmail(in.Email)
 	}
-	if in.Phone != "" {
-		phone, err := NormalizePhone(in.Phone, "")
-		if err != nil {
-			return Account{}, Identifier{}, err
-		}
-		kinds, values = append(kinds, string(KindPhone)), append(values, phone)
+	if err != nil {
+		return Account{}, Identifier{}, err
 	}
 	if in.Locale == "" {
 		in.Locale = "en"
@@ -117,18 +108,12 @@ func CreateAccount(ctx context.Context, tx pgx.Tx, in NewAccount, by audit.Actor
 		return Account{}, Identifier{}, fmt.Errorf("identity: insert account: %w", err)
 	}
 	acc := toAccount(row)
-	var ident Identifier
-	for i, kind := range kinds {
-		added, err := insertIdentifier(ctx, q, acc.ID, Kind(kind), values[i], true)
-		if err != nil {
-			return Account{}, Identifier{}, err
-		}
-		if i == 0 {
-			ident = added
-		}
+	ident, err := insertIdentifier(ctx, q, acc.ID, kind, value, true)
+	if err != nil {
+		return Account{}, Identifier{}, err
 	}
 	if err := record(ctx, tx, by, "account.created", "account", acc.ID, acc.ID,
-		map[string]any{"status": string(acc.Status), "identifier_kind": strings.Join(kinds, " ")}); err != nil {
+		map[string]any{"status": string(acc.Status), "identifier_kind": string(kind)}); err != nil {
 		return Account{}, Identifier{}, err
 	}
 	// The state change, its audit event and its outbox event commit together
@@ -166,15 +151,6 @@ func AddEmail(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, rawEmail stri
 	return add(ctx, tx, accountID, KindEmail, email, by)
 }
 
-// AddPhone is AddEmail for a phone number in international form.
-func AddPhone(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, rawPhone string, by audit.Actor) (Identifier, error) {
-	phone, err := NormalizePhone(rawPhone, "")
-	if err != nil {
-		return Identifier{}, err
-	}
-	return add(ctx, tx, accountID, KindPhone, phone, by)
-}
-
 func add(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, kind Kind, value string, by audit.Actor) (Identifier, error) {
 	ident, err := insertIdentifier(ctx, dbgen.New(tx), accountID, kind, value, false)
 	if err != nil {
@@ -189,8 +165,8 @@ func add(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, kind Kind, value s
 
 // AddVerified records that the Account proved control of a normalised
 // email address or phone number: it is added if the Account does not have
-// it, marked verified, and becomes the primary one if the Account has none
-// of its kind. ErrIdentifierTaken: another Account has it.
+// it, marked verified, and becomes the primary one if the Account has no
+// verified primary of its kind. ErrIdentifierTaken: another Account has it.
 func AddVerified(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, kind Kind, value string, by audit.Actor) (Identifier, error) {
 	ident, err := Lookup(ctx, tx, kind, value)
 	switch {
@@ -209,7 +185,7 @@ func AddVerified(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, kind Kind,
 	if err != nil {
 		return Identifier{}, err
 	}
-	if slices.ContainsFunc(all, func(i Identifier) bool { return i.Kind == kind && i.Primary }) {
+	if slices.ContainsFunc(all, func(i Identifier) bool { return i.Kind == kind && i.Primary && i.Verified() }) {
 		return ident, nil
 	}
 	if err := SetPrimary(ctx, tx, accountID, ident, by); err != nil {

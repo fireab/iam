@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -97,6 +98,14 @@ type SMS struct {
 	DailyBudget      *int     `json:"daily_budget,omitempty"`      // messages per UTC day
 }
 
+// On reports whether the Tenant sends SMS at all.
+func (s *SMS) On() bool { return s != nil && s.DailyBudget != nil && *s.DailyBudget > 0 }
+
+// Reaches reports whether the Tenant sends SMS to a country.
+func (s *SMS) Reaches(country string) bool {
+	return s != nil && slices.Contains(s.AllowedCountries, country)
+}
+
 // Branding of the Tenant's login pages.
 type Branding struct {
 	DisplayName   *string `json:"display_name,omitempty"`
@@ -176,9 +185,9 @@ func dur(v time.Duration) *Duration { d := Duration(v); return &d }
 func ptr[T any](v T) *T             { return &v }
 
 // Defaults is the platform's policy where a Tenant sets nothing (docs/06
-// §2; SMS is a second factor only where a Tenant allows it), which is also every Tenant's starting point: an empty stored Tenant
+// §2), which is also every Tenant's starting point: an empty stored Tenant
 // Policy means exactly this. It matches the lifetimes the IAM used before
-// policies existed.
+// policies existed. SMS is a second factor only where a Tenant adds it.
 func Defaults() Policy {
 	return Policy{
 		Version:     SchemaVersion,

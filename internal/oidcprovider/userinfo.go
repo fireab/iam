@@ -171,7 +171,8 @@ func (s *Storage) verifyAccessToken(ctx context.Context, raw, issuer string) (*a
 // SetUserinfoFromToken answers /oidc/userinfo with the claims the token's
 // scopes allow (OIDC Core §5.4): profile → name, given_name, family_name,
 // locale, picture, updated_at; email → email, email_verified (the primary
-// email Identifier). Phone claims arrive in M3, Tenant attributes in M4.
+// email Identifier); phone → phone_number, phone_number_verified. Tenant
+// attributes arrive in M4.
 func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserInfo, _, subject, _ string) error {
 	c, ok := ctx.Value(accessClaimsKey{}).(*accessClaims)
 	if !ok || c.Subject != subject {

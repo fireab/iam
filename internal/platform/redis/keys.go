@@ -75,9 +75,10 @@ func RateLimitKey(scope RateLimitScope, name, subject string) string {
 	return Prefix + "rl:" + string(scope) + ":" + name + ":" + hex.EncodeToString(sum[:16])
 }
 
-// PolicyKey caches the effective Policy for a Tenant and Client at a version.
-func PolicyKey(tenantID, clientID string, version int64) string {
-	return Prefix + "pol:" + tenantID + ":" + clientID + ":" + strconv.FormatInt(version, 10)
+// PolicyKey caches the effective Policy for a Tenant and Client at a version,
+// on top of the platform defaults that defaults identifies.
+func PolicyKey(tenantID, clientID, defaults string, version int64) string {
+	return Prefix + "pol:" + tenantID + ":" + clientID + ":" + defaults + ":" + strconv.FormatInt(version, 10)
 }
 
 // ClientKey caches a Client's configuration at a version.

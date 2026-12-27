@@ -271,7 +271,7 @@ func TestEffectivePolicyCache(t *testing.T) {
 	if p.Tokens.AccessTokenTTL.D() != 10*time.Minute {
 		t.Fatalf("defaults: %s", p.Tokens.AccessTokenTTL)
 	}
-	key := redis.PolicyKey(w.beta.String(), w.platform.ID.String(), 1)
+	key := redis.PolicyKey(w.beta.String(), w.platform.ID.String(), policy.DefaultsID, 1)
 	if n, err := w.rdb.Exists(ctx, key).Result(); err != nil || n != 1 {
 		t.Fatalf("cache entry %s: %d %v", key, n, err)
 	}

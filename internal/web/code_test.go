@@ -253,14 +253,12 @@ func TestPhoneOfAnotherAccount(t *testing.T) {
 	ctx := context.Background()
 	system := audit.Actor{Type: audit.ActorSystem}
 	if err := se.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
-		if _, _, err := identity.CreateAccount(ctx, tx, identity.NewAccount{Phone: userPhone, Status: identity.StatusActive}, system); err != nil {
-			return err
-		}
-		_, err := identity.AddPhone(ctx, tx, se.acct.ID, "+251911234500", system)
+		_, _, err := identity.CreateAccount(ctx, tx, identity.NewAccount{Phone: userPhone, Status: identity.StatusActive}, system)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
+	se.exec(t, `INSERT INTO account_identifiers (id, account_id, kind, value_norm) VALUES ($1, $2, 'phone', '+251911234500')`, uuid.New(), se.acct.ID)
 	b := se.browser(t)
 	id := b.start(t, nil)
 	pw := b.toPassword(t, id, "+251911234500")
@@ -278,6 +276,51 @@ func TestPhoneOfAnotherAccount(t *testing.T) {
 	r = b.post(t, "/login/stepup/code/verify", id, csrf, url.Values{"to": {userPhone}, "code": {code}})
 	if r.status != http.StatusUnprocessableEntity || !strings.Contains(r.body, "Another account") {
 		t.Fatalf("verify = %d\n%s", r.status, r.body)
+	}
+}
+
+// TestSMSStepsThatCannotFinish are refused, not shown: no budget, or the
+// Account's phone is in a country the Tenant does not send to.
+func TestSMSStepsThatCannotFinish(t *testing.T) {
+	se := newStepUpEnv(t)
+	b := se.browser(t)
+	se.setPolicy(t, se.beta.ID, `{"identifiers": {"required": ["phone"]}, "sms": {"daily_budget": 0}}`)
+	if _, loc := se.enter(t, b, "beta", nil); !strings.Contains(loc, "error=access_denied") {
+		t.Errorf("budget 0: %s", loc)
+	}
+	se.addPhone(t, se.acct.ID, userPhone)
+	se.setPolicy(t, se.beta.ID, `{"identifiers": {"allowed_for_login": ["phone"]}, "sms": {"allowed_countries": ["KE"]}}`)
+	if _, loc := se.enter(t, b, "beta", nil); !strings.Contains(loc, "error=access_denied") {
+		t.Errorf("another country: %s", loc)
+	}
+}
+
+// TestLostPhoneAfterReset: after an MFA reset the lost phone no longer
+// takes the codes: a new one is confirmed and becomes the primary.
+func TestLostPhoneAfterReset(t *testing.T) {
+	se := newStepUpEnv(t)
+	se.addPhone(t, se.acct.ID, "+251911234500")
+	admin := uuid.New()
+	if err := se.mfa.Reset(context.Background(), se.acct.ID, uuid.Nil, audit.Actor{Type: audit.ActorAccount, ID: &admin, Reason: "lost phone"}); err != nil {
+		t.Fatal(err)
+	}
+	se.setPolicy(t, se.beta.ID, `{"mfa": {"required": "any", "allowed_factors": ["sms"]}}`)
+	b := se.browser(t)
+	id, _ := se.enter(t, b, "beta", nil)
+	_, csrf := b.stepPage(t, id)
+	b.post(t, "/login/stepup/code/send", id, csrf, url.Values{"to": {userPhone}})
+	to, code := se.out.lastSMS(t, 1)
+	if to != userPhone {
+		t.Fatalf("sent to %s", to)
+	}
+	if r := b.post(t, "/login/stepup/code/verify", id, csrf, url.Values{"to": {userPhone}, "code": {code}}); r.status != http.StatusSeeOther {
+		t.Fatalf("right code = %d", r.status)
+	}
+	var primary string
+	if err := se.d.Pool.InAccountTx(context.Background(), func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(), `SELECT value_norm FROM account_identifiers WHERE account_id = $1 AND kind = 'phone' AND is_primary`, se.acct.ID).Scan(&primary)
+	}); err != nil || primary != userPhone {
+		t.Errorf("primary phone = %s, %v", primary, err)
 	}
 }
 

@@ -3,6 +3,8 @@ package policy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -422,7 +424,7 @@ func cacheKey(tenantID, clientID uuid.UUID, versions ...int32) string {
 	for _, v := range versions {
 		sum += int64(v)
 	}
-	return redis.PolicyKey(tenantID.String(), clientID.String(), sum)
+	return redis.PolicyKey(tenantID.String(), clientID.String(), defaultsID, sum)
 }
 
 // effectiveOf is the platform defaults overlaid by the stored Tenant
@@ -474,3 +476,15 @@ func (r *Resolver) store(ctx context.Context, key string, p Policy) {
 		slog.WarnContext(ctx, "policy cache write failed", "err", err)
 	}
 }
+
+// defaultsID identifies this build's Defaults in the cache key: after a
+// deploy that changes them, or adds a setting, no entry of the old build is
+// read.
+var defaultsID = func() string {
+	b, err := json.Marshal(Defaults())
+	if err != nil {
+		panic(err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:4])
+}()

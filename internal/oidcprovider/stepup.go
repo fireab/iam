@@ -213,7 +213,7 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 	in := stepup.Input{
 		Now: time.Now(), Policy: pol, AuthTime: sess.AuthTime, LastSeen: sess.LastSeen, AMR: sess.AMR,
 		LoginKinds: []string{cmp.Or(sess.LoginKind, string(identity.KindEmail))}, // empty: recorded before phones could sign in
-		SendsEmail: p.storage.sends(identity.KindEmail), SendsSMS: p.storage.sends(identity.KindPhone),
+		SendsEmail: p.storage.sends(identity.KindEmail), SendsSMS: p.storage.sends(identity.KindPhone) && pol.SMS.On(),
 		ACRValues: ar.ACRValues, RequestStart: ar.CreatedAt,
 	}
 	if in.RevokedInTenant, err = p.storage.sessions.TenantRevocation(ctx, sess.ID, ar.TenantID); err != nil {
@@ -246,7 +246,7 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 			return err
 		}
 		in.HasTOTP = n > 0
-		_, err = q.GetSMSFactorPhone(ctx, accountID)
+		factor, err := q.GetSMSFactorPhone(ctx, accountID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -272,6 +272,15 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 			if slices.Contains(sess.Verified, i.ID) {
 				in.LoginKinds = append(in.LoginKinds, string(i.Kind))
 			}
+		}
+		// Codes go to the phone the Account has: in a country this Tenant
+		// does not send to, the step is refused instead of never finishing.
+		phone := factor.ValueNorm
+		if i, ok := identity.Preferred(idents, identity.KindPhone); phone == "" && ok && i.Verified() {
+			phone = i.Value
+		}
+		if phone != "" && !pol.SMS.Reaches(identity.PhoneCountry(phone)) {
+			in.SendsSMS = false
 		}
 		return nil
 	})

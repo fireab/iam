@@ -654,7 +654,7 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | `ses:{sha256 of the cookie token}` | Cached IAM Session (no token in the key or value) | ≤ idle timeout |
 | `otp:{purpose}:{identifier}` (HMAC of the Identifier, and of the Account for a sign-in code) | HMAC of the email/SMS one-time code, wrong-attempt count, send count, last send time (Redis hash) | 10 min from the last send |
 | `rl:{scope}:{key}` | Sliding-window rate-limit counters (IP, Identifier, Client, country) | window |
-| `pol:{tenant}:{client}:{ver}` | Effective policy | 10 min |
+| `pol:{tenant}:{client}:{defaults}:{ver}` | Effective policy | 10 min |
 | `cli:{client_id}:{ver}` | Client config | 10 min |
 | `wa:{id}` | WebAuthn ceremony challenge | 5 min |
 | `jwks` | Public JWKS document (published keys; each instance also keeps it in memory) | 1 min |
@@ -665,6 +665,7 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 |---|---|
 | `refresh_tokens` used/expired | delete after 30 days |
 | `iam_sessions` / `grants` revoked/expired | delete after 90 days |
+| `sms_usage` | delete days older than 90 days |
 | `outbox_events` processed | delete after 7 days |
 | `outbox_events` dead-lettered | delete after 30 days (replay before then) |
 | `webhook_deliveries` | keep 30 days |

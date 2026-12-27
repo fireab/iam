@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -26,7 +27,7 @@ import (
 	"github.com/fireab/iam/internal/ratelimit"
 )
 
-// ActionSMSSent audits each SMS handed to the gateway, on the Tenant's
+// ActionSMSSent audits each SMS about to be handed to the gateway, on the Tenant's
 // chain: it is the Tenant's budget.
 const ActionSMSSent = "sms.sent"
 
@@ -41,14 +42,13 @@ var (
 	ErrBudget = errors.New("contact: the tenant's daily sms budget is spent")
 )
 
-// LimitedError refuses an SMS over one of the platform's limits.
+// LimitedError refuses a message over one of the platform's limits.
 type LimitedError struct{ RetryAfter time.Duration }
 
-func (e *LimitedError) Error() string { return "contact: too many sms; retry later" }
+func (e *LimitedError) Error() string { return "contact: too many messages; retry later" }
 
-// Limits are the platform's SMS limits, across all Tenants.
-//
-// PerNumber applies per number and per Account, so one Account cannot get
+// Limits are the platform's limits, across all Tenants. PerNumber applies
+// per number and per Account (there also to email codes), so one Account cannot get
 // around it by entering many numbers.
 type Limits struct {
 	PerNumber, PerIP, PerCountry ratelimit.Rule
@@ -92,6 +92,10 @@ func (s *Service) Sends(kind identity.Kind) bool {
 	}
 }
 
+// maxSMSLength bounds a Tenant's own SMS text: longer ones are sent, and
+// charged, as many parts, while the budget counts messages.
+const maxSMSLength = 320
+
 // To is where a code goes and for whom: Value is an email address or phone
 // number (Kind), normalised, that AccountID says it controls. The code works
 // for this Account only.
@@ -106,9 +110,9 @@ type To struct {
 // Account's wrong guesses do not lock another out.
 func (t To) subject() string { return t.Value + "|" + t.AccountID.String() }
 
-// Context is the sign-in a code is sent in: the Tenant being entered pays
+// SignIn is the sign-in a code is sent in: the Tenant being entered pays
 // for its SMS under its Policy.
-type Context struct {
+type SignIn struct {
 	TenantID uuid.UUID
 	SMS      *policy.SMS // the Tenant's effective sms settings
 	Locale   string
@@ -120,7 +124,7 @@ type Context struct {
 // free to costly, and the Tenant's budget is counted last, so refused
 // attempts never use it up. A message the gateway fails to take stays
 // counted: it may have been charged.
-func (s *Service) Send(ctx context.Context, to To, c Context) error {
+func (s *Service) Send(ctx context.Context, to To, c SignIn) error {
 	if !s.Sends(to.Kind) {
 		return ErrUnavailable
 	}
@@ -136,8 +140,25 @@ func (s *Service) Send(ctx context.Context, to To, c Context) error {
 	if err != nil {
 		return err
 	}
-	data := notify.CodeData{Code: code, Minutes: int(s.otps.TTL().Minutes())}
+	if err := s.deliver(ctx, to, country, c, notify.CodeData{Code: code, Minutes: int(s.otps.TTL().Minutes())}); err != nil {
+		// Not sent: the user must not be told to look for it. Counted all
+		// the same, so failing sends cannot be repeated without end.
+		if werr := s.otps.Withdraw(context.WithoutCancel(ctx), redis.OTPLogin, to.subject()); werr != nil {
+			slog.WarnContext(ctx, "withdraw undelivered code", "err", werr)
+		}
+		return err
+	}
+	return nil
+}
+
+// deliver renders the message and hands it to the provider, an SMS only
+// once admitted.
+func (s *Service) deliver(ctx context.Context, to To, country string, c SignIn, data notify.CodeData) error {
 	if to.Kind != identity.KindPhone {
+		// Not to flood other people's mailboxes from one Account.
+		if err := s.allow(ctx, redis.RateLimitIdentifier, "email", to.AccountID.String(), s.limits.PerNumber); err != nil {
+			return err
+		}
 		subject, body, err := s.text(ctx, c, notify.ChannelEmail, data)
 		if err != nil {
 			return err
@@ -147,7 +168,6 @@ func (s *Service) Send(ctx context.Context, to To, c Context) error {
 		}
 		return nil
 	}
-
 	_, body, err := s.text(ctx, c, notify.ChannelSMS, data)
 	if err != nil {
 		return err
@@ -166,7 +186,7 @@ func (s *Service) Send(ctx context.Context, to To, c Context) error {
 // admit applies the platform's limits and then takes one SMS from the
 // Tenant's budget, auditing it in the same transaction. Unlike the sign-in
 // limits these fail closed: without Redis nothing is sent.
-func (s *Service) admit(ctx context.Context, to To, country string, c Context) error {
+func (s *Service) admit(ctx context.Context, to To, country string, c SignIn) error {
 	for _, l := range []struct {
 		result  string
 		scope   redis.RateLimitScope
@@ -178,13 +198,12 @@ func (s *Service) admit(ctx context.Context, to To, country string, c Context) e
 		{"ip", redis.RateLimitIP, c.RemoteIP, s.limits.PerIP},
 		{"country_rate", redis.RateLimitCountry, country, s.limits.PerCountry},
 	} {
-		d, err := s.limiter.AllowStrict(ctx, l.scope, "sms", l.subject, l.rule)
-		if err != nil {
-			return fmt.Errorf("contact: sms limits: %w", err)
-		}
-		if !d.Allowed {
-			s.sms.WithLabelValues(l.result, country).Inc()
-			return &LimitedError{RetryAfter: d.RetryAfter}
+		if err := s.allow(ctx, l.scope, "sms", l.subject, l.rule); err != nil {
+			var limited *LimitedError
+			if errors.As(err, &limited) {
+				s.sms.WithLabelValues(l.result, country).Inc()
+			}
+			return err
 		}
 	}
 	budget := 0
@@ -218,6 +237,18 @@ func (s *Service) admit(ctx context.Context, to To, country string, c Context) e
 	return nil
 }
 
+// allow counts a message against a limit: a *LimitedError once it is over.
+func (s *Service) allow(ctx context.Context, scope redis.RateLimitScope, name, subject string, rule ratelimit.Rule) error {
+	d, err := s.limiter.AllowStrict(ctx, scope, name, subject, rule)
+	if err != nil {
+		return fmt.Errorf("contact: limits: %w", err)
+	}
+	if !d.Allowed {
+		return &LimitedError{RetryAfter: d.RetryAfter}
+	}
+	return nil
+}
+
 // Check consumes the code if it is the last one sent to to. Otherwise it is
 // identity.ErrCodeInvalid, or ErrCodeLocked from the fifth wrong attempt
 // until the code expires.
@@ -228,7 +259,7 @@ func (s *Service) Check(ctx context.Context, to To, code string) error {
 // text is the Tenant's own text for the locale if it has one, else the
 // platform's. A Tenant text that cannot be used is logged and skipped: a
 // bad template must not lock a Tenant's Members out.
-func (s *Service) text(ctx context.Context, c Context, ch notify.Channel, data notify.CodeData) (subject, body string, err error) {
+func (s *Service) text(ctx context.Context, c SignIn, ch notify.Channel, data notify.CodeData) (subject, body string, err error) {
 	for _, locale := range notify.Locales(c.Locale) {
 		var row dbgen.GetNotificationTemplateRow
 		err := s.pool.InTenantTx(ctx, c.TenantID, func(tx pgx.Tx) error {
@@ -240,6 +271,9 @@ func (s *Service) text(ctx context.Context, c Context, ch notify.Channel, data n
 		})
 		if err == nil {
 			subject, body, err = notify.Message{Subject: row.Subject.String, Body: row.Body}.Render(data)
+			if err == nil && ch == notify.ChannelSMS && utf8.RuneCountInString(body) > maxSMSLength {
+				err = fmt.Errorf("sms longer than %d characters", maxSMSLength)
+			}
 			if err == nil {
 				return subject, body, nil
 			}
