@@ -21,6 +21,7 @@ import (
 var (
 	ErrIdentifierTaken = errors.New("identity: identifier already belongs to an account")
 	ErrNotFound        = errors.New("identity: not found")
+	ErrNotActive       = errors.New("identity: account is not active")
 	ErrNotVerified     = errors.New("identity: identifier is not verified")
 )
 
@@ -139,6 +140,20 @@ func GetAccount(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Account, error) {
 		return Account{}, dbErr("get account", err)
 	}
 	return toAccount(row), nil
+}
+
+// HoldActive returns ErrNotActive if the Account is not active. Until tx
+// ends its status cannot change, so an IAM Session that tx creates is there
+// for DisableAccount to end. Call it before locking a Credential.
+func HoldActive(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	status, err := dbgen.New(tx).HoldAccountStatus(ctx, id)
+	if err != nil {
+		return dbErr("hold account", err)
+	}
+	if status != StatusActive {
+		return ErrNotActive
+	}
+	return nil
 }
 
 // AddEmail adds an unverified, non-primary email Identifier to an Account and

@@ -103,6 +103,9 @@ type Querier interface {
 	// since the Grant was last renewed after a revocation (iat has whole
 	// seconds). No row: there is no such Grant.
 	GrantIsLive(ctx context.Context, arg GrantIsLiveParams) (bool, error)
+	// The status stays as it is until the transaction ends. Lock order: the
+	// Account, then its Credentials, then its IAM Sessions.
+	HoldAccountStatus(ctx context.Context, id uuid.UUID) (AccountStatus, error)
 	// Keeps a passkey from being removed until the transaction ends.
 	HoldPasskey(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
@@ -170,6 +173,8 @@ type Querier interface {
 	ListTenantPoliciesForClient(ctx context.Context, clientID uuid.UUID) ([]ListTenantPoliciesForClientRow, error)
 	// At most 10 rows: each is compared under its own key version.
 	ListUnusedRecoveryCodes(ctx context.Context, accountID uuid.UUID) ([]ListUnusedRecoveryCodesRow, error)
+	// As HoldAccountStatus, one transaction at a time.
+	LockAccountStatus(ctx context.Context, id uuid.UUID) (AccountStatus, error)
 	// The active session of a token, locked so concurrent factor updates
 	// apply one after the other, each on the other's amr.
 	LockActiveSessionOfAccount(ctx context.Context, arg LockActiveSessionOfAccountParams) (IamSession, error)

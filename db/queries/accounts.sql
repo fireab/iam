@@ -44,3 +44,12 @@ WHERE id = @id AND account_id = @account_id AND verified_at IS NOT NULL;
 UPDATE accounts SET status = 'disabled', disabled_reason = @reason, updated_at = now()
 WHERE id = @id AND status <> 'disabled'
 RETURNING *;
+
+-- name: HoldAccountStatus :one
+-- The status stays as it is until the transaction ends. Lock order: the
+-- Account, then its Credentials, then its IAM Sessions.
+SELECT status FROM accounts WHERE id = @id FOR SHARE;
+
+-- name: LockAccountStatus :one
+-- As HoldAccountStatus, one transaction at a time.
+SELECT status FROM accounts WHERE id = @id FOR NO KEY UPDATE;

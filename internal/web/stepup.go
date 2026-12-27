@@ -272,6 +272,12 @@ func (l *Login) stepUpPassword(w http.ResponseWriter, r *http.Request) {
 // with method (an amr value), on the IAM Session.
 func (l *Login) reauthenticated(v stepUpView, method string) {
 	ctx := v.r.Context()
+	// The method counts from now on: a password for rule 6, a passkey for
+	// rules 2 and 3.
+	if _, err := l.cfg.Sessions.AddFactor(ctx, v.token, v.st.AccountID, method); err != nil {
+		l.serverError(v.w, v.r, v.lc, "record factor", err)
+		return
+	}
 	// Audited on the Account's own chain, like login.succeeded: the session
 	// is the Account's, shared by every Tenant.
 	if _, err := l.cfg.Sessions.Reauthenticate(ctx, v.token, v.st.AccountID, time.Now(), func(tx pgx.Tx, sess session.Session) error {

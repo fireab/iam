@@ -19,6 +19,7 @@ import (
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 	"github.com/fireab/iam/internal/platform/redis"
+	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/token"
 )
 
@@ -104,8 +105,8 @@ type Passkey struct {
 	Method    string // its amr value: token.AMRHardwareKey or AMRSoftwareKey
 }
 
-// ceremony is a begun ceremony, stored in Redis until it is answered.
-type ceremony struct {
+// begun is a ceremony waiting in Redis for its answer.
+type begun struct {
 	Kind      Ceremony             `json:"kind"`
 	Request   string               `json:"request"`
 	AccountID uuid.UUID            `json:"account_id"` // nil for a login
@@ -119,7 +120,7 @@ func (p *Passkeys) BeginLogin(ctx context.Context, request string) (Options, err
 	if err != nil {
 		return Options{}, fmt.Errorf("mfa: begin passkey login: %w", err)
 	}
-	return p.begin(ctx, ceremony{Kind: CeremonyLogin, Request: request, Data: *data}, o.Response)
+	return p.begin(ctx, begun{Kind: CeremonyLogin, Request: request, Data: *data}, o.Response)
 }
 
 // BeginVerify asks for one of the Account's passkeys.
@@ -139,7 +140,7 @@ func (p *Passkeys) BeginVerify(ctx context.Context, kind Ceremony, accountID uui
 	if err != nil {
 		return Options{}, fmt.Errorf("mfa: begin passkey: %w", err)
 	}
-	return p.begin(ctx, ceremony{Kind: kind, Request: request, AccountID: accountID, Data: *data}, o.Response)
+	return p.begin(ctx, begun{Kind: kind, Request: request, AccountID: accountID, Data: *data}, o.Response)
 }
 
 // BeginEnroll starts the registration of a new passkey, on an authenticator
@@ -154,10 +155,10 @@ func (p *Passkeys) BeginEnroll(ctx context.Context, accountID uuid.UUID, name, r
 	if err != nil {
 		return Options{}, fmt.Errorf("mfa: begin passkey enrollment: %w", err)
 	}
-	return p.begin(ctx, ceremony{Kind: CeremonyEnroll, Request: request, AccountID: accountID, Data: *data}, o.Response)
+	return p.begin(ctx, begun{Kind: CeremonyEnroll, Request: request, AccountID: accountID, Data: *data}, o.Response)
 }
 
-func (p *Passkeys) begin(ctx context.Context, c ceremony, publicKey any) (Options, error) {
+func (p *Passkeys) begin(ctx context.Context, c begun, publicKey any) (Options, error) {
 	raw := make([]byte, 16)
 	_, _ = rand.Read(raw) // never fails (Go 1.24+)
 	id := base64.RawURLEncoding.EncodeToString(raw)
@@ -180,7 +181,7 @@ func (p *Passkeys) take(ctx context.Context, kind Ceremony, accountID uuid.UUID,
 	if err != nil {
 		return webauthn.SessionData{}, fmt.Errorf("mfa: read passkey ceremony: %w", err)
 	}
-	var c ceremony
+	var c begun
 	if err := json.Unmarshal(b, &c); err != nil {
 		return webauthn.SessionData{}, fmt.Errorf("mfa: passkey ceremony: %w", err)
 	}
@@ -192,7 +193,7 @@ func (p *Passkeys) take(ctx context.Context, kind Ceremony, accountID uuid.UUID,
 
 // Login verifies the answer to BeginLogin: the passkey tells the Account,
 // which must be active. ErrPasskey otherwise; the caller audits the failed
-// login, as for a password.
+// login, as for a password, with Passkey.AccountID if the passkey is known.
 func (p *Passkeys) Login(ctx context.Context, a Answer, by audit.Actor) (Passkey, error) {
 	return p.verify(ctx, CeremonyLogin, uuid.Nil, a, by)
 }
@@ -219,6 +220,7 @@ func (p *Passkeys) verify(ctx context.Context, kind Ceremony, accountID uuid.UUI
 		return Passkey{}, refusal(err)
 	}
 	var out Passkey
+	var known uuid.UUID
 	err = p.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		row, err := q.LockPasskey(ctx, parsed.RawID)
@@ -228,6 +230,7 @@ func (p *Passkeys) verify(ctx context.Context, kind Ceremony, accountID uuid.UUI
 		if err != nil {
 			return fmt.Errorf("mfa: get passkey: %w", err)
 		}
+		known = row.AccountID
 		acc, err := q.GetAccount(ctx, row.AccountID)
 		if err != nil {
 			return fmt.Errorf("mfa: get account: %w", err)
@@ -271,17 +274,20 @@ func (p *Passkeys) verify(ctx context.Context, kind Ceremony, accountID uuid.UUI
 		return record(ctx, tx, by, row.AccountID, ActionVerified, audit.Success, map[string]any{"factor": "passkey", "credential_id": row.ID})
 	})
 	if err != nil {
-		return Passkey{}, err
+		return Passkey{AccountID: known}, err
 	}
 	return out, nil
 }
 
 // Enroll stores the new passkey made for BeginEnroll: its public key only.
-// Audited, and announced as mfa.enrolled. Like ConfirmTOTP it proves
-// possession of the new factor only: whether a session may enroll one is
-// the caller's decision. label names it for its owner.
-func (p *Passkeys) Enroll(ctx context.Context, accountID uuid.UUID, a Answer, label string, by audit.Actor) (Passkey, error) {
-	out, err := p.enroll(ctx, accountID, a, label, by)
+// Audited, announced as mfa.enrolled, and told to the Account, since a
+// passkey signs in without the password. Like ConfirmTOTP it proves
+// possession of the new factor only: whether the IAM Session sessionID may
+// enroll one is the caller's decision, but it must still be active: an MFA
+// reset or a disabled Account ends it. label names the passkey for its
+// owner.
+func (p *Passkeys) Enroll(ctx context.Context, accountID, sessionID uuid.UUID, a Answer, label string, by audit.Actor) (Passkey, error) {
+	out, err := p.enroll(ctx, accountID, sessionID, a, label, by)
 	if errors.Is(err, ErrPasskey) {
 		if rerr := p.refused(ctx, by, accountID, ActionEnrolled); rerr != nil {
 			return Passkey{}, rerr
@@ -290,7 +296,7 @@ func (p *Passkeys) Enroll(ctx context.Context, accountID uuid.UUID, a Answer, la
 	return out, err
 }
 
-func (p *Passkeys) enroll(ctx context.Context, accountID uuid.UUID, a Answer, label string, by audit.Actor) (Passkey, error) {
+func (p *Passkeys) enroll(ctx context.Context, accountID, sessionID uuid.UUID, a Answer, label string, by audit.Actor) (Passkey, error) {
 	data, err := p.take(ctx, CeremonyEnroll, accountID, a)
 	if err != nil {
 		return Passkey{}, err
@@ -316,6 +322,15 @@ func (p *Passkeys) enroll(ctx context.Context, accountID uuid.UUID, a Answer, la
 	}
 	err = p.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+		if _, err := q.LockAccountStatus(ctx, accountID); err != nil {
+			return fmt.Errorf("mfa: lock account: %w", err)
+		}
+		switch sess, err := q.GetActiveSession(ctx, sessionID); {
+		case errors.Is(err, pgx.ErrNoRows) || (err == nil && sess.AccountID != accountID):
+			return fmt.Errorf("%w: the session ended", ErrPasskey)
+		case err != nil:
+			return fmt.Errorf("mfa: get session: %w", err)
+		}
 		n, err := q.InsertPasskey(ctx, row)
 		if err != nil {
 			return fmt.Errorf("mfa: store passkey: %w", err)
@@ -330,7 +345,10 @@ func (p *Passkeys) enroll(ctx context.Context, accountID uuid.UUID, a Answer, la
 		if err := record(ctx, tx, by, accountID, ActionEnrolled, audit.Success, details); err != nil {
 			return err
 		}
-		return announce(ctx, tx, accountID, ActionEnrolled, details)
+		if err := announce(ctx, tx, accountID, ActionEnrolled, details); err != nil {
+			return err
+		}
+		return session.PublishNotice(ctx, tx, nil, accountID, session.NoticePasskeyAdded, "", nil)
 	})
 	if err != nil {
 		return Passkey{}, err

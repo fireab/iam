@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/audit"
@@ -72,7 +73,11 @@ func (l *Login) passkeySubmit(w http.ResponseWriter, r *http.Request) {
 	pk, err := l.cfg.Passkeys.Login(ctx, passkeyAnswer(r, v.ar.ID), actor)
 	if errors.Is(err, mfa.ErrPasskey) {
 		slog.InfoContext(ctx, "passkey login refused", "err", err)
-		l.recordFailure(ctx, actor, nil, v.ar.ClientID, "bad_passkey")
+		var subject *uuid.UUID // the Account, if the passkey is known
+		if pk.AccountID != uuid.Nil {
+			subject = &pk.AccountID
+		}
+		l.recordFailure(ctx, actor, subject, v.ar.ClientID, "bad_passkey")
 		l.identifierForm(v, "", "login.error.passkey")
 		return
 	}
@@ -86,8 +91,10 @@ func (l *Login) passkeySubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind := identity.KindEmail
-	if _, ok := identity.Preferred(idents, kind); !ok {
-		kind = identity.KindPhone
+	if i, ok := identity.Preferred(idents, identity.KindPhone); ok && i.Verified() {
+		if e, ok := identity.Preferred(idents, identity.KindEmail); !ok || !e.Verified() {
+			kind = identity.KindPhone
+		}
 	}
 	l.signIn(v, pk.AccountID, primaryAuth{kind: kind, amr: pk.Method, hold: func(tx pgx.Tx) error {
 		return l.cfg.Passkeys.Hold(ctx, tx, pk.ID)
@@ -188,7 +195,7 @@ func (l *Login) stepUpPasskeyEnroll(w http.ResponseWriter, r *http.Request) {
 		l.toNextStep(v)
 		return
 	}
-	pk, err := l.cfg.Passkeys.Enroll(r.Context(), v.st.AccountID, passkeyAnswer(r, v.st.ID), session.DeviceLabel(r.UserAgent()), v.actor())
+	pk, err := l.cfg.Passkeys.Enroll(r.Context(), v.st.AccountID, v.sess.ID, passkeyAnswer(r, v.st.ID), session.DeviceLabel(r.UserAgent()), v.actor())
 	l.passkeyDone(v, pk, err, false)
 }
 
@@ -205,13 +212,9 @@ func (l *Login) passkeyDone(v stepUpView, pk mfa.Passkey, err error, reauth bool
 		l.serverError(v.w, v.r, v.lc, "verify passkey", err)
 		return
 	}
-	if _, err := l.cfg.Sessions.AddFactor(ctx, v.token, v.st.AccountID, pk.Method); err != nil {
-		l.serverError(v.w, v.r, v.lc, "record factor", err)
-		return
-	}
 	if reauth {
 		l.reauthenticated(v, pk.Method)
 		return
 	}
-	l.toNextStep(v)
+	l.factorDone(v, nil, pk.Method)
 }

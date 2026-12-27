@@ -115,6 +115,7 @@ func Evaluate(in Input) (Step, bool) {
 	p := in.Policy
 
 	// 1. The primary authentication must be recent enough.
+	reauth := Step{Kind: Reauthenticate, Supported: true, Passkey: in.HasPasskey}
 	maxAge := in.MaxAge
 	if p.Reauth != nil && p.Reauth.MaxAge != nil {
 		if d := p.Reauth.MaxAge.D(); maxAge == nil || d < *maxAge {
@@ -122,11 +123,11 @@ func Evaluate(in Input) (Step, bool) {
 		}
 	}
 	if maxAge != nil && in.AuthTime.Before(in.RequestStart) && in.Now.Sub(in.AuthTime) > *maxAge {
-		return Step{Kind: Reauthenticate, Supported: true, Passkey: in.HasPasskey}, true
+		return reauth, true
 	}
 	// A session cut off in this Tenant comes back only by authenticating.
 	if !in.RevokedInTenant.IsZero() && !in.AuthTime.After(in.RevokedInTenant) {
-		return Step{Kind: Reauthenticate, Supported: true, Passkey: in.HasPasskey}, true
+		return reauth, true
 	}
 	// The session must also be within this Tenant's own session lifetimes
 	// (docs/06 §4 "Session lifetimes"): the IAM Session may be valid for a looser Tenant and
@@ -134,10 +135,10 @@ func Evaluate(in Input) (Step, bool) {
 	// re-entering the password) starts both over.
 	if idle, absolute := p.Session.Lifetimes(); in.AuthTime.Before(in.RequestStart) {
 		if absolute > 0 && in.Now.Sub(in.AuthTime) > absolute {
-			return Step{Kind: Reauthenticate, Supported: true, Passkey: in.HasPasskey}, true
+			return reauth, true
 		}
 		if idle > 0 && in.LastSeen.Before(in.RequestStart) && in.Now.Sub(in.LastSeen) > idle {
-			return Step{Kind: Reauthenticate, Supported: true, Passkey: in.HasPasskey}, true
+			return reauth, true
 		}
 	}
 
@@ -185,7 +186,7 @@ func Evaluate(in Input) (Step, bool) {
 		if !slices.Contains(in.AMR, token.AMRPassword) {
 			// Signed in with a passkey, so with no Identifier at all: having
 			// a verified one of an allowed kind is enough.
-			kinds = slices.Concat(kinds, in.VerifiedKinds)
+			kinds = in.VerifiedKinds
 		}
 		if !slices.ContainsFunc(kinds, func(k string) bool { return slices.Contains(allowed, k) }) {
 			kind := ""
@@ -199,7 +200,7 @@ func Evaluate(in Input) (Step, bool) {
 		}
 	}
 
-	// 6. A password set before the minimum grew, once it is used.
+	// 6. A password set before the minimum grew, once the session used it.
 	if slices.Contains(in.AMR, token.AMRPassword) && p.Password != nil && p.Password.MinLength != nil && in.PasswordLength > 0 && in.PasswordLength < *p.Password.MinLength {
 		return Step{Kind: ChangePassword, MinLength: *p.Password.MinLength, Supported: true}, true
 	}

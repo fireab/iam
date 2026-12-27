@@ -119,7 +119,7 @@ type LoginLimits struct {
 // Login serves the sign-in pages (docs/04 F1): identifier first, then
 // password, then back to the provider's callback. A browser that already
 // has a valid IAM Session skips both. The pages are plain HTML forms: they
-// work without JavaScript (progressive enhancement).
+// work without JavaScript, except for passkeys (static/passkey.js).
 type Login struct {
 	cfg    LoginConfig
 	origin string
@@ -533,6 +533,9 @@ func (l *Login) signIn(v view, accountID uuid.UUID, auth primaryAuth, actor audi
 	var sess session.Session
 	var cookieValue string
 	err = l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		if err := identity.HoldActive(ctx, tx, accountID); err != nil {
+			return err
+		}
 		err := auth.hold(tx)
 		if err != nil {
 			return err
@@ -556,7 +559,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, auth primaryAuth, actor audi
 		}})
 		return err
 	})
-	if errors.Is(err, identity.ErrPasswordChanged) || errors.Is(err, mfa.ErrNotFound) {
+	if errors.Is(err, identity.ErrNotActive) || errors.Is(err, identity.ErrPasswordChanged) || errors.Is(err, mfa.ErrNotFound) {
 		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
 		return
 	}
@@ -684,7 +687,7 @@ func seeOther(w http.ResponseWriter, r *http.Request, target string) {
 		writeJSON(w, map[string]string{"next": target})
 		return
 	}
-	http.Redirect(w, r, target, http.StatusSeeOther) // #nosec G710 -- see above
+	http.Redirect(w, r, target, http.StatusSeeOther) // #nosec G710 -- the callers vouch for it: a registered redirect URI, or checked to be on our own origin
 }
 
 // recordFailure writes the login.failed audit and outbox records (reason

@@ -1568,7 +1568,7 @@ paths:
               authRequest: WJb8EfQWlprUH_qo0ADD4w
               csrf: 9yQm3n0c...
               ceremony: 3q2-7wEjRWeJq83v_tz6uQ
-              credential: '{"id":"m5rE...","rawId":"m5rE...","type":"public-key","response":{"clientDataJSON":"eyJ0...","authenticatorData":"SZYN...","signature":"MEUC...","userHandle":"AZN8..."},"clientExtensionResults":{}}'
+              credential: '{"id":"m5rE...","rawId":"m5rE...","type":"public-key","response":{"clientDataJSON":"eyJ0...","attestationObject":"o2Nm...","transports":["internal"]},"clientExtensionResults":{}}'
       responses:
         "303":
           $ref: "#/components/responses/StepUpNext"

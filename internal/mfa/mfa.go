@@ -572,6 +572,10 @@ func (s *Service) Reset(ctx context.Context, accountID, keep uuid.UUID, by audit
 	}
 	return s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+		// No passkey is enrolled meanwhile (Passkeys.Enroll).
+		if _, err := q.LockAccountStatus(ctx, accountID); err != nil {
+			return fmt.Errorf("mfa: lock account: %w", err)
+		}
 		n, err := q.DeleteAllTOTP(ctx, accountID)
 		if err != nil {
 			return fmt.Errorf("mfa: reset: %w", err)

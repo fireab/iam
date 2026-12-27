@@ -2,6 +2,7 @@ package web_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -13,7 +14,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa/passkeytest"
+	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/token"
 )
 
@@ -209,5 +212,40 @@ func TestPasskeyScript(t *testing.T) {
 	}
 	if r := b.toPassword(t, id, userEmail); strings.Contains(r.body, "passkey") {
 		t.Error("the password page loads the passkey script")
+	}
+}
+
+// TestDisableDuringLogin: a login holds the Account's status until its IAM
+// Session is there for DisableAccount to end, and a disabled Account gets
+// none.
+func TestDisableDuringLogin(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	ctx := t.Context()
+	disable := func(tx pgx.Tx) error {
+		_, err := identity.DisableAccount(ctx, tx, e.acct.ID, "", session.NewStore(e.d.Pool, e.rdb), audit.Actor{Type: audit.ActorSystem})
+		return err
+	}
+	if err := e.d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		if err := identity.HoldActive(ctx, tx, e.acct.ID); err != nil {
+			return err
+		}
+		err := e.d.Pool.InAccountTx(ctx, func(other pgx.Tx) error {
+			if _, err := other.Exec(ctx, `SET LOCAL lock_timeout = '200ms'`); err != nil {
+				return err
+			}
+			return disable(other)
+		})
+		if err == nil || !strings.Contains(err.Error(), "lock timeout") {
+			t.Errorf("disabled while a login holds the account: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.d.Pool.InAccountTx(ctx, disable); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error { return identity.HoldActive(ctx, tx, e.acct.ID) }); !errors.Is(err, identity.ErrNotActive) {
+		t.Errorf("disabled account = %v", err)
 	}
 }

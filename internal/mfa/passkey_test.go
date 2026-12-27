@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -62,6 +63,19 @@ func (w passkeyWorld) account(t *testing.T, email string) uuid.UUID {
 	return id
 }
 
+func (w passkeyWorld) session(t *testing.T, acc uuid.UUID) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := w.d.Pool.InAccountTx(t.Context(), func(tx pgx.Tx) error {
+		sess, _, err := session.NewStore(w.d.Pool, nil).Create(t.Context(), tx, session.New{AccountID: acc, AuthTime: time.Now(), AMR: []string{token.AMRPassword}, ACR: token.ACRPassword})
+		id = sess.ID
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 const request = "request-1"
 
 func (w passkeyWorld) enroll(t *testing.T, acc uuid.UUID, key *passkeytest.Authenticator) (mfa.Passkey, error) {
@@ -70,7 +84,7 @@ func (w passkeyWorld) enroll(t *testing.T, acc uuid.UUID, key *passkeytest.Authe
 	if err != nil {
 		t.Fatal(err)
 	}
-	return w.Enroll(context.Background(), acc, mfa.Answer{Request: request, ID: o.ID, JSON: key.Create(t, o.PublicKey)}, "Test", audit.Actor{Type: audit.ActorAccount, ID: &acc})
+	return w.Enroll(context.Background(), acc, w.session(t, acc), mfa.Answer{Request: request, ID: o.ID, JSON: key.Create(t, o.PublicKey)}, "Test", audit.Actor{Type: audit.ActorAccount, ID: &acc})
 }
 
 func (w passkeyWorld) verify(t *testing.T, kind mfa.Ceremony, key *passkeytest.Authenticator) (mfa.Passkey, error) {
@@ -273,5 +287,27 @@ func TestPasskeysNeedADomain(t *testing.T) {
 		if _, err := mfa.NewPasskeys(nil, nil, mfa.PasskeyConfig{RPID: host, Origin: origin, Name: "x"}); err == nil {
 			t.Errorf("%q is accepted", host)
 		}
+	}
+}
+
+// TestPasskeyEnrollAfterReset: an enrollment that an MFA reset overtakes
+// stores nothing, or the passkey would outlive the reset.
+func TestPasskeyEnrollAfterReset(t *testing.T) {
+	w := newPasskeyWorld(t)
+	ctx := t.Context()
+	sess := w.session(t, w.acc)
+	o, err := w.BeginEnroll(ctx, w.acc, "ana@example.com", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mfa.NewService(w.d.Pool, nil, nil, "", session.NewStore(w.d.Pool, nil)).Reset(ctx, w.acc, uuid.Nil, w.by); err != nil {
+		t.Fatal(err)
+	}
+	a := mfa.Answer{Request: request, ID: o.ID, JSON: passkeytest.New(origin, rpID).Create(t, o.PublicKey)}
+	if _, err := w.Enroll(ctx, w.acc, sess, a, "", w.by); !errors.Is(err, mfa.ErrPasskey) {
+		t.Errorf("enroll after a reset = %v", err)
+	}
+	if n := w.count(t, `SELECT count(*) FROM webauthn_credentials`); n != 0 {
+		t.Errorf("%d passkeys stored", n)
 	}
 }

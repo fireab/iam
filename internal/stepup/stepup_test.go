@@ -215,6 +215,14 @@ func TestEvaluate(t *testing.T) {
 			in.Policy.Identifiers.AllowedForLogin = []string{"phone"}
 			in.AMR, in.VerifiedKinds = []string{token.AMRHardwareKey}, []string{"email", "phone"}
 		}), nil},
+		{"5: the kind recorded for a passkey login does not count", with(func(in *stepup.Input) {
+			in.Policy.Identifiers.Required = nil
+			in.AMR, in.LoginKinds, in.VerifiedKinds = []string{token.AMRHardwareKey}, []string{"email"}, nil
+		}), &stepup.Step{Kind: stepup.LoginIdentifier, IdentifierKind: "email", Supported: true}},
+		{"6: a password used after a passkey login matters", with(func(in *stepup.Input) {
+			in.Policy.Password.MinLength = ptr(20)
+			in.AMR = []string{token.AMRHardwareKey, token.AMRPassword}
+		}), &stepup.Step{Kind: stepup.ChangePassword, MinLength: 20, Supported: true}},
 		{"5: a passkey login without one", with(func(in *stepup.Input) {
 			in.Policy.Identifiers.AllowedForLogin = []string{"phone"}
 			in.AMR = []string{token.AMRHardwareKey}
