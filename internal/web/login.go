@@ -455,9 +455,10 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var verified bool
+	var setAt time.Time
 	var err error
 	if found {
-		verified, err = l.cfg.Passwords.Verify(ctx, acc.ID, password)
+		verified, setAt, err = l.cfg.Passwords.VerifySetAt(ctx, acc.ID, password)
 	} else {
 		err = l.cfg.Passwords.VerifyUnknown(ctx, password)
 	}
@@ -479,7 +480,7 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lim.Limiter.Succeeded(ctx, subject)
-	l.signIn(v, acc.ID, kind, actor)
+	l.signIn(v, acc.ID, setAt, kind, actor)
 }
 
 // signIn claims the sign-in request first (a second tab finishing the same
@@ -488,7 +489,9 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 // Client and no IAM Session is created. Otherwise it creates the IAM
 // Session with its audit and outbox records in one transaction, sets the
 // cookie and continues: to the provider callback, or the tenant chooser.
-func (l *Login) signIn(v view, accountID uuid.UUID, kind identity.Kind, actor audit.Actor) {
+// setAt is when the password entered was set: if it changed since, there is
+// no session.
+func (l *Login) signIn(v view, accountID uuid.UUID, setAt time.Time, kind identity.Kind, actor audit.Actor) {
 	ctx := v.r.Context()
 	now := time.Now()
 	sessionID := uuid.Must(uuid.NewV7())
@@ -513,7 +516,10 @@ func (l *Login) signIn(v view, accountID uuid.UUID, kind identity.Kind, actor au
 	var sess session.Session
 	var cookieValue string
 	err = l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		var err error
+		err := l.cfg.Passwords.Unchanged(ctx, tx, accountID, setAt)
+		if err != nil {
+			return err
+		}
 		sess, cookieValue, err = l.cfg.Sessions.Create(ctx, tx, session.New{
 			ID: sessionID, AccountID: accountID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
 			UserAgent: actor.UserAgent, IP: actor.IP, Timeouts: next.SessionTimeouts, LoginKind: string(kind),
@@ -533,6 +539,10 @@ func (l *Login) signIn(v view, accountID uuid.UUID, kind identity.Kind, actor au
 		}})
 		return err
 	})
+	if errors.Is(err, identity.ErrPasswordChanged) {
+		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
+		return
+	}
 	if err != nil {
 		// The request is claimed but no session exists: the browser gets
 		// an error and never reaches the callback.

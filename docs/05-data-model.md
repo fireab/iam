@@ -564,7 +564,7 @@ CREATE TABLE webhook_deliveries (
 CREATE TABLE notification_templates (
   id         uuid PRIMARY KEY,
   tenant_id  uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,   -- platform defaults are files in the binary
-  kind       text NOT NULL,             -- code (later: invitation | activation | reset | security_alert)
+  kind       text NOT NULL,             -- code | reset | notice.<security notice> (later: invitation | activation)
   channel    text NOT NULL CHECK (channel IN ('email', 'sms')),
   locale     text NOT NULL,             -- en | am
   subject    text,                      -- email only

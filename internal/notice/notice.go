@@ -19,30 +19,30 @@ import (
 	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/notify"
-	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 	"github.com/fireab/iam/internal/session"
 )
 
 // Sender delivers session.EventSecurityNotice events.
 type Sender struct {
-	pool    *db.Pool
 	contact *contact.Service
 }
 
 // New returns a Sender.
-func New(pool *db.Pool, c *contact.Service) *Sender { return &Sender{pool: pool, contact: c} }
+func New(c *contact.Service) *Sender { return &Sender{contact: c} }
 
 // Handle is the outbox handler. The notice goes to the Account's email in
-// the Account's language, or by SMS if it has only a phone. One that can
+// the Account's language, or by SMS if it has only a phone, unless the event
+// names an Identifier. One that can
 // never be sent (no verified Identifier, no provider, no Tenant that sends
 // SMS there) is logged and dropped; other failures are retried, so a notice
 // may arrive twice.
 func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error {
 	var p struct {
-		AccountID uuid.UUID `json:"account_id"`
-		Notice    string    `json:"notice"`
-		Reason    string    `json:"reason"`
+		AccountID    uuid.UUID `json:"account_id"`
+		Notice       string    `json:"notice"`
+		Reason       string    `json:"reason"`
+		IdentifierID uuid.UUID `json:"identifier_id"` // where to send it; default as below
 	}
 	if err := json.Unmarshal(d.Payload, &p); err != nil {
 		return fmt.Errorf("notice: malformed event: %w", err)
@@ -76,12 +76,20 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 			to.Kind, to.Value = kind, i.Value
 		}
 	}
+	for _, i := range idents {
+		if i.ID == p.IdentifierID && i.Verified() {
+			to.Kind, to.Value = i.Kind, i.Value
+		}
+	}
 	c := contact.Origin{Locale: acc.Locale, By: audit.Actor{Type: audit.ActorSystem}}
-	err = contact.ErrUnavailable
-	if to.Value != "" {
-		err = nil
+	if to.Value == "" {
+		slog.WarnContext(ctx, "security notice not sent: no verified address", "account_id", acc.ID, "notice", p.Notice)
+		return nil
 	}
 	if to.Kind == identity.KindPhone {
+		if d.TenantID != nil {
+			c.TenantID = *d.TenantID // it caused the notice
+		}
 		c, err = s.contact.Payer(ctx, to, c)
 	}
 	if err == nil {

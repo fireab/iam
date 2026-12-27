@@ -18,3 +18,8 @@ UPDATE password_credentials SET mfa_pending = false WHERE account_id = @account_
 -- password was not changed in between.
 UPDATE password_credentials SET hash = @new_hash
 WHERE account_id = @account_id AND hash = @old_hash;
+
+-- name: LockPasswordSetAt :one
+-- When the password was set, held until the transaction ends: a change
+-- waits for it, or is seen by it.
+SELECT set_at FROM password_credentials WHERE account_id = @account_id FOR UPDATE;

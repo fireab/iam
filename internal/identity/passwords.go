@@ -21,6 +21,10 @@ import (
 // match.
 var ErrWrongPassword = errors.New("identity: current password is wrong")
 
+// ErrPasswordChanged means the password was changed since the caller
+// checked it or proved a reset.
+var ErrPasswordChanged = errors.New("identity: the password was changed meanwhile")
+
 // credentialPassword names the password credential in audit details and
 // event payloads.
 const credentialPassword = "password"
@@ -66,22 +70,61 @@ func NewPasswords(pool *db.Pool, hasher *Hasher, breach *BreachCheck, sessions S
 // the credential.changed audit and outbox events in one transaction, which
 // also ends every IAM Session of the Account (docs/04 F10).
 func (p *Passwords) Set(ctx context.Context, accountID uuid.UUID, password string, minLength int, by audit.Actor) error {
-	return p.set(ctx, accountID, password, minLength, uuid.Nil, by, nil)
+	return p.set(ctx, passwordChange{accountID: accountID, password: password, minLength: minLength, by: by})
 }
 
 // Reset is Set for an Account that proved control of an Identifier instead
 // of knowing its password (docs/04 F12). An enrolled second factor must
 // then be passed at the next sign-in (mfa_pending), and the Account is told
-// (account.security_notice). claim runs last in the transaction and uses up
-// the proof: its error undoes the reset, and a password refused by the
-// checks leaves the proof usable.
-func (p *Passwords) Reset(ctx context.Context, accountID uuid.UUID, password string, minLength int, by audit.Actor, claim func(context.Context) error) error {
-	return p.set(ctx, accountID, password, minLength, uuid.Nil, by, claim)
+// (account.security_notice) at each of its verified Identifiers, since one
+// of them may be how a thief got in. A password the checks refuse leaves
+// the proof usable. ErrPasswordChanged if the password changed since.
+func (p *Passwords) Reset(ctx context.Context, proof ResetProof, password string, minLength int, by audit.Actor) error {
+	return p.set(ctx, passwordChange{
+		accountID: proof.AccountID, password: password, minLength: minLength, by: by, seen: &proof.PasswordSetAt, reset: &proof,
+	})
 }
 
-// set stores the password; claim is set for a reset only.
-func (p *Passwords) set(ctx context.Context, accountID uuid.UUID, password string, minLength int, keep uuid.UUID, by audit.Actor, claim func(context.Context) error) error {
-	if err := CheckPasswordLength(password, minLength); err != nil {
+// ResetProof is what a Reset stands on.
+type ResetProof struct {
+	AccountID uuid.UUID
+	// PasswordSetAt is when the password was set (Info; zero if there was
+	// none) as the proof was made. A later change makes the proof invalid.
+	PasswordSetAt time.Time
+	// Claim runs last in the transaction and uses up the proof; its error
+	// undoes the reset.
+	Claim func(context.Context) error
+}
+
+// passwordChange is one new password being set.
+type passwordChange struct {
+	accountID uuid.UUID
+	password  string
+	minLength int
+	by        audit.Actor
+	keep      uuid.UUID   // the IAM Session that stays, if any
+	seen      *time.Time  // refuse if the password was set at another time than this
+	reset     *ResetProof // set for a reset only
+}
+
+// Unchanged returns ErrPasswordChanged if the Account's password is not the
+// one set at setAt (zero: none). Until tx ends, no change can commit, so
+// what tx writes on the strength of the old password is there for the change
+// to see: a new IAM Session is ended by it.
+func (p *Passwords) Unchanged(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, setAt time.Time) error {
+	at, err := dbgen.New(tx).LockPasswordSetAt(ctx, accountID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return dbErr("lock password", err)
+	}
+	if !at.Time.Equal(setAt) {
+		return ErrPasswordChanged
+	}
+	return nil
+}
+
+func (p *Passwords) set(ctx context.Context, c passwordChange) error {
+	accountID, password, by := c.accountID, c.password, c.by
+	if err := CheckPasswordLength(password, c.minLength); err != nil {
 		return err
 	}
 	password = NormalizePassword(password)
@@ -99,8 +142,13 @@ func (p *Passwords) set(ctx context.Context, accountID uuid.UUID, password strin
 	if err != nil {
 		return err
 	}
-	reset := claim != nil
+	reset := c.reset != nil
 	return p.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		if c.seen != nil {
+			if err := p.Unchanged(ctx, tx, accountID, *c.seen); err != nil {
+				return err
+			}
+		}
 		q := dbgen.New(tx)
 		if err := q.UpsertPasswordCredential(ctx, dbgen.UpsertPasswordCredentialParams{
 			AccountID: accountID, Hash: hash, LengthAtSet: int32(PasswordLength(password)), // #nosec G115 -- at most maxPasswordLength
@@ -118,15 +166,24 @@ func (p *Passwords) set(ctx context.Context, accountID uuid.UUID, password strin
 			return fmt.Errorf("identity: %w", err)
 		}
 		if p.sessions != nil {
-			if _, err := p.sessions.EndAccountSessions(ctx, tx, accountID, keep, session.ReasonPasswordChanged, by); err != nil {
+			if _, err := p.sessions.EndAccountSessions(ctx, tx, accountID, c.keep, session.ReasonPasswordChanged, by); err != nil {
 				return fmt.Errorf("identity: end other sessions: %w", err)
 			}
 		}
 		if reset {
-			if err := session.PublishNotice(ctx, tx, nil, accountID, session.NoticePasswordReset, "", nil); err != nil {
+			idents, err := ListIdentifiers(ctx, tx, accountID)
+			if err != nil {
 				return err
 			}
-			return claim(ctx)
+			for _, i := range idents {
+				if !i.Verified() {
+					continue
+				}
+				if err := session.PublishNotice(ctx, tx, nil, accountID, session.NoticePasswordReset, "", map[string]any{"identifier_id": i.ID}); err != nil {
+					return err
+				}
+			}
+			return c.reset.Claim(ctx)
 		}
 		return nil
 	})
@@ -141,14 +198,18 @@ type credentialChanged struct {
 // Change replaces the password after checking the current one, and ends
 // the Account's other IAM Sessions: keep is the session making the change.
 func (p *Passwords) Change(ctx context.Context, accountID uuid.UUID, current, next string, minLength int, keep uuid.UUID, by audit.Actor) error {
-	ok, err := p.Verify(ctx, accountID, current)
+	ok, setAt, err := p.VerifySetAt(ctx, accountID, current)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return ErrWrongPassword
 	}
-	return p.set(ctx, accountID, next, minLength, keep, by, nil)
+	err = p.set(ctx, passwordChange{accountID: accountID, password: next, minLength: minLength, by: by, keep: keep, seen: &setAt})
+	if errors.Is(err, ErrPasswordChanged) {
+		return ErrWrongPassword // current no longer is
+	}
+	return err
 }
 
 // Verify reports whether password is the Account's password. A wrong
@@ -157,22 +218,29 @@ func (p *Passwords) Change(ctx context.Context, accountID uuid.UUID, current, ne
 // with older parameters is replaced in the background after a success, so
 // it does not slow this login.
 func (p *Passwords) Verify(ctx context.Context, accountID uuid.UUID, password string) (bool, error) {
+	ok, _, err := p.VerifySetAt(ctx, accountID, password)
+	return ok, err
+}
+
+// VerifySetAt is Verify, and returns when the password it checked was set,
+// for Unchanged.
+func (p *Passwords) VerifySetAt(ctx context.Context, accountID uuid.UUID, password string) (bool, time.Time, error) {
 	password = NormalizePassword(password)
 	row, err := p.credential(ctx, accountID)
 	if errors.Is(err, ErrNotFound) {
-		return false, p.hasher.VerifyDummy(ctx, password)
+		return false, time.Time{}, p.hasher.VerifyDummy(ctx, password)
 	}
 	if err != nil {
-		return false, err
+		return false, time.Time{}, err
 	}
 	ok, needsRehash, err := p.hasher.Verify(ctx, row.Hash, password)
 	if err != nil || !ok {
-		return false, err
+		return false, time.Time{}, err
 	}
 	if needsRehash {
 		go p.rehash(context.WithoutCancel(ctx), accountID, row.Hash, password)
 	}
-	return true, nil
+	return true, row.SetAt.Time, nil
 }
 
 // VerifyUnknown does the work of a failed Verify, for a login whose

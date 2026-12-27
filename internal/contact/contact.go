@@ -1,6 +1,7 @@
 // Package contact proves that an Account controls an email address or phone
-// number by sending a one-time code to it (docs/08 §2), and guards what is
-// sent by SMS against toll fraud (docs/08 §5): SMS costs money, and an
+// number by sending a one-time code to it (docs/08 §2), sends the other
+// messages to Accounts (password reset codes, security notices), and guards
+// what is sent by SMS against toll fraud (docs/08 §5): SMS costs money, and an
 // attacker who controls the numbers earns some of it.
 package contact
 
@@ -54,7 +55,7 @@ type Limits struct {
 	PerNumber, PerIP, PerCountry ratelimit.Rule
 }
 
-// Service sends and checks one-time codes.
+// Service sends messages to Accounts, and checks one-time codes.
 type Service struct {
 	pool     *db.Pool
 	otps     *identity.OTPs
@@ -71,7 +72,7 @@ func New(pool *db.Pool, otps *identity.OTPs, notifier notify.Notifier, limiter *
 		policies: policy.NewResolver(pool, nil),
 		sms: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "iam_sms_total",
-			Help: "One-time code SMS by country and result: sent, failed, or why it was refused (country, number, account, ip, country_rate, budget).",
+			Help: "SMS by country and result: sent, failed, or why it was refused (country, number, account, ip, country_rate, budget).",
 		}, []string{"result", "country"}),
 	}
 }
@@ -174,12 +175,15 @@ func (s *Service) reachable(to To, c Origin) error {
 }
 
 // Payer fills in the Tenant that pays for an SMS to the Account outside a
-// sign-in: the first one, by slug, where it is an active Member and whose
+// sign-in: c's own, if it has one, or else the first, by slug, where it is an active Member and whose
 // Policy sends SMS to the number's country. ErrCountry if there is none.
 func (s *Service) Payer(ctx context.Context, to To, c Origin) (Origin, error) {
-	tenants, err := ActiveTenants(ctx, s.pool, to.AccountID)
+	tenants, err := tenancy.ActiveTenants(ctx, s.pool, to.AccountID)
 	if err != nil {
 		return c, err
+	}
+	if c.TenantID != uuid.Nil {
+		tenants = append([]uuid.UUID{c.TenantID}, tenants...)
 	}
 	country := identity.PhoneCountry(to.Value)
 	for _, id := range tenants {
@@ -193,21 +197,6 @@ func (s *Service) Payer(ctx context.Context, to To, c Origin) (Origin, error) {
 		}
 	}
 	return c, ErrCountry
-}
-
-// ActiveTenants are the active Tenants an Account is an active Member of.
-func ActiveTenants(ctx context.Context, pool *db.Pool, accountID uuid.UUID) ([]uuid.UUID, error) {
-	var out []uuid.UUID
-	err := pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		ms, err := tenancy.AccountMemberships(ctx, tx, accountID)
-		for _, m := range ms {
-			if m.MembershipStatus == tenancy.MembershipActive && m.TenantStatus == string(dbgen.TenantStatusActive) {
-				out = append(out, m.Tenant.ID)
-			}
-		}
-		return err
-	})
-	return out, err
 }
 
 // deliver renders the message and hands it to the provider, an SMS only
@@ -232,7 +221,7 @@ func (s *Service) deliver(ctx context.Context, to To, c Origin, kind notify.Kind
 	if err != nil {
 		return err
 	}
-	if err := s.admit(ctx, to, country, c); err != nil {
+	if err := s.admit(ctx, to, country, c, kind); err != nil {
 		return err
 	}
 	if err := s.notifier.SMS.SendSMS(ctx, notify.SMS{To: to.Value, Text: body}); err != nil {
@@ -246,44 +235,41 @@ func (s *Service) deliver(ctx context.Context, to To, c Origin, kind notify.Kind
 // admit applies the platform's limits and then takes one SMS from the
 // Tenant's budget, auditing it in the same transaction. Unlike the sign-in
 // limits these fail closed: without Redis nothing is sent.
-func (s *Service) admit(ctx context.Context, to To, country string, c Origin) error {
-	// Whoever is not signed in has limits of their own, so that asking for
+func (s *Service) admit(ctx context.Context, to To, country string, c Origin, kind notify.Kind) error {
+	// Each kind of message has limits of its own, so that asking for
 	// someone's reset codes does not use up that person's sign-in codes.
-	// The country limit is shared, but they reach only half of it.
-	perCountry, name := s.limits.PerCountry, "sms"
+	// The country limit and the budget are shared, but whoever is not
+	// signed in reaches only half of them.
+	name, perCountry, budget := "sms_"+string(kind), s.limits.PerCountry, 0
+	if c.SMS.DailyBudget != nil {
+		budget = *c.SMS.DailyBudget
+	}
 	if c.SignedOut {
-		name = "sms_signed_out"
 		perCountry.Limit = (perCountry.Limit + 1) / 2
+		budget = (budget + 1) / 2
 	}
 	for _, l := range []struct {
 		result  string
 		scope   redis.RateLimitScope
+		name    string
 		subject string
 		rule    ratelimit.Rule
 	}{
-		{"number", redis.RateLimitIdentifier, s.otps.Pseudonym(to.Value), s.limits.PerNumber},
-		{"account", redis.RateLimitIdentifier, to.AccountID.String(), s.limits.PerNumber},
-		{"ip", redis.RateLimitIP, c.RemoteIP, s.limits.PerIP},
-		{"country_rate", redis.RateLimitCountry, country, perCountry},
+		{"number", redis.RateLimitIdentifier, name, s.otps.Pseudonym(to.Value), s.limits.PerNumber},
+		{"account", redis.RateLimitIdentifier, name, to.AccountID.String(), s.limits.PerNumber},
+		{"ip", redis.RateLimitIP, name, c.RemoteIP, s.limits.PerIP},
+		{"country_rate", redis.RateLimitCountry, "sms", country, perCountry},
 	} {
-		if l.scope == redis.RateLimitIP && l.subject == "" {
-			continue
+		if l.subject == "" {
+			continue // no IP: sent by the worker
 		}
-		n := name
-		if l.scope == redis.RateLimitCountry {
-			n = "sms"
-		}
-		if err := s.allow(ctx, l.scope, n, l.subject, l.rule); err != nil {
+		if err := s.allow(ctx, l.scope, l.name, l.subject, l.rule); err != nil {
 			var limited *LimitedError
 			if errors.As(err, &limited) {
 				s.sms.WithLabelValues(l.result, country).Inc()
 			}
 			return err
 		}
-	}
-	budget := 0
-	if c.SMS.DailyBudget != nil {
-		budget = *c.SMS.DailyBudget
 	}
 	err := pgx.ErrNoRows
 	if budget > 0 {
@@ -293,7 +279,7 @@ func (s *Service) admit(ctx context.Context, to To, country string, c Origin) er
 				return err
 			}
 			if int(sent) == budget {
-				slog.WarnContext(ctx, "tenant sms budget spent for today", "tenant_id", c.TenantID, "budget", budget)
+				slog.WarnContext(ctx, "tenant sms budget spent for today", "signed_out_half", c.SignedOut, "tenant_id", c.TenantID, "budget", budget)
 			}
 			_, err = audit.AppendBy(ctx, tx, c.By, audit.Event{
 				Action: ActionSMSSent, TenantID: &c.TenantID, TargetType: "account", TargetID: &to.AccountID, SubjectAccountID: &to.AccountID,

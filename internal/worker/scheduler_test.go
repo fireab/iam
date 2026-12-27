@@ -133,7 +133,7 @@ func TestWorkerAcknowledgesEventsWithoutConsumers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newDispatcher(d.Pool, backchannel.New(d.Pool, nil, "https://iam.test"), notice.New(d.Pool, nil)).DispatchOnce(ctx); err != nil {
+	if _, err := newDispatcher(d.Pool, backchannel.New(d.Pool, nil, "https://iam.test"), notice.New(nil)).DispatchOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {

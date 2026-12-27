@@ -48,17 +48,18 @@ const (
 )
 
 type env struct {
-	resets   *recovery.Service
-	contact  *contact.Service
-	mfa      *mfa.Service
-	out      *outbox // what the notification providers were given
-	signer   token.Signer
-	clientID string // unique: test databases share one Redis client cache
-	srv      *httptest.Server
-	d        *dbtest.DB
-	rdb      *redis.Client
-	acct     identity.Account
-	tenantID uuid.UUID // the Client's owner Tenant
+	passwords *identity.Passwords
+	resets    *recovery.Service
+	contact   *contact.Service
+	mfa       *mfa.Service
+	out       *outbox // what the notification providers were given
+	signer    token.Signer
+	clientID  string // unique: test databases share one Redis client cache
+	srv       *httptest.Server
+	d         *dbtest.DB
+	rdb       *redis.Client
+	acct      identity.Account
+	tenantID  uuid.UUID // the Client's owner Tenant
 }
 
 // newEnv runs the whole public handler (provider + login UI) over TLS, so
@@ -200,7 +201,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		Metrics: telemetry.NewMetrics(), Readiness: telemetry.NewReadiness(time.Second),
 		OIDC: provider.Handler(), Login: login.Handler(),
 	})
-	return &env{signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID, out: out, mfa: factors, resets: resets, contact: codes}
+	return &env{signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID, out: out, mfa: factors, resets: resets, contact: codes, passwords: passwords}
 }
 
 // browser is a client with cookies that does not follow redirects.

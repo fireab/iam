@@ -88,7 +88,7 @@ func (v *EmailVerification) Send(ctx context.Context, rawEmail string) error {
 // too many wrong attempts).
 func (v *EmailVerification) Verify(ctx context.Context, rawEmail, code string, by audit.Actor) (Identifier, error) {
 	email, err := NormalizeEmail(rawEmail)
-	if err != nil || len(code) != digits(redis.OTPVerify) {
+	if err != nil || len(code) != formatOf(redis.OTPVerify).digits {
 		return Identifier{}, ErrCodeInvalid
 	}
 	var out Identifier

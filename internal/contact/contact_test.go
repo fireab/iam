@@ -96,6 +96,25 @@ func (w world) in(budget int) Origin {
 
 var roomy = ratelimit.Rule{Limit: 1000, Window: time.Hour}
 
+// TestSignedOutBudget: messages to people who are not signed in use at most
+// half of the Tenant's budget.
+func TestSignedOutBudget(t *testing.T) {
+	w := newWorld(t, Limits{roomy, roomy, roomy})
+	c := w.in(4)
+	c.SignedOut = true
+	to := w.phone()
+	data := notify.CodeData{Code: "04213312", Minutes: 15}
+	for i, want := range []error{nil, nil, ErrBudget} {
+		if err := w.Message(context.Background(), to, c, notify.KindReset, data); !errors.Is(err, want) {
+			t.Errorf("signed out %d: %v, want %v", i, err, want)
+		}
+	}
+	c.SignedOut = false
+	if err := w.Message(context.Background(), to, c, notify.KindReset, data); err != nil {
+		t.Errorf("signed in: %v", err)
+	}
+}
+
 func TestDailyBudget(t *testing.T) {
 	w := newWorld(t, Limits{roomy, roomy, roomy})
 	ctx := context.Background()
@@ -168,7 +187,7 @@ func TestSMSLimits(t *testing.T) {
 	t.Run("without Redis nothing is sent", func(t *testing.T) {
 		w := newWorld(t, Limits{roomy, roomy, roomy})
 		_ = w.rdb.Close()
-		if err := w.admit(ctx, w.phone(), "ET", w.in(9)); err == nil {
+		if err := w.admit(ctx, w.phone(), "ET", w.in(9), notify.KindCode); err == nil {
 			t.Error("admitted")
 		}
 	})

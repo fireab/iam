@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const clearMFAPending = `-- name: ClearMFAPending :exec
@@ -36,6 +37,19 @@ func (q *Queries) GetPasswordCredential(ctx context.Context, accountID uuid.UUID
 		&i.MfaPending,
 	)
 	return i, err
+}
+
+const lockPasswordSetAt = `-- name: LockPasswordSetAt :one
+SELECT set_at FROM password_credentials WHERE account_id = $1 FOR UPDATE
+`
+
+// When the password was set, held until the transaction ends: a change
+// waits for it, or is seen by it.
+func (q *Queries) LockPasswordSetAt(ctx context.Context, accountID uuid.UUID) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, lockPasswordSetAt, accountID)
+	var set_at pgtype.Timestamptz
+	err := row.Scan(&set_at)
+	return set_at, err
 }
 
 const rehashPasswordCredential = `-- name: RehashPasswordCredential :execrows

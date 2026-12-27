@@ -155,6 +155,51 @@ func TestPasswordReset(t *testing.T) {
 	})
 }
 
+// TestResetEndsOtherProofs: a reset stops the tickets and codes someone else
+// got for the same Account before it, by the same or another Identifier.
+func TestResetEndsOtherProofs(t *testing.T) {
+	se := newStepUpEnv(t)
+	se.addPhone(t, se.acct.ID, userPhone)
+	thief, owner := se.browser(t), se.browser(t)
+
+	_, csrf := thief.askReset(t, "", userEmail)
+	code := eightDigits.FindString(se.sentEmails()[0])
+	page := thief.post(t, "/login/reset/code", "", csrf, url.Values{"identifier": {userEmail}, "code": {code}})
+	ticket := match(t, ticketRe, page.body)
+	thief.askReset(t, "", userPhone)
+	se.resets.Wait()
+	pending := eightDigits.FindString(se.out.sms[0].Text)
+
+	if r := owner.reset(t, "", newPassword); r.status != http.StatusOK {
+		t.Fatalf("owner's reset = %d", r.status)
+	}
+	r := thief.post(t, "/login/reset/password", "", csrf, url.Values{"ticket": {ticket}, "new_password": {"thief's own password"}, "confirm_password": {"thief's own password"}})
+	if r.status != http.StatusUnprocessableEntity || !strings.Contains(r.body, "has expired") {
+		t.Errorf("the other ticket still works: %d", r.status)
+	}
+	r = thief.post(t, "/login/reset/code", "", csrf, url.Values{"identifier": {userPhone}, "code": {pending}})
+	if r.status != http.StatusUnprocessableEntity {
+		t.Errorf("the other code still works: %d", r.status)
+	}
+	if ok, err := se.passwords.Verify(context.Background(), se.acct.ID, newPassword); err != nil || !ok {
+		t.Errorf("the owner's password is gone: %v %v", ok, err)
+	}
+
+	// Every verified Identifier is told, the phone too.
+	d := events.NewDispatcher(se.d.Pool)
+	d.Handle(session.EventSecurityNotice, notice.New(se.contact).Handle)
+	if _, err := d.DispatchOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mails := se.sentEmails()
+	if last := mails[len(mails)-1]; !strings.Contains(last, "Your password was changed") {
+		t.Errorf("last email: %q", last)
+	}
+	if n := len(se.out.sms); n != 2 || !strings.Contains(se.out.sms[1].Text, "Your password was reset") {
+		t.Errorf("sms: %+v", se.out.sms)
+	}
+}
+
 // TestResetTellsNothing: an unknown, an unverified, a disabled and a known
 // Identifier get the same pages, and only the known one a message.
 func TestResetTellsNothing(t *testing.T) {
@@ -332,7 +377,7 @@ func TestSecurityNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := events.NewDispatcher(e.d.Pool)
-	d.Handle(session.EventSecurityNotice, notice.New(e.d.Pool, e.contact).Handle)
+	d.Handle(session.EventSecurityNotice, notice.New(e.contact).Handle)
 	if _, err := d.DispatchOnce(ctx); err != nil {
 		t.Fatal(err)
 	}

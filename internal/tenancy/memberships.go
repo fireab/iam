@@ -11,6 +11,7 @@ import (
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 )
 
@@ -179,4 +180,20 @@ func nullUUID(id *uuid.UUID) uuid.NullUUID {
 		return uuid.NullUUID{}
 	}
 	return uuid.NullUUID{UUID: *id, Valid: true}
+}
+
+// ActiveTenants are the active Tenants an Account is an active Member of,
+// by slug.
+func ActiveTenants(ctx context.Context, pool *db.Pool, accountID uuid.UUID) ([]uuid.UUID, error) {
+	var out []uuid.UUID
+	err := pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		ms, err := AccountMemberships(ctx, tx, accountID)
+		for _, m := range ms {
+			if m.MembershipStatus == MembershipActive && m.TenantStatus == string(dbgen.TenantStatusActive) {
+				out = append(out, m.Tenant.ID)
+			}
+		}
+		return err
+	})
+	return out, err
 }

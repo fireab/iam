@@ -187,7 +187,7 @@ func runWorker(ctx context.Context, logOut io.Writer, args []string) error {
 		if err != nil {
 			return err
 		}
-		return worker.Run(ctx, cfg, deps, infra.pool, infra.keyring, notice.New(infra.pool, codes), args)
+		return worker.Run(ctx, cfg, deps, infra.pool, infra.keyring, notice.New(codes), args)
 	})
 }
 

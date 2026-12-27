@@ -169,6 +169,9 @@ type Querier interface {
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
+	// When the password was set, held until the transaction ends: a change
+	// waits for it, or is seen by it.
+	LockPasswordSetAt(ctx context.Context, accountID uuid.UUID) (pgtype.Timestamptz, error)
 	// Serialises Grant creation for one Account in one Tenant (F11), so two
 	// devices signing in at once cannot both pass the session limit.
 	LockSessionLimit(ctx context.Context, lockKey string) error

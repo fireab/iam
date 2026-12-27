@@ -28,13 +28,13 @@ import (
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/ratelimit"
+	"github.com/fireab/iam/internal/tenancy"
 )
 
-// Audit actions, on the Account's chain. The reset itself is
-// credential.changed with reset = true.
+// Audit actions. The reset itself is credential.changed with reset = true.
 const (
-	ActionRequested = "password.reset_requested"
-	ActionFailed    = "password.reset_failed" // a wrong code; no Account named
+	ActionRequested = "password.reset_requested" // a code is about to be sent; on the Account's chain
+	ActionFailed    = "password.reset_failed"    // a wrong code; names no Account, so on the platform's chain
 )
 
 // ErrTicketInvalid means the ticket is unknown, expired or used, or the
@@ -133,7 +133,7 @@ func (s *Service) Start(ctx context.Context, kind identity.Kind, value, locale, 
 }
 
 func (s *Service) send(ctx context.Context, kind identity.Kind, value, code string, c contact.Origin) error {
-	ident, err := s.resettable(ctx, func(tx pgx.Tx) (identity.Identifier, error) { return identity.Lookup(ctx, tx, kind, value) })
+	ident, err := s.lookup(ctx, kind, value)
 	if errors.Is(err, identity.ErrNotFound) {
 		return nil // nobody to tell; the page says "if"
 	}
@@ -151,6 +151,11 @@ func (s *Service) send(ctx context.Context, kind identity.Kind, value, code stri
 		}
 	}
 	return s.Contact.Message(ctx, to, c, notify.KindReset, notify.CodeData{Code: code, Minutes: int(s.CodeTTL().Minutes())})
+}
+
+// lookup is resettable for an Identifier as typed.
+func (s *Service) lookup(ctx context.Context, kind identity.Kind, value string) (identity.Identifier, error) {
+	return s.resettable(ctx, func(tx pgx.Tx) (identity.Identifier, error) { return identity.Lookup(ctx, tx, kind, value) })
 }
 
 // resettable returns the Identifier find finds if a password can be reset
@@ -189,6 +194,9 @@ func (s *Service) resettable(ctx context.Context, find func(pgx.Tx) (identity.Id
 type ticket struct {
 	AccountID    uuid.UUID `json:"account_id"`
 	IdentifierID uuid.UUID `json:"identifier_id"`
+	// PasswordSetAt ends the ticket when the password changes otherwise,
+	// as by a reset with another ticket.
+	PasswordSetAt time.Time `json:"password_set_at"`
 }
 
 // Verify uses up the code sent to the Identifier and returns a ticket to set
@@ -207,17 +215,21 @@ func (s *Service) Verify(ctx context.Context, kind identity.Kind, value, code st
 	if err != nil {
 		return "", err
 	}
-	ident, err := s.resettable(ctx, func(tx pgx.Tx) (identity.Identifier, error) { return identity.Lookup(ctx, tx, kind, value) })
+	ident, err := s.lookup(ctx, kind, value)
 	if errors.Is(err, identity.ErrNotFound) {
 		return "", identity.ErrCodeInvalid // a lucky guess: nobody was sent this code
 	}
 	if err != nil {
 		return "", err
 	}
+	info, err := s.Passwords.Info(ctx, ident.AccountID)
+	if err != nil && !errors.Is(err, identity.ErrNotFound) { // none: a zero time
+		return "", err
+	}
 	raw := make([]byte, 32)
 	_, _ = rand.Read(raw) // never fails (Go 1.24+)
 	t := base64.RawURLEncoding.EncodeToString(raw)
-	b, err := json.Marshal(ticket{AccountID: ident.AccountID, IdentifierID: ident.ID})
+	b, err := json.Marshal(ticket{AccountID: ident.AccountID, IdentifierID: ident.ID, PasswordSetAt: info.SetAt})
 	if err != nil {
 		return "", err
 	}
@@ -245,7 +257,7 @@ func (s *Service) MinLength(ctx context.Context, t string) (int, error) {
 
 func (s *Service) minLength(ctx context.Context, accountID uuid.UUID) (int, error) {
 	longest := *policy.Defaults().Password.MinLength
-	tenants, err := contact.ActiveTenants(ctx, s.Pool, accountID)
+	tenants, err := tenancy.ActiveTenants(ctx, s.Pool, accountID)
 	if err != nil {
 		return 0, err
 	}
@@ -275,7 +287,9 @@ func (s *Service) open(ctx context.Context, t string) (ticket, error) {
 }
 
 // Reset sets the ticket's Account's new password and ends all its IAM
-// Sessions (identity.Passwords.Reset). A password the checks refuse
+// Sessions (identity.Passwords.Reset). Every other ticket and code for the
+// Account stops working, so whoever else asked for one cannot set the
+// password again. A password the checks refuse
 // (identity.ErrPassword...) leaves the ticket usable. It returns the
 // Identifier the reset was proved with.
 func (s *Service) Reset(ctx context.Context, t, password string, by audit.Actor) (identity.Identifier, error) {
@@ -283,9 +297,10 @@ func (s *Service) Reset(ctx context.Context, t, password string, by audit.Actor)
 	if err != nil {
 		return identity.Identifier{}, err
 	}
+	var idents []identity.Identifier
 	ident, err := s.resettable(ctx, func(tx pgx.Tx) (identity.Identifier, error) {
-		idents, err := identity.ListIdentifiers(ctx, tx, tk.AccountID)
-		if err != nil {
+		var err error
+		if idents, err = identity.ListIdentifiers(ctx, tx, tk.AccountID); err != nil {
 			return identity.Identifier{}, err
 		}
 		for _, i := range idents {
@@ -306,7 +321,12 @@ func (s *Service) Reset(ctx context.Context, t, password string, by audit.Actor)
 		return identity.Identifier{}, err
 	}
 	by.ID = &tk.AccountID
-	return ident, s.Passwords.Reset(ctx, tk.AccountID, password, minLength, by, func(ctx context.Context) error {
+	err = s.Passwords.Reset(ctx, identity.ResetProof{AccountID: tk.AccountID, PasswordSetAt: tk.PasswordSetAt, Claim: func(ctx context.Context) error {
+		for _, i := range idents {
+			if err := s.OTPs.Withdraw(ctx, redis.OTPRecovery, i.Value); err != nil {
+				return err
+			}
+		}
 		err := s.Redis.GetDel(ctx, ticketKey(t)).Err()
 		if redis.IsNil(err) {
 			return ErrTicketInvalid // used in a parallel request
@@ -315,7 +335,11 @@ func (s *Service) Reset(ctx context.Context, t, password string, by audit.Actor)
 			return fmt.Errorf("recovery: use ticket: %w", err)
 		}
 		return nil
-	})
+	}}, password, minLength, by)
+	if errors.Is(err, identity.ErrPasswordChanged) {
+		err = ErrTicketInvalid
+	}
+	return ident, err
 }
 
 func (s *Service) record(ctx context.Context, by audit.Actor, action string, result audit.Result, account *uuid.UUID, kind identity.Kind) error {

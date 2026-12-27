@@ -44,7 +44,7 @@ const (
 //	t  Unix time of the last send
 //
 // Both HMAC keys are derived from the master key, so a Redis dump reveals
-// neither the codes (10^6 candidates are easy to try against a plain hash)
+// neither the codes (10^6 or 10^8 candidates are easy to try against a plain hash)
 // nor which Identifiers have entries. Each send extends the entry to
 // its TTL; wrong attempts do not. The counters belong to the entry, not
 // the code, so asking for a new code never buys more guesses: after five
@@ -71,26 +71,29 @@ func NewOTPs(rdb *redis.Client, keyring *crypto.Keyring) (*OTPs, error) {
 
 // TTL is how long a new code stays valid.
 func (o *OTPs) TTL(purpose redis.OTPPurpose) time.Duration {
-	if purpose == redis.OTPRecovery {
-		return redis.RecoveryTTL
-	}
-	return redis.OTPTTL
+	return formatOf(purpose).ttl
 }
 
-// digits is a code's length. A recovery code alone replaces the password
-// and anyone can ask for one, so it is harder to guess.
-func digits(purpose redis.OTPPurpose) int {
+// codeFormat is how long a purpose's codes are and work.
+type codeFormat struct {
+	digits int
+	ttl    time.Duration
+}
+
+// formatOf: a password reset code alone replaces the password and anyone
+// can ask for one, so it is harder to guess.
+func formatOf(purpose redis.OTPPurpose) codeFormat {
 	if purpose == redis.OTPRecovery {
-		return 8
+		return codeFormat{digits: 8, ttl: redis.RecoveryTTL}
 	}
-	return 6
+	return codeFormat{digits: 6, ttl: redis.OTPTTL}
 }
 
 // Issue creates a new code for identifier (already normalised) and returns
 // it for delivery; the previous code stops working. It refuses while the
 // entry is locked or the resend throttle applies.
 func (o *OTPs) Issue(ctx context.Context, purpose redis.OTPPurpose, identifier string) (string, error) {
-	code, err := newCode(digits(purpose))
+	code, err := newCode(formatOf(purpose).digits)
 	if err != nil {
 		return "", err
 	}
