@@ -90,5 +90,14 @@
   "login.reset.done_return": "Go back to the application to sign in.",
   "login.reset.back": "Back to sign in",
   "login.error.reset_expired": "This password reset has expired. Ask for a new code.",
-  "login.error.reset_unavailable": "Passwords cannot be reset here. Contact your administrator."
+  "login.error.reset_unavailable": "Passwords cannot be reset here. Contact your administrator.",
+  "login.passkey.login": "Sign in with a passkey",
+  "login.passkey.use": "Use a passkey",
+  "login.passkey.create": "Create a passkey",
+  "login.passkey.enroll_intro": "This organization asks for a second step when you sign in. A passkey uses your fingerprint, face, PIN or security key.",
+  "login.passkey.prompt_intro": "Confirm that it is you with your passkey.",
+  "login.passkey.or": "Or use an app or your phone instead:",
+  "login.passkey.failed": "The passkey was not used. Try again, or continue another way.",
+  "login.passkey.missing": "This step needs a passkey, which this browser cannot use. Try another browser with JavaScript turned on.",
+  "login.error.passkey": "That passkey was not accepted. Try again."
 }

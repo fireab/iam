@@ -657,6 +657,20 @@ type UsedClientAssertion struct {
 	ExpiresAt pgtype.Timestamptz
 }
 
+type WebauthnCredential struct {
+	ID             uuid.UUID
+	AccountID      uuid.UUID
+	CredentialID   []byte
+	PublicKey      []byte
+	SignCount      int64
+	Aaguid         uuid.NullUUID
+	Transports     []string
+	BackupEligible bool
+	Label          pgtype.Text
+	LastUsedAt     pgtype.Timestamptz
+	CreatedAt      pgtype.Timestamptz
+}
+
 type WorkerJobRun struct {
 	Name      string
 	LastRunAt pgtype.Timestamptz

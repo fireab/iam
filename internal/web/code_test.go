@@ -158,8 +158,9 @@ func TestSMSFactor(t *testing.T) {
 
 	// SMS never meets phishing_resistant.
 	se.setPolicy(t, se.beta.ID, `{"mfa": {"required": "phishing_resistant", "allowed_factors": ["passkey", "sms"]}}`)
-	if _, loc := se.enter(t, b, "beta", nil); !strings.Contains(loc, "error=access_denied") {
-		t.Errorf("phishing_resistant with sms: %s", loc)
+	id, _ = se.enter(t, b, "beta", nil)
+	if page, _ := b.stepPage(t, id); !strings.Contains(page.body, `action="/login/stepup/passkey/enroll"`) || strings.Contains(page.body, "/login/stepup/code/") {
+		t.Errorf("phishing_resistant with sms:\n%s", page.body)
 	}
 }
 

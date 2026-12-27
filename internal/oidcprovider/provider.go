@@ -184,9 +184,7 @@ func (p *Provider) discoveryConfig(ctx context.Context) *oidc.DiscoveryConfigura
 	ctx = op.ContextWithIssuer(ctx, p.issuer)
 	d := op.CreateDiscoveryConfig(ctx, p.op, p.storage)
 	d.ClaimsSupported = claimsSupported
-	// Only what a login can reach today (docs/03 §7): password, and a
-	// second factor through Step-up; phr arrives with passkeys.
-	d.ACRValuesSupported = []string{token.ACRPassword, token.ACRMFA}
+	d.ACRValuesSupported = []string{token.ACRPassword, token.ACRMFA, token.ACRPhishingResistant}
 	d.ResponseTypesSupported = []string{string(oidc.ResponseTypeCode)}
 	d.ResponseModesSupported = []string{string(oidc.ResponseModeQuery)}
 	d.GrantTypesSupported = []oidc.GrantType{oidc.GrantTypeCode, oidc.GrantTypeRefreshToken}

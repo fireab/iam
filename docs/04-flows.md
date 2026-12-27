@@ -295,7 +295,7 @@ Details (decided in 123ru7v3cj6, `internal/recovery`):
 ## F13. MFA enrollment
 
 - **TOTP:** generate a secret → show the QR code (`otpauth://`) → confirm with a code → store the secret envelope-encrypted → issue 10 recovery codes (shown once, stored hashed).
-- **Passkey:** WebAuthn `navigator.credentials.create` with `rp.id = iam.example.com` and `userVerification = preferred` → store the credential ID, public key and sign count.
+- **Passkey:** WebAuthn `navigator.credentials.create` with `rp.id = iam.example.com` and `userVerification = preferred` → store the credential ID, public key and sign count. Details: "Passkeys" below.
 - **SMS (only if the Tenant enabled it):** verify the phone → mark it usable as a factor (`amr: sms`, never `phr`). Details: docs/06 §4 "Phone and SMS (decided in 123ru7v3cht)".
 
 Details (decided in 123ru7v3chm, `internal/mfa`):
@@ -306,9 +306,20 @@ Details (decided in 123ru7v3chm, `internal/mfa`):
 - Recovery codes are issued on a confirmed enrollment when the Account has no unused ones (its first factor, or all spent), shown once as `XXXXX-XXXXX`. Each works once, and the number left is returned. Case, dashes and spaces are ignored. Removing the Account's last factor deletes them: they back up a factor and are not one on their own.
 - Wrong TOTP and recovery codes share one per-Account limit (the failed-password policy in docs/08 §5: back-off from the 5th failure in 15 minutes, a 15-minute lock from the 10th). A success clears it.
 - Audit events, success and failure (on the Account's own chain when the Account acts, per `audit.Event.ChainKey`): `mfa.enrolled`, `mfa.removed`, `mfa.verified` and `mfa.recovery_code.used`. `mfa.enrolled` and `mfa.removed` are also outbox events (webhooks).
-- A verified factor is recorded on the IAM Session (`session.Store.AddFactor`, which also checks the session belongs to the Account that proved it). The amr gains `otp` or `rc`, and acr becomes the strongest level the amr values reach (`urn:iam:acr:mfa`; a passkey will give `phr`). The session row is locked, so concurrent Step-ups never lower acr. `auth_time` stays the time of the primary login.
+- A verified factor is recorded on the IAM Session (`session.Store.AddFactor`, which also checks the session belongs to the Account that proved it). The amr gains `otp` or `rc`, and acr becomes the strongest level the amr values reach (`urn:iam:acr:mfa`, or `phr` with a passkey). The session row is locked, so concurrent Step-ups never lower acr. `auth_time` stays the time of the primary login.
 - Confirming an enrollment proves possession of the new factor only. Whether a session may enrol one, and whether enrolling satisfies a Step-up, is decided by the Step-up engine.
 - The login screens that prompt for a code or force enrollment come with the Step-up engine (123ru7v3chj). Managing factors in the account portal is M6.
+
+Passkeys (decided in 123ru7v3chq, `internal/mfa/passkey.go`):
+
+- **Three uses.** A passkey signs in alone from the first page (no Identifier and no password), is a second factor in a Step-up, and re-authenticates in place of the password. Signing in and re-authenticating require user verification (PIN, fingerprint, face); as a second factor, and when registering, it is only preferred, so a security key without a PIN still works beside a password.
+- **Signing in names nobody.** The options of the first page are the same for everyone, and the browser offers what it has. The passkey tells the Account (its user handle is the Account ID, which is no personal data). A refused passkey gets one generic message and is audited as `login.failed` with the reason `bad_passkey`.
+- **Ceremonies.** The challenge is kept in Redis for 5 minutes (`wa:{id}`), is used up by the first answer, and counts only for the sign-in request, Account and step it was begun for. The only origin accepted is the issuer's, and `rp.id` is its host. So `IAM_ISSUER` needs a host name, not an IP address, and changing that host makes every registered passkey useless.
+- **Level.** acr becomes `urn:iam:acr:phr`. amr is `hwk` for a passkey bound to its device and `swk` for one that can be synced (backup eligible).
+- **Enrollment** is offered at the forced enrollment, where the Policy allows `passkey`. An authenticator that already holds one of the Account's passkeys is not registered twice. No attestation is asked for, because nothing decides on the authenticator's make. Like SMS, a passkey issues no recovery codes: an Account that loses its only factor needs an MFA reset (F12), which deletes its passkeys.
+- **Sign count.** An assertion whose counter did not grow may come from a copied passkey. It is flagged (`mfa.passkey_sign_count_regression` in the audit log, and a warning in the server log) and the login goes on, because some authenticators count badly. The highest count seen is kept. Synced passkeys usually always send 0, which is not a regression.
+- **JavaScript.** Passkeys need it (`static/passkey.js`, plain JavaScript). Their buttons stay hidden without it, and every other way to sign in works as before.
+- **Platform Admins** sign in with a passkey only (docs/08 §6). That rule is enforced where their login and sessions are built, in M5: there are no Platform Admins before that.
 
 ---
 

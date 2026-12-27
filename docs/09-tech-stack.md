@@ -14,7 +14,7 @@
 | Migrations | `github.com/pressly/goose/v3` | ◻ |
 | Redis | `github.com/redis/go-redis/v9` (works with Valkey) | ◻ |
 | JWT / JOSE | `github.com/go-jose/go-jose/v4` (already used by zitadel/oidc) | ◻ |
-| Passkeys | `github.com/go-webauthn/webauthn` | ◻ |
+| Passkeys | `github.com/go-webauthn/webauthn` | ✅ |
 | TOTP | `github.com/pquerna/otp` | ◻ |
 | Password hashing | `golang.org/x/crypto/argon2` | ◻ |
 | Phone parsing | `github.com/nyaruka/phonenumbers` | ◻ |
@@ -34,7 +34,7 @@
 | Interaction | **htmx 2.x** (served locally), added with the first page that needs partial updates (MFA, consoles). The M1 login pages are plain HTML forms and work without JavaScript; the CSRF check already accepts `X-CSRF-Token` for `hx-headers` | ✅ |
 | Templates | `html/template` (stdlib, auto-escaping, embedded in the binary; no code generation step) | ✅ |
 | CSS | Login: one hand-written stylesheet (`internal/web/static`). Tailwind standalone CLI decided with the consoles (M6) | ◻ |
-| WebAuthn JS | Small vanilla JS module for `navigator.credentials` | ◻ |
+| WebAuthn JS | Small vanilla JS module for `navigator.credentials` (`internal/web/static/passkey.js`) | ✅ |
 
 ## Data & infrastructure
 

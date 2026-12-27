@@ -90,5 +90,14 @@
   "login.reset.done_return": "ለመግባት ወደ መተግበሪያው ይመለሱ።",
   "login.reset.back": "ወደ መግቢያ ይመለሱ",
   "login.error.reset_expired": "ይህ የይለፍ ቃል መቀየሪያ ጊዜው አልፎበታል። አዲስ ኮድ ይጠይቁ።",
-  "login.error.reset_unavailable": "የይለፍ ቃል እዚህ መቀየር አይቻልም። አስተዳዳሪዎን ያነጋግሩ።"
+  "login.error.reset_unavailable": "የይለፍ ቃል እዚህ መቀየር አይቻልም። አስተዳዳሪዎን ያነጋግሩ።",
+  "login.passkey.login": "በፓስኪ ይግቡ",
+  "login.passkey.use": "ፓስኪ ይጠቀሙ",
+  "login.passkey.create": "ፓስኪ ይፍጠሩ",
+  "login.passkey.enroll_intro": "ይህ ድርጅት ሲገቡ ሁለተኛ ደረጃ ማረጋገጫ ይጠይቃል። ፓስኪ የጣት አሻራዎን፣ ፊትዎን፣ ፒንዎን ወይም የደህንነት ቁልፍዎን ይጠቀማል።",
+  "login.passkey.prompt_intro": "እርስዎ መሆንዎን በፓስኪዎ ያረጋግጡ።",
+  "login.passkey.or": "ወይም በምትኩ መተግበሪያ ወይም ስልክዎን ይጠቀሙ፦",
+  "login.passkey.failed": "ፓስኪው አልተጠቀመም። እንደገና ይሞክሩ፤ ወይም በሌላ መንገድ ይቀጥሉ።",
+  "login.passkey.missing": "ይህ ደረጃ ፓስኪ ይፈልጋል፤ ይህ አሳሽ ግን ሊጠቀምበት አይችልም። ጃቫስክሪፕት በተከፈተበት ሌላ አሳሽ ይሞክሩ።",
+  "login.error.passkey": "ያ ፓስኪ ተቀባይነት አላገኘም። እንደገና ይሞክሩ።"
 }

@@ -106,7 +106,7 @@ func TestEvaluate(t *testing.T) {
 			in.HasTOTP = true
 		}), &stepup.Step{Kind: stepup.MFAPrompt, Supported: true, TOTP: true}},
 		{"2: mfa any, nothing enrolled: forced enrollment", with(mfa(policy.MFAAny)),
-			&stepup.Step{Kind: stepup.MFAEnroll, Supported: true, TOTP: true}},
+			&stepup.Step{Kind: stepup.MFAEnroll, Supported: true, TOTP: true, Passkey: true}},
 		{"2: otp in the session satisfies it", with(func(in *stepup.Input) {
 			mfa(policy.MFAAny)(in)
 			in.AMR = []string{token.AMRPassword, token.AMRTOTP}
@@ -118,7 +118,7 @@ func TestEvaluate(t *testing.T) {
 		{"2: a recovery code does not count when TOTP is not allowed", with(func(in *stepup.Input) {
 			mfa(policy.MFAAny, "passkey")(in)
 			in.AMR = []string{token.AMRPassword, token.AMRRecoveryCode}
-		}), &stepup.Step{Kind: stepup.MFAEnroll}},
+		}), &stepup.Step{Kind: stepup.MFAEnroll, Supported: true, Passkey: true}},
 		{"2: acr_values are alternatives: the weakest listed is the minimum", with(func(in *stepup.Input) {
 			in.ACRValues = []string{token.ACRPhishingResistant, token.ACRPassword}
 		}), nil},
@@ -128,16 +128,16 @@ func TestEvaluate(t *testing.T) {
 		{"2: otp does not count when TOTP is not allowed", with(func(in *stepup.Input) {
 			mfa(policy.MFAAny, "passkey")(in)
 			in.AMR, in.HasTOTP = []string{token.AMRPassword, token.AMRTOTP}, true
-		}), &stepup.Step{Kind: stepup.MFAEnroll}},
+		}), &stepup.Step{Kind: stepup.MFAEnroll, Supported: true, Passkey: true}},
 		{"2: acr_values mfa raises a no-MFA policy", with(func(in *stepup.Input) {
 			in.ACRValues = []string{token.ACRMFA}
-		}), &stepup.Step{Kind: stepup.MFAEnroll, Supported: true, TOTP: true}},
+		}), &stepup.Step{Kind: stepup.MFAEnroll, Supported: true, TOTP: true, Passkey: true}},
 
 		// Rule 2 with SMS: only where the Tenant allows it.
 		{"2: sms does not count by default", with(func(in *stepup.Input) {
 			mfa(policy.MFAAny)(in)
 			in.AMR, in.HasSMS = []string{token.AMRPassword, token.AMRSMS}, true
-		}), &stepup.Step{Kind: stepup.MFAEnroll, Supported: true, TOTP: true}},
+		}), &stepup.Step{Kind: stepup.MFAEnroll, Supported: true, TOTP: true, Passkey: true}},
 		{"2: sms satisfies it where allowed", with(func(in *stepup.Input) {
 			mfa(policy.MFAAny, "totp", "sms")(in)
 			in.AMR = []string{token.AMRPassword, token.AMRSMS}
@@ -165,11 +165,11 @@ func TestEvaluate(t *testing.T) {
 		{"3: phishing_resistant never accepts sms", with(func(in *stepup.Input) {
 			mfa(policy.MFAPhishingResistant, "totp", "passkey", "sms")(in)
 			in.AMR = []string{token.AMRPassword, token.AMRSMS}
-		}), &stepup.Step{Kind: stepup.Passkey}},
+		}), &stepup.Step{Kind: stepup.MFAEnroll, Supported: true, Passkey: true}},
 		{"3: phishing_resistant refuses otp", with(func(in *stepup.Input) {
 			mfa(policy.MFAPhishingResistant)(in)
 			in.AMR = []string{token.AMRPassword, token.AMRTOTP, token.AMRRecoveryCode}
-		}), &stepup.Step{Kind: stepup.Passkey}},
+		}), &stepup.Step{Kind: stepup.MFAEnroll, Supported: true, Passkey: true}},
 		{"3: phishing_resistant accepts a passkey", with(func(in *stepup.Input) {
 			mfa(policy.MFAPhishingResistant)(in)
 			in.AMR = []string{token.AMRHardwareKey}
@@ -177,7 +177,52 @@ func TestEvaluate(t *testing.T) {
 		{"3: acr_values phr", with(func(in *stepup.Input) {
 			in.ACRValues = []string{token.ACRPhishingResistant}
 			in.AMR = []string{token.AMRPassword, token.AMRTOTP}
-		}), &stepup.Step{Kind: stepup.Passkey}},
+		}), &stepup.Step{Kind: stepup.MFAEnroll, Supported: true, Passkey: true}},
+
+		{"3: a passkey the Account has is asked for", with(func(in *stepup.Input) {
+			mfa(policy.MFAPhishingResistant)(in)
+			in.AMR, in.HasTOTP, in.HasPasskey = []string{token.AMRPassword, token.AMRTOTP}, true, true
+		}), &stepup.Step{Kind: stepup.MFAPrompt, Supported: true, Passkey: true}},
+		{"3: a TOTP is proved before a passkey is added", with(func(in *stepup.Input) {
+			mfa(policy.MFAPhishingResistant)(in)
+			in.HasTOTP = true
+		}), &stepup.Step{Kind: stepup.MFAPrompt, Supported: true, TOTP: true}},
+		{"3: phr where the Policy allows no passkey: refused", with(func(in *stepup.Input) {
+			in.Policy.MFA.AllowedFactors = []string{"totp"}
+			in.ACRValues = []string{token.ACRPhishingResistant}
+		}), &stepup.Step{Kind: stepup.MFAEnroll}},
+
+		// Passkeys elsewhere.
+		{"2: a passkey login satisfies it", with(func(in *stepup.Input) {
+			mfa(policy.MFAAny)(in)
+			in.AMR, in.HasPasskey = []string{token.AMRSoftwareKey}, true
+		}), nil},
+		{"2: TOTP or passkey: either", with(func(in *stepup.Input) {
+			mfa(policy.MFAAny)(in)
+			in.HasTOTP, in.HasPasskey = true, true
+		}), &stepup.Step{Kind: stepup.MFAPrompt, Supported: true, TOTP: true, Passkey: true}},
+		{"2: a passkey this Tenant does not allow is proved before TOTP is added", with(func(in *stepup.Input) {
+			mfa(policy.MFAAny, "totp")(in)
+			in.HasPasskey = true
+		}), &stepup.Step{Kind: stepup.MFAPrompt, Supported: true, Passkey: true}},
+		{"after a reset: a passkey is a factor to pass", with(func(in *stepup.Input) {
+			in.MFAPending, in.HasPasskey = true, true
+		}), &stepup.Step{Kind: stepup.MFAPrompt, Supported: true, Passkey: true}},
+		{"1: a passkey re-authenticates too", with(func(in *stepup.Input) {
+			in.MaxAge, in.HasPasskey = ptr(time.Duration(0)), true
+		}), &stepup.Step{Kind: stepup.Reauthenticate, Supported: true, Passkey: true}},
+		{"5: a passkey login needs a verified Identifier of an allowed kind", with(func(in *stepup.Input) {
+			in.Policy.Identifiers.AllowedForLogin = []string{"phone"}
+			in.AMR, in.VerifiedKinds = []string{token.AMRHardwareKey}, []string{"email", "phone"}
+		}), nil},
+		{"5: a passkey login without one", with(func(in *stepup.Input) {
+			in.Policy.Identifiers.AllowedForLogin = []string{"phone"}
+			in.AMR = []string{token.AMRHardwareKey}
+		}), &stepup.Step{Kind: stepup.LoginIdentifier, IdentifierKind: "phone", Supported: true}},
+		{"6: a short password does not matter to a passkey login", with(func(in *stepup.Input) {
+			in.Policy.Password.MinLength = ptr(20)
+			in.AMR = []string{token.AMRHardwareKey}
+		}), nil},
 
 		// Rule 4.
 		{"4: required phone not verified", with(func(in *stepup.Input) {
@@ -242,7 +287,7 @@ func TestEvaluate(t *testing.T) {
 		{"order: mfa before password", with(func(in *stepup.Input) {
 			mfa(policy.MFAAny)(in)
 			in.Policy.Password.MinLength = ptr(20)
-		}), &stepup.Step{Kind: stepup.MFAEnroll, Supported: true, TOTP: true}},
+		}), &stepup.Step{Kind: stepup.MFAEnroll, Supported: true, TOTP: true, Passkey: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, need := stepup.Evaluate(tc.in)

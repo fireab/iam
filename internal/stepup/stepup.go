@@ -21,12 +21,10 @@ type Kind string
 const (
 	// Reauthenticate: the primary authentication is too old (rule 1).
 	Reauthenticate Kind = "reauthenticate"
-	// MFAPrompt: enter a second factor the Account has (rule 2).
+	// MFAPrompt: enter a second factor the Account has (rules 2 and 3).
 	MFAPrompt Kind = "mfa_prompt"
-	// MFAEnroll: the Account has no allowed second factor; enroll one (rule 2).
+	// MFAEnroll: the Account has no allowed second factor; enroll one (rules 2 and 3).
 	MFAEnroll Kind = "mfa_enroll"
-	// Passkey: a phishing-resistant factor is required (rule 3).
-	Passkey Kind = "passkey"
 	// VerifyIdentifier: a required Identifier kind is not verified (rule 4).
 	VerifyIdentifier Kind = "verify_identifier"
 	// LoginIdentifier: the session signed in with an Identifier kind the
@@ -41,12 +39,14 @@ const (
 // Step is what the session must do next.
 type Step struct {
 	Kind Kind
-	// Supported is false for a step the IAM cannot run (passkeys do not
-	// exist yet; no provider sends the code): the login is refused instead
-	// of prompted.
+	// Supported is false for a step the IAM cannot run (no provider sends
+	// the code, or no allowed factor is strong enough): the login is
+	// refused instead of prompted.
 	Supported bool
-	// TOTP and SMS are the factors offered (MFAPrompt, MFAEnroll).
-	TOTP, SMS bool
+	// TOTP, SMS and Passkey are the factors offered (MFAPrompt, MFAEnroll).
+	// Passkey is also set for Reauthenticate when the Account has one: it
+	// does in place of the password.
+	TOTP, SMS, Passkey bool
 	// IdentifierKind is the Identifier kind to verify (VerifyIdentifier),
 	// or an allowed one (LoginIdentifier).
 	IdentifierKind string
@@ -88,7 +88,8 @@ type Input struct {
 
 	// The Account.
 	HasTOTP        bool
-	HasSMS         bool     // SMS factor enabled
+	HasSMS         bool // SMS factor enabled
+	HasPasskey     bool
 	VerifiedKinds  []string // Identifier kinds with a verified Identifier
 	PasswordLength int      // length at set time; 0: no password
 	// MFAPending: the password was reset and no second factor was passed
@@ -121,11 +122,11 @@ func Evaluate(in Input) (Step, bool) {
 		}
 	}
 	if maxAge != nil && in.AuthTime.Before(in.RequestStart) && in.Now.Sub(in.AuthTime) > *maxAge {
-		return Step{Kind: Reauthenticate, Supported: true}, true
+		return Step{Kind: Reauthenticate, Supported: true, Passkey: in.HasPasskey}, true
 	}
 	// A session cut off in this Tenant comes back only by authenticating.
 	if !in.RevokedInTenant.IsZero() && !in.AuthTime.After(in.RevokedInTenant) {
-		return Step{Kind: Reauthenticate, Supported: true}, true
+		return Step{Kind: Reauthenticate, Supported: true, Passkey: in.HasPasskey}, true
 	}
 	// The session must also be within this Tenant's own session lifetimes
 	// (docs/06 §4 "Session lifetimes"): the IAM Session may be valid for a looser Tenant and
@@ -133,10 +134,10 @@ func Evaluate(in Input) (Step, bool) {
 	// re-entering the password) starts both over.
 	if idle, absolute := p.Session.Lifetimes(); in.AuthTime.Before(in.RequestStart) {
 		if absolute > 0 && in.Now.Sub(in.AuthTime) > absolute {
-			return Step{Kind: Reauthenticate, Supported: true}, true
+			return Step{Kind: Reauthenticate, Supported: true, Passkey: in.HasPasskey}, true
 		}
 		if idle > 0 && in.LastSeen.Before(in.RequestStart) && in.Now.Sub(in.LastSeen) > idle {
-			return Step{Kind: Reauthenticate, Supported: true}, true
+			return Step{Kind: Reauthenticate, Supported: true, Passkey: in.HasPasskey}, true
 		}
 	}
 
@@ -161,15 +162,12 @@ func Evaluate(in Input) (Step, bool) {
 	if p.MFA != nil {
 		allowed = p.MFA.AllowedFactors
 	}
-	switch level {
-	case policy.MFAPhishingResistant:
-		if !hasFactor(in.AMR, allowed, "passkey") {
-			return Step{Kind: Passkey}, true // passkeys arrive in their own ticket
-		}
-	case policy.MFAAny:
-		if !hasSecondFactor(in.AMR, allowed) {
-			return mfaStep(in, allowed), true
-		}
+	if level == policy.MFAPhishingResistant {
+		// Rule 3: of the allowed factors only a passkey will do.
+		allowed = slices.DeleteFunc(slices.Clone(allowed), func(f string) bool { return f != "passkey" })
+	}
+	if level != policy.MFANone && !hasSecondFactor(in.AMR, allowed) {
+		return mfaStep(in, allowed), true
 	}
 
 	// 4. Every required Identifier kind verified on the Account.
@@ -183,7 +181,13 @@ func Evaluate(in Input) (Step, bool) {
 		// one of an allowed kind since. One the Account already has is
 		// asked for before a new one.
 		allowed := p.Identifiers.AllowedForLogin
-		if !slices.ContainsFunc(in.LoginKinds, func(k string) bool { return slices.Contains(allowed, k) }) {
+		kinds := in.LoginKinds
+		if !slices.Contains(in.AMR, token.AMRPassword) {
+			// Signed in with a passkey, so with no Identifier at all: having
+			// a verified one of an allowed kind is enough.
+			kinds = slices.Concat(kinds, in.VerifiedKinds)
+		}
+		if !slices.ContainsFunc(kinds, func(k string) bool { return slices.Contains(allowed, k) }) {
 			kind := ""
 			if len(allowed) > 0 {
 				kind = allowed[0]
@@ -195,8 +199,8 @@ func Evaluate(in Input) (Step, bool) {
 		}
 	}
 
-	// 6. A password set before the minimum grew.
-	if p.Password != nil && p.Password.MinLength != nil && in.PasswordLength > 0 && in.PasswordLength < *p.Password.MinLength {
+	// 6. A password set before the minimum grew, once it is used.
+	if slices.Contains(in.AMR, token.AMRPassword) && p.Password != nil && p.Password.MinLength != nil && in.PasswordLength > 0 && in.PasswordLength < *p.Password.MinLength {
 		return Step{Kind: ChangePassword, MinLength: *p.Password.MinLength, Supported: true}, true
 	}
 
@@ -214,33 +218,37 @@ func (in Input) sends(kind string) bool {
 	return (kind == "email" && in.SendsEmail) || (kind == "phone" && in.SendsSMS)
 }
 
-// mfaStep is rule 2's step: prompt for an allowed factor the Account has,
-// else force enrollment of one. An Account whose factors are all of a kind
-// this Tenant does not allow proves one of them first: a password alone
-// must never add a factor beside an existing one, or it could replace it.
+// mfaStep is the step of rules 2 and 3: prompt for an allowed factor the
+// Account has, else force enrollment of one. An Account whose factors are
+// all of a kind this Tenant does not allow proves one of them first: a
+// password alone must never add a factor beside an existing one, or it
+// could replace it.
 func mfaStep(in Input, allowed []string) Step {
 	totp, sms := slices.Contains(allowed, "totp"), slices.Contains(allowed, "sms") && in.SendsSMS
-	if (totp && in.HasTOTP) || (sms && in.HasSMS) {
-		return Step{Kind: MFAPrompt, Supported: true, TOTP: totp && in.HasTOTP, SMS: sms && in.HasSMS}
+	passkey := slices.Contains(allowed, "passkey")
+	if (totp && in.HasTOTP) || (sms && in.HasSMS) || (passkey && in.HasPasskey) {
+		return Step{Kind: MFAPrompt, Supported: true, TOTP: totp && in.HasTOTP, SMS: sms && in.HasSMS, Passkey: passkey && in.HasPasskey}
 	}
-	if !totp && !sms {
-		return Step{Kind: MFAEnroll} // passkey only, or no SMS provider
+	if !totp && !sms && !passkey {
+		return Step{Kind: MFAEnroll} // no SMS provider, or acr_values ask for more than the Policy allows
 	}
 	if step, need := proveFactor(in); need {
 		return step
 	}
-	return Step{Kind: MFAEnroll, Supported: true, TOTP: totp, SMS: sms}
+	return Step{Kind: MFAEnroll, Supported: true, TOTP: totp, SMS: sms, Passkey: passkey}
 }
 
 // proveFactor prompts for any factor the Account has, allowed by the Policy
 // or not, unless the session passed one or there is none.
 func proveFactor(in Input) (Step, bool) {
-	passed := slices.ContainsFunc([]string{token.AMRTOTP, token.AMRRecoveryCode, token.AMRSMS},
+	passed := slices.ContainsFunc([]string{token.AMRTOTP, token.AMRRecoveryCode, token.AMRSMS, token.AMRHardwareKey, token.AMRSoftwareKey},
 		func(m string) bool { return slices.Contains(in.AMR, m) })
-	if passed || (!in.HasTOTP && !in.HasSMS) {
+	if passed || (!in.HasTOTP && !in.HasSMS && !in.HasPasskey) {
 		return Step{}, false
 	}
-	return Step{Kind: MFAPrompt, Supported: in.HasTOTP || in.SendsSMS, TOTP: in.HasTOTP, SMS: in.HasSMS && in.SendsSMS}, true
+	step := Step{Kind: MFAPrompt, TOTP: in.HasTOTP, SMS: in.HasSMS && in.SendsSMS, Passkey: in.HasPasskey}
+	step.Supported = step.TOTP || step.SMS || step.Passkey
+	return step, true
 }
 
 var mfaRank = map[policy.MFALevel]int{policy.MFANone: 0, policy.MFAAny: 1, policy.MFAPhishingResistant: 2}
@@ -274,18 +282,6 @@ func hasSecondFactor(amr, allowed []string) bool {
 	}
 	for _, m := range amr {
 		if f, ok := factorOf[m]; ok && slices.Contains(allowed, f) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasFactor(amr, allowed []string, factor string) bool {
-	if !slices.Contains(allowed, factor) {
-		return false
-	}
-	for _, m := range amr {
-		if factorOf[m] == factor {
 			return true
 		}
 	}

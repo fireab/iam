@@ -60,10 +60,6 @@ const (
 	actionLoginFailed    = "login.failed"
 )
 
-// amrPassword is the AMR value of a password login (RFC 8176); its acr is
-// token.ACRPassword.
-const amrPassword = "pwd"
-
 //go:embed templates/*.html
 var templateFS embed.FS
 
@@ -90,6 +86,8 @@ type LoginConfig struct {
 	Sessions  *session.Store
 	// MFA verifies and enrolls second factors on the Step-up pages.
 	MFA *mfa.Service
+	// Passkeys registers and verifies passkeys.
+	Passkeys *mfa.Passkeys
 	// Issuer is IAM_ISSUER: its origin is the only one allowed to post the
 	// forms.
 	Issuer string
@@ -133,8 +131,8 @@ type Login struct {
 // NewLogin builds the login UI.
 func NewLogin(cfg LoginConfig) (*Login, error) {
 	u, err := url.Parse(cfg.Issuer)
-	if err != nil || u.Host == "" || len(cfg.CSRFKey) < 32 || cfg.MFA == nil {
-		return nil, errors.New("web: login needs the issuer URL, a 32-byte CSRF key and the MFA service")
+	if err != nil || u.Host == "" || len(cfg.CSRFKey) < 32 || cfg.MFA == nil || cfg.Passkeys == nil {
+		return nil, errors.New("web: login needs the issuer URL, a 32-byte CSRF key, the MFA service and passkeys")
 	}
 	bundle, err := newBundle()
 	if err != nil {
@@ -164,6 +162,8 @@ func (l *Login) Handler() http.Handler {
 	mux.HandleFunc("GET "+LoginPath, l.identifierPage)
 	mux.HandleFunc("POST "+identifierPostPath, l.identifierSubmit)
 	mux.HandleFunc("POST "+passwordPostPath, l.passwordSubmit)
+	mux.HandleFunc("POST "+passkeyLoginOptionsPath, l.passkeyOptions)
+	mux.HandleFunc("POST "+passkeyLoginPath, l.passkeySubmit)
 	mux.HandleFunc("GET "+tenantPath, l.tenantPage)
 	mux.HandleFunc("POST "+tenantPath, l.tenantSubmit)
 	mux.HandleFunc("GET "+stepUpPath, l.stepUpPage)
@@ -171,6 +171,9 @@ func (l *Login) Handler() http.Handler {
 	mux.HandleFunc("POST "+stepUpTOTPPath, l.stepUpTOTP)
 	mux.HandleFunc("POST "+stepUpRecoveryPath, l.stepUpRecovery)
 	mux.HandleFunc("POST "+stepUpEnrollPath, l.stepUpEnroll)
+	mux.HandleFunc("POST "+stepUpPasskeyOptionsPath, l.stepUpPasskeyOptions)
+	mux.HandleFunc("POST "+stepUpPasskeyPath, l.stepUpPasskey)
+	mux.HandleFunc("POST "+stepUpPasskeyEnrollPath, l.stepUpPasskeyEnroll)
 	mux.HandleFunc("POST "+stepUpNewPasswordPath, l.stepUpNewPasswordSubmit)
 	mux.HandleFunc("POST "+stepUpSignOutPath, l.stepUpSignOut)
 	mux.HandleFunc("POST "+stepUpSendCodePath, l.stepUpSendCode)
@@ -196,6 +199,7 @@ type page struct {
 	CanReset    bool           // password page: a forgotten one can be reset
 	Ticket      string         // password reset: stands for the right code
 	Tenants     []tenantOption // tenant chooser
+	Passkey     *passkeyForm   // a passkey can be used, or made
 	// Step-up pages (docs/04 F2).
 	Step          string        // stepup.Kind, or "recovery_codes"
 	Intro         string        // a localized line with data
@@ -313,7 +317,8 @@ func (l *Login) identifierPage(w http.ResponseWriter, r *http.Request) {
 func (l *Login) identifierForm(v view, typed, errID string) {
 	t := translate(v.lc)
 	p := page{Title: t["title"], T: t, AuthRequest: v.ar.ID, Email: typed,
-		CSRF: l.csrfToken(l.csrfCookieValue(v.w, v.r), v.ar.ID)}
+		Passkey: &passkeyForm{Action: passkeyLoginPath, Options: passkeyLoginOptionsPath, Button: t["passkey_login"]},
+		CSRF:    l.csrfToken(l.csrfCookieValue(v.w, v.r), v.ar.ID)}
 	status := http.StatusOK
 	if errID != "" {
 		// Only a malformed value gets here: nothing about Accounts.
@@ -480,7 +485,19 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lim.Limiter.Succeeded(ctx, subject)
-	l.signIn(v, acc.ID, setAt, kind, actor)
+	l.signIn(v, acc.ID, primaryAuth{kind: kind, amr: token.AMRPassword, hold: func(tx pgx.Tx) error {
+		return l.cfg.Passwords.Unchanged(ctx, tx, acc.ID, setAt)
+	}}, actor)
+}
+
+// primaryAuth is how the user signed in: with a password or a passkey.
+type primaryAuth struct {
+	kind identity.Kind // the Identifier's; for a passkey, the Account's preferred one
+	amr  string
+	// hold fails in the transaction that creates the IAM Session if the
+	// Credential was changed or removed since it was checked, and keeps it
+	// as it is until the transaction ends.
+	hold func(pgx.Tx) error
 }
 
 // signIn claims the sign-in request first (a second tab finishing the same
@@ -489,15 +506,15 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 // Client and no IAM Session is created. Otherwise it creates the IAM
 // Session with its audit and outbox records in one transaction, sets the
 // cookie and continues: to the provider callback, or the tenant chooser.
-// setAt is when the password entered was set: if it changed since, there is
-// no session.
-func (l *Login) signIn(v view, accountID uuid.UUID, setAt time.Time, kind identity.Kind, actor audit.Actor) {
+func (l *Login) signIn(v view, accountID uuid.UUID, auth primaryAuth, actor audit.Actor) {
 	ctx := v.r.Context()
+	amr := []string{auth.amr}
+	acr := token.ACRFor(amr)
 	now := time.Now()
 	sessionID := uuid.Must(uuid.NewV7())
 	next, err := l.cfg.Requests.CompleteLogin(ctx, v.ar.ID, oidcprovider.Login{
-		Subject: identity.Subject(accountID), SessionID: sessionID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
-		Actor: actor, NewSession: true, LoginKind: string(kind),
+		Subject: identity.Subject(accountID), SessionID: sessionID, AuthTime: now, AMR: amr, ACR: acr,
+		Actor: actor, NewSession: true, LoginKind: string(auth.kind),
 	})
 	if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
 		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
@@ -516,13 +533,13 @@ func (l *Login) signIn(v view, accountID uuid.UUID, setAt time.Time, kind identi
 	var sess session.Session
 	var cookieValue string
 	err = l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		err := l.cfg.Passwords.Unchanged(ctx, tx, accountID, setAt)
+		err := auth.hold(tx)
 		if err != nil {
 			return err
 		}
 		sess, cookieValue, err = l.cfg.Sessions.Create(ctx, tx, session.New{
-			ID: sessionID, AccountID: accountID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
-			UserAgent: actor.UserAgent, IP: actor.IP, Timeouts: next.SessionTimeouts, LoginKind: string(kind),
+			ID: sessionID, AccountID: accountID, AuthTime: now, AMR: amr, ACR: acr,
+			UserAgent: actor.UserAgent, IP: actor.IP, Timeouts: next.SessionTimeouts, LoginKind: string(auth.kind),
 		})
 		if err != nil {
 			return err
@@ -530,7 +547,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, setAt time.Time, kind identi
 		actor.ID = &accountID
 		if _, err := audit.AppendBy(ctx, tx, actor, audit.Event{
 			Action: actionLoginSucceeded, TargetType: "session", TargetID: &sess.ID, SubjectAccountID: &accountID,
-			Result: audit.Success, Details: map[string]any{"client_id": v.ar.ClientID, "amr": []string{amrPassword}},
+			Result: audit.Success, Details: map[string]any{"client_id": v.ar.ClientID, "amr": amr},
 		}); err != nil {
 			return err
 		}
@@ -539,7 +556,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, setAt time.Time, kind identi
 		}})
 		return err
 	})
-	if errors.Is(err, identity.ErrPasswordChanged) {
+	if errors.Is(err, identity.ErrPasswordChanged) || errors.Is(err, mfa.ErrNotFound) {
 		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
 		return
 	}
@@ -646,7 +663,7 @@ func extendCookie(w http.ResponseWriter, r *http.Request, next oidcprovider.Next
 // URL is the Client's registered redirect URI, validated by the provider at
 // authorize; not our origin, so not through l.redirect.
 func (l *Login) toClient(v view, target string) {
-	http.Redirect(v.w, v.r, target, http.StatusSeeOther) // #nosec G710 -- exact registered redirect URI from the provider
+	seeOther(v.w, v.r, target) // the exact registered redirect URI, from the provider
 }
 
 // redirect sends the browser to the provider callback. The provider builds
@@ -656,11 +673,22 @@ func (l *Login) redirect(v view, target string) {
 		l.serverError(v.w, v.r, v.lc, "sign in", fmt.Errorf("callback %q is not on the issuer", target))
 		return
 	}
-	http.Redirect(v.w, v.r, target, http.StatusSeeOther) // #nosec G710 -- checked to be on our own origin above
+	seeOther(v.w, v.r, target)
+}
+
+// seeOther sends the browser to target, which the callers above vouch for.
+// passkey.js cannot follow a redirect off this site, so its call gets the
+// target as JSON and goes there itself.
+func seeOther(w http.ResponseWriter, r *http.Request, target string) {
+	if r.URL.Path == stepUpPasskeyOptionsPath {
+		writeJSON(w, map[string]string{"next": target})
+		return
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther) // #nosec G710 -- see above
 }
 
 // recordFailure writes the login.failed audit and outbox records (reason
-// bad_credentials or rate_limited) in their own transaction: the failure
+// bad_credentials, bad_passkey or rate_limited) in their own transaction: the failure
 // must outlive the request. It never records the typed address. Every
 // failure path writes the same records, so they do not tell known and
 // unknown addresses apart either.

@@ -25,10 +25,12 @@ type Querier interface {
 	ConfirmTOTP(ctx context.Context, arg ConfirmTOTPParams) error
 	CountConfirmedTOTP(ctx context.Context, accountID uuid.UUID) (int64, error)
 	CountDeadOutbox(ctx context.Context) (int64, error)
+	CountPasskeys(ctx context.Context, accountID uuid.UUID) (int64, error)
 	CountUnusedRecoveryCodes(ctx context.Context, accountID uuid.UUID) (int64, error)
 	// The RLS scope and Active Tenant of the current transaction (for tests and
 	// diagnostics). Both are empty strings when unset.
 	CurrentScope(ctx context.Context) (CurrentScopeRow, error)
+	DeleteAllPasskeys(ctx context.Context, accountID uuid.UUID) (int64, error)
 	// Every TOTP credential of an Account, confirmed or not (MFA reset, F12).
 	DeleteAllTOTP(ctx context.Context, accountID uuid.UUID) (int64, error)
 	DeleteClientRedirectURIs(ctx context.Context, clientID uuid.UUID) error
@@ -101,6 +103,8 @@ type Querier interface {
 	// since the Grant was last renewed after a revocation (iat has whole
 	// seconds). No row: there is no such Grant.
 	GrantIsLive(ctx context.Context, arg GrantIsLiveParams) (bool, error)
+	// Keeps a passkey from being removed until the transaction ends.
+	HoldPasskey(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
 	InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error
 	InsertClient(ctx context.Context, arg InsertClientParams) (Client, error)
@@ -111,6 +115,8 @@ type Querier interface {
 	// No row when the Account is already a Member (the transaction stays usable).
 	InsertMembership(ctx context.Context, arg InsertMembershipParams) (Membership, error)
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) error
+	// No row for a credential that is registered already, by any Account.
+	InsertPasskey(ctx context.Context, arg InsertPasskeyParams) (int64, error)
 	InsertRecoveryCode(ctx context.Context, arg InsertRecoveryCodeParams) error
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) error
 	InsertSession(ctx context.Context, arg InsertSessionParams) (IamSession, error)
@@ -142,6 +148,7 @@ type Querier interface {
 	// Client is the Tenant's own (Tenant Client) or enabled there (Platform
 	// Client). Account scope.
 	ListEligibleTenants(ctx context.Context, arg ListEligibleTenantsParams) ([]ListEligibleTenantsRow, error)
+	ListPasskeys(ctx context.Context, accountID uuid.UUID) ([]WebauthnCredential, error)
 	// Every Platform Client that is enabled globally, with its enablement in
 	// the Tenant (false when it has no row there).
 	ListPlatformClients(ctx context.Context, tenantID uuid.UUID) ([]ListPlatformClientsRow, error)
@@ -169,6 +176,9 @@ type Querier interface {
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
+	// By the authenticator's ID; locked, so parallel uses compare their
+	// counters one after the other.
+	LockPasskey(ctx context.Context, credentialID []byte) (WebauthnCredential, error)
 	// When the password was set, held until the transaction ends: a change
 	// waits for it, or is seen by it.
 	LockPasswordSetAt(ctx context.Context, accountID uuid.UUID) (pgtype.Timestamptz, error)
@@ -265,6 +275,7 @@ type Querier interface {
 	UpsertPasswordCredential(ctx context.Context, arg UpsertPasswordCredentialParams) error
 	// Records a private_key_jwt jti; 0 rows means it was used before.
 	UseClientAssertion(ctx context.Context, arg UseClientAssertionParams) (int64, error)
+	UsePasskey(ctx context.Context, arg UsePasskeyParams) error
 	// Accepts a time step once: a step at or before the last accepted one is a
 	// replay (two parallel requests with the same code: only one row updates).
 	UseTOTPStep(ctx context.Context, arg UseTOTPStepParams) (int64, error)

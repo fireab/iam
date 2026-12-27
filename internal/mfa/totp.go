@@ -1,6 +1,5 @@
-// Package mfa owns second factors of the global Account (ADR 0002): TOTP
-// and recovery codes (docs/04 F13, docs/08 §2). Passkeys follow in their
-// own ticket. Step-up (docs/06 §4) asks this package to verify a factor and
+// Package mfa owns second factors of the global Account (ADR 0002): TOTP,
+// recovery codes, passkeys and SMS (docs/04 F13, docs/08 §2). Step-up (docs/06 §4) asks this package to verify a factor and
 // records the result on the IAM Session (session.Store.AddFactor).
 package mfa
 
