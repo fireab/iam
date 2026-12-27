@@ -1,0 +1,7 @@
+Subject: You were signed out
+
+An administrator ended one of your sessions.
+
+Reason given: {{.Reason}}
+
+If you did not expect this, contact support.

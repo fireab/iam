@@ -114,6 +114,10 @@ type RateLimits struct {
 	// Introspection is called by APIs, often once per request they serve.
 	IntrospectIP     RateRule // IAM_RL_INTROSPECT_IP, default 6000/1m
 	IntrospectClient RateRule // IAM_RL_INTROSPECT_CLIENT, default 6000/1m
+	// Password reset codes asked for, whether or not an Account has the
+	// Identifier (docs/04 F12).
+	ResetIdentifier RateRule // IAM_RL_RESET_IDENTIFIER, default 5/1h
+	ResetIP         RateRule // IAM_RL_RESET_IP, default 30/1h
 	// SMS sent, across all Tenants: SMS costs money (docs/08 §5).
 	SMSNumber  RateRule // IAM_RL_SMS_NUMBER, default 5/1h: per number, and per Account
 	SMSIP      RateRule // IAM_RL_SMS_IP, default 20/1h
@@ -185,6 +189,8 @@ func load(getenv func(string) string, readFile func(string) ([]byte, error)) (Co
 		RevokeIP:           r.rate("IAM_RL_REVOKE_IP", RateRule{60, time.Minute}),
 		IntrospectIP:       r.rate("IAM_RL_INTROSPECT_IP", RateRule{6000, time.Minute}),
 		IntrospectClient:   r.rate("IAM_RL_INTROSPECT_CLIENT", RateRule{6000, time.Minute}),
+		ResetIdentifier:    r.rate("IAM_RL_RESET_IDENTIFIER", RateRule{5, time.Hour}),
+		ResetIP:            r.rate("IAM_RL_RESET_IP", RateRule{30, time.Hour}),
 		SMSNumber:          r.rate("IAM_RL_SMS_NUMBER", RateRule{5, time.Hour}),
 		SMSIP:              r.rate("IAM_RL_SMS_IP", RateRule{20, time.Hour}),
 		SMSCountry:         r.rate("IAM_RL_SMS_COUNTRY", RateRule{1000, time.Hour}),

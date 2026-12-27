@@ -26,6 +26,7 @@ import (
 	"github.com/fireab/iam/internal/contact"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
+	"github.com/fireab/iam/internal/notice"
 	"github.com/fireab/iam/internal/notify"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/config"
@@ -35,6 +36,7 @@ import (
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/platform/telemetry"
 	"github.com/fireab/iam/internal/ratelimit"
+	"github.com/fireab/iam/internal/recovery"
 	"github.com/fireab/iam/internal/seed"
 	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/session"
@@ -125,7 +127,7 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		sessions := session.NewStore(infra.pool, infra.rdb)
 		limiter := ratelimit.New(infra.rdb)
 		deps.Metrics.Registry.MustRegister(limiter.Collectors()...)
-		codes, err := newContact(cfg, infra, deps, limiter)
+		otps, codes, err := newContact(cfg, infra, deps, limiter)
 		if err != nil {
 			return err
 		}
@@ -155,11 +157,17 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 				BackoffMax: rl.LoginBackoffMax, LockAfter: rl.LoginLockAfter, LockFor: rl.LoginLockFor,
 			},
 		}
+		resets := recovery.New(recovery.Deps{
+			Pool: infra.pool, Redis: infra.rdb, OTPs: otps, Contact: codes, Passwords: passwords, Limiter: limiter,
+			Limits: recovery.Limits{PerIdentifier: rule(rl.ResetIdentifier), PerIP: rule(rl.ResetIP)},
+		})
+		// Codes being sent finish before the pool closes.
+		defer resets.Wait()
 		login, err := web.NewLogin(web.LoginConfig{
 			Requests: provider, Pool: infra.pool, Passwords: passwords,
 			Sessions: sessions, MFA: mfa.NewService(infra.pool, infra.keyring, limiter, mfaIssuer, sessions),
 			Issuer: strings.TrimSuffix(cfg.Issuer, "/"), CSRFKey: csrfKey,
-			Limits: loginLimits, Contact: codes, PhoneRegion: cfg.Notify.PhoneRegion,
+			Limits: loginLimits, Contact: codes, Recovery: resets, PhoneRegion: cfg.Notify.PhoneRegion,
 		})
 		if err != nil {
 			return err
@@ -173,7 +181,13 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 // runWorker runs the background worker.
 func runWorker(ctx context.Context, logOut io.Writer, args []string) error {
 	return withDeps(ctx, logOut, "iam-worker", func(cfg config.Config, deps server.Deps, infra infra) error {
-		return worker.Run(ctx, cfg, deps, infra.pool, infra.keyring, args)
+		limiter := ratelimit.New(infra.rdb)
+		deps.Metrics.Registry.MustRegister(limiter.Collectors()...)
+		_, codes, err := newContact(cfg, infra, deps, limiter)
+		if err != nil {
+			return err
+		}
+		return worker.Run(ctx, cfg, deps, infra.pool, infra.keyring, notice.New(codes), args)
 	})
 }
 
@@ -311,25 +325,26 @@ func newNotifier(cfg config.Config) (notify.Notifier, error) {
 	return out, nil
 }
 
-// newContact builds the one-time code service on the providers.
-func newContact(cfg config.Config, in infra, deps server.Deps, limiter *ratelimit.Limiter) (*contact.Service, error) {
+// newContact builds the one-time code store and the service that sends on
+// the providers.
+func newContact(cfg config.Config, in infra, deps server.Deps, limiter *ratelimit.Limiter) (*identity.OTPs, *contact.Service, error) {
 	if !identity.ValidRegion(cfg.Notify.PhoneRegion) {
-		return nil, fmt.Errorf("IAM_PHONE_REGION must be a two-letter country code such as ET, got %q", cfg.Notify.PhoneRegion)
+		return nil, nil, fmt.Errorf("IAM_PHONE_REGION must be a two-letter country code such as ET, got %q", cfg.Notify.PhoneRegion)
 	}
 	notifier, err := newNotifier(cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	otps, err := identity.NewOTPs(in.rdb, in.keyring)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rl := cfg.RateLimits
 	svc := contact.New(in.pool, otps, notifier, limiter, contact.Limits{
 		PerNumber: rule(rl.SMSNumber), PerIP: rule(rl.SMSIP), PerCountry: rule(rl.SMSCountry),
 	})
 	deps.Metrics.Registry.MustRegister(svc.Collectors()...)
-	return svc, nil
+	return otps, svc, nil
 }
 
 // newProvider builds the OpenID Provider on the domain modules.

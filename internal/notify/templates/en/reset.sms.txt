@@ -1,0 +1,1 @@
+{{.Code}} is your password reset code. It expires in {{.Minutes}} minutes. Do not share it.

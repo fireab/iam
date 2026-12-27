@@ -46,6 +46,17 @@ func TestEvaluate(t *testing.T) {
 	}{
 		{"defaults ask nothing", base(), nil},
 
+		{"after a reset: an enrolled factor, though MFA is not required", with(func(in *stepup.Input) {
+			in.MFAPending, in.HasTOTP = true, true
+		}), &stepup.Step{Kind: stepup.MFAPrompt, Supported: true, TOTP: true}},
+		{"after a reset: factor passed", with(func(in *stepup.Input) {
+			in.MFAPending, in.HasTOTP, in.AMR = true, true, []string{"pwd", "rc"}
+		}), nil},
+		{"after a reset: no factor to pass", with(func(in *stepup.Input) { in.MFAPending = true }), nil},
+		{"after a reset: SMS factor that cannot be sent is refused", with(func(in *stepup.Input) {
+			in.MFAPending, in.HasSMS, in.SendsSMS = true, true, false
+		}), &stepup.Step{Kind: stepup.MFAPrompt}},
+
 		// Rule 1.
 		{"1: auth older than reauth.max_age", with(func(in *stepup.Input) {
 			in.Policy.Reauth.MaxAge = d(15 * time.Minute)

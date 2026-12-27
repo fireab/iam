@@ -79,5 +79,16 @@
   "login.error.code_send": "ኮዱን መላክ አልተቻለም። ከአንድ ደቂቃ በኋላ እንደገና ይሞክሩ።",
   "login.error.sms_country": "ይህ ድርጅት ወደዚያ አገር አጭር መልእክት አይልክም።",
   "login.error.sms_budget": "ይህ ድርጅት ዛሬ ተጨማሪ አጭር መልእክት መላክ አይችልም። አስተዳዳሪውን ያነጋግሩ።",
-  "login.error.identifier_taken": "ይህን ሌላ መለያ ይጠቀምበታል። ሌላ ይጠቀሙ፣ ወይም ድጋፍን ያነጋግሩ።"
+  "login.error.identifier_taken": "ይህን ሌላ መለያ ይጠቀምበታል። ሌላ ይጠቀሙ፣ ወይም ድጋፍን ያነጋግሩ።",
+  "login.reset.link": "የይለፍ ቃልዎን ረሱ?",
+  "login.reset.title": "የይለፍ ቃልዎን ይቀይሩ",
+  "login.reset.intro": "የኢሜይል አድራሻዎን ወይም የስልክ ቁጥርዎን ያስገቡ። ኮድ እንልካለን።",
+  "login.reset.sent": "{{.To}} የመለያ ከሆነ ኮድ ልከናል። ለ{{.Minutes}} ደቂቃ ይሠራል።",
+  "login.reset.nothing": "ምንም አልደረሰዎትም? የአይፈለጌ መልእክት ማህደርዎን ይመልከቱ፤ ወይም ሌላ አድራሻዎን ይሞክሩ።",
+  "login.reset.password_intro": "ቢያንስ {{.Min}} ቁምፊዎች ያሉት አዲስ የይለፍ ቃል ይምረጡ። ከሁሉም ቦታ ይወጣሉ።",
+  "login.reset.done": "የይለፍ ቃልዎ ተቀይሯል፤ ከሁሉም ቦታ ወጥተዋል። በአዲሱ የይለፍ ቃል ይግቡ።",
+  "login.reset.done_return": "ለመግባት ወደ መተግበሪያው ይመለሱ።",
+  "login.reset.back": "ወደ መግቢያ ይመለሱ",
+  "login.error.reset_expired": "ይህ የይለፍ ቃል መቀየሪያ ጊዜው አልፎበታል። አዲስ ኮድ ይጠይቁ።",
+  "login.error.reset_unavailable": "የይለፍ ቃል እዚህ መቀየር አይቻልም። አስተዳዳሪዎን ያነጋግሩ።"
 }

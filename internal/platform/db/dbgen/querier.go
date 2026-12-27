@@ -20,6 +20,7 @@ type Querier interface {
 	// Due, undelivered events, locked for this transaction. SKIP LOCKED lets
 	// several workers claim disjoint batches.
 	ClaimOutboxEvents(ctx context.Context, batchSize int32) ([]ClaimOutboxEventsRow, error)
+	ClearMFAPending(ctx context.Context, accountID uuid.UUID) error
 	ClearPrimaryIdentifier(ctx context.Context, arg ClearPrimaryIdentifierParams) error
 	ConfirmTOTP(ctx context.Context, arg ConfirmTOTPParams) error
 	CountConfirmedTOTP(ctx context.Context, accountID uuid.UUID) (int64, error)
@@ -88,6 +89,7 @@ type Querier interface {
 	GetSessionStatus(ctx context.Context, id uuid.UUID) (SessionStatus, error)
 	GetTenant(ctx context.Context, id uuid.UUID) (Tenant, error)
 	GetTenantBySlug(ctx context.Context, slug string) (Tenant, error)
+	GetTenantPolicy(ctx context.Context, tenantID uuid.UUID) ([]byte, error)
 	GetTenantPolicyForUpdate(ctx context.Context, tenantID uuid.UUID) (GetTenantPolicyForUpdateRow, error)
 	// The latest time any of the session's Grants in the Tenant, for any
 	// Client, was revoked in that Tenant (F10; null if none): entering the
@@ -167,6 +169,9 @@ type Querier interface {
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
+	// When the password was set, held until the transaction ends: a change
+	// waits for it, or is seen by it.
+	LockPasswordSetAt(ctx context.Context, accountID uuid.UUID) (pgtype.Timestamptz, error)
 	// Serialises Grant creation for one Account in one Tenant (F11), so two
 	// devices signing in at once cannot both pass the session limit.
 	LockSessionLimit(ctx context.Context, lockKey string) error
@@ -256,6 +261,7 @@ type Querier interface {
 	// Renewing a revoked Grant stamps renewed_at: access tokens issued before
 	// it stay cut off (introspection).
 	UpsertGrant(ctx context.Context, arg UpsertGrantParams) (Grant, error)
+	// mfa_pending, once set by a reset, stays until ClearMFAPending.
 	UpsertPasswordCredential(ctx context.Context, arg UpsertPasswordCredentialParams) error
 	// Records a private_key_jwt jti; 0 rows means it was used before.
 	UseClientAssertion(ctx context.Context, arg UseClientAssertionParams) (int64, error)

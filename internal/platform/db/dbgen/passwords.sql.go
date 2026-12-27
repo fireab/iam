@@ -9,10 +9,20 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearMFAPending = `-- name: ClearMFAPending :exec
+UPDATE password_credentials SET mfa_pending = false WHERE account_id = $1 AND mfa_pending
+`
+
+func (q *Queries) ClearMFAPending(ctx context.Context, accountID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearMFAPending, accountID)
+	return err
+}
+
 const getPasswordCredential = `-- name: GetPasswordCredential :one
-SELECT account_id, hash, length_at_set, must_change, set_at FROM password_credentials WHERE account_id = $1
+SELECT account_id, hash, length_at_set, must_change, set_at, mfa_pending FROM password_credentials WHERE account_id = $1
 `
 
 func (q *Queries) GetPasswordCredential(ctx context.Context, accountID uuid.UUID) (PasswordCredential, error) {
@@ -24,8 +34,22 @@ func (q *Queries) GetPasswordCredential(ctx context.Context, accountID uuid.UUID
 		&i.LengthAtSet,
 		&i.MustChange,
 		&i.SetAt,
+		&i.MfaPending,
 	)
 	return i, err
+}
+
+const lockPasswordSetAt = `-- name: LockPasswordSetAt :one
+SELECT set_at FROM password_credentials WHERE account_id = $1 FOR UPDATE
+`
+
+// When the password was set, held until the transaction ends: a change
+// waits for it, or is seen by it.
+func (q *Queries) LockPasswordSetAt(ctx context.Context, accountID uuid.UUID) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, lockPasswordSetAt, accountID)
+	var set_at pgtype.Timestamptz
+	err := row.Scan(&set_at)
+	return set_at, err
 }
 
 const rehashPasswordCredential = `-- name: RehashPasswordCredential :execrows
@@ -50,11 +74,12 @@ func (q *Queries) RehashPasswordCredential(ctx context.Context, arg RehashPasswo
 }
 
 const upsertPasswordCredential = `-- name: UpsertPasswordCredential :exec
-INSERT INTO password_credentials (account_id, hash, length_at_set, must_change, set_at)
-VALUES ($1, $2, $3, $4, now())
+INSERT INTO password_credentials (account_id, hash, length_at_set, must_change, mfa_pending, set_at)
+VALUES ($1, $2, $3, $4, $5, now())
 ON CONFLICT (account_id) DO UPDATE
 SET hash = EXCLUDED.hash, length_at_set = EXCLUDED.length_at_set,
-    must_change = EXCLUDED.must_change, set_at = now()
+    must_change = EXCLUDED.must_change, set_at = now(),
+    mfa_pending = password_credentials.mfa_pending OR EXCLUDED.mfa_pending
 `
 
 type UpsertPasswordCredentialParams struct {
@@ -62,14 +87,17 @@ type UpsertPasswordCredentialParams struct {
 	Hash        string
 	LengthAtSet int32
 	MustChange  bool
+	MfaPending  bool
 }
 
+// mfa_pending, once set by a reset, stays until ClearMFAPending.
 func (q *Queries) UpsertPasswordCredential(ctx context.Context, arg UpsertPasswordCredentialParams) error {
 	_, err := q.db.Exec(ctx, upsertPasswordCredential,
 		arg.AccountID,
 		arg.Hash,
 		arg.LengthAtSet,
 		arg.MustChange,
+		arg.MfaPending,
 	)
 	return err
 }

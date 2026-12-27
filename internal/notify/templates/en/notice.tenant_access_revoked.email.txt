@@ -1,0 +1,7 @@
+Subject: You were signed out of {{.Tenant}}
+
+An administrator signed you out of {{.Tenant}}. You can sign in again.
+
+Reason given: {{.Reason}}
+
+If you did not expect this, contact support.

@@ -1,0 +1,7 @@
+Subject: Your account was disabled
+
+An administrator disabled your account. You can no longer sign in.
+
+Reason given: {{.Reason}}
+
+If you think this is a mistake, contact support.

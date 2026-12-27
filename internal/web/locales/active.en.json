@@ -79,5 +79,16 @@
   "login.error.code_send": "The code could not be sent. Try again in a minute.",
   "login.error.sms_country": "This organization does not send text messages to that country.",
   "login.error.sms_budget": "This organization cannot send more text messages today. Contact its administrator.",
-  "login.error.identifier_taken": "Another account already uses this. Use a different one, or contact support."
+  "login.error.identifier_taken": "Another account already uses this. Use a different one, or contact support.",
+  "login.reset.link": "Forgot your password?",
+  "login.reset.title": "Reset your password",
+  "login.reset.intro": "Enter your email address or phone number. We will send it a code.",
+  "login.reset.sent": "If {{.To}} belongs to an account, we sent it a code. It works for {{.Minutes}} minutes.",
+  "login.reset.nothing": "Nothing arrived? Check your spam folder, or try another address of yours.",
+  "login.reset.password_intro": "Choose a new password of at least {{.Min}} characters. You will be signed out everywhere.",
+  "login.reset.done": "Your password is changed, and you were signed out everywhere. Sign in with the new password.",
+  "login.reset.done_return": "Go back to the application to sign in.",
+  "login.reset.back": "Back to sign in",
+  "login.error.reset_expired": "This password reset has expired. Ask for a new code.",
+  "login.error.reset_unavailable": "Passwords cannot be reset here. Contact your administrator."
 }

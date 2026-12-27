@@ -81,6 +81,8 @@ iam/
 │   ├── events/              # outbox, webhooks
 │   ├── backchannel/         # OIDC back-channel logout tokens (worker)
 │   ├── notify/              # Notifier, templates, email/SMS adapters
+│   ├── notice/              # security notices to Accounts (worker)
+│   ├── recovery/            # password reset (F12)
 │   ├── httpapi/             # Management API handlers (generated + impl)
 │   ├── web/                 # htmx handlers: login, account, console, platform
 │   ├── server/              # `iam serve`: HTTP server lifecycle, route wiring, `iam health`

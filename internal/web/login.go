@@ -33,6 +33,7 @@ import (
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/ratelimit"
+	"github.com/fireab/iam/internal/recovery"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/token"
 )
@@ -99,6 +100,8 @@ type LoginConfig struct {
 	// Contact sends and checks one-time codes on the Step-up pages; nil
 	// when no provider is configured (the provider then refuses such steps).
 	Contact *contact.Service
+	// Recovery resets forgotten passwords; nil offers no reset.
+	Recovery *recovery.Service
 	// PhoneRegion is the country (ISO 3166-1 alpha-2) of phone numbers
 	// typed without a country code.
 	PhoneRegion string
@@ -138,7 +141,7 @@ func NewLogin(cfg LoginConfig) (*Login, error) {
 		return nil, err
 	}
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"identifier", "password", "tenant", "stepup", "error", "logged_out"} {
+	for _, name := range []string{"identifier", "password", "tenant", "stepup", "error", "logged_out", "reset"} {
 		t, err := template.ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
@@ -172,6 +175,10 @@ func (l *Login) Handler() http.Handler {
 	mux.HandleFunc("POST "+stepUpSignOutPath, l.stepUpSignOut)
 	mux.HandleFunc("POST "+stepUpSendCodePath, l.stepUpSendCode)
 	mux.HandleFunc("POST "+stepUpVerifyCodePath, l.stepUpVerifyCode)
+	mux.HandleFunc("GET "+resetPath, l.resetPage)
+	mux.HandleFunc("POST "+resetSendPath, l.resetSend)
+	mux.HandleFunc("POST "+resetCodePath, l.resetCode)
+	mux.HandleFunc("POST "+resetPasswordPath, l.resetPassword)
 	mux.HandleFunc("GET "+oidcprovider.LoggedOutPath, l.loggedOut)
 	mux.Handle("GET "+staticPrefix, l.static)
 	return mux
@@ -186,6 +193,8 @@ type page struct {
 	Email       string // the email or phone typed, or the Account's
 	SigningInAs string
 	Error       string
+	CanReset    bool           // password page: a forgotten one can be reset
+	Ticket      string         // password reset: stands for the right code
 	Tenants     []tenantOption // tenant chooser
 	// Step-up pages (docs/04 F2).
 	Step          string        // stepup.Kind, or "recovery_codes"
@@ -333,6 +342,7 @@ func (l *Login) passwordForm(v view, identifier, errID string) {
 	p := page{Title: t["title"], T: t, AuthRequest: v.ar.ID, Email: identifier,
 		SigningInAs: msg(v.lc, "login.signing_in_as", map[string]string{"Identifier": identifier}),
 		CSRF:        l.csrfToken(l.csrfCookieValue(v.w, v.r), v.ar.ID)}
+	p.CanReset = l.cfg.Recovery.Available()
 	if errID != "" {
 		p.Error = msg(v.lc, errID, nil)
 	}
@@ -401,7 +411,6 @@ func (l *Login) pseudonym(identifier string) string {
 // passwordSubmit is step 2. Unknown addresses, inactive Accounts and wrong
 // passwords cost the same (one hash) and get the same generic page; every
 // failure writes the same audit and outbox records (docs/04 F1, docs/08 §5).
-// Rate limits arrive with their own ticket (docs/08 §5).
 func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	v, ok := l.posted(w, r)
 	if !ok {
@@ -446,9 +455,10 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var verified bool
+	var setAt time.Time
 	var err error
 	if found {
-		verified, err = l.cfg.Passwords.Verify(ctx, acc.ID, password)
+		verified, setAt, err = l.cfg.Passwords.VerifySetAt(ctx, acc.ID, password)
 	} else {
 		err = l.cfg.Passwords.VerifyUnknown(ctx, password)
 	}
@@ -470,7 +480,7 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lim.Limiter.Succeeded(ctx, subject)
-	l.signIn(v, acc.ID, kind, actor)
+	l.signIn(v, acc.ID, setAt, kind, actor)
 }
 
 // signIn claims the sign-in request first (a second tab finishing the same
@@ -479,7 +489,9 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 // Client and no IAM Session is created. Otherwise it creates the IAM
 // Session with its audit and outbox records in one transaction, sets the
 // cookie and continues: to the provider callback, or the tenant chooser.
-func (l *Login) signIn(v view, accountID uuid.UUID, kind identity.Kind, actor audit.Actor) {
+// setAt is when the password entered was set: if it changed since, there is
+// no session.
+func (l *Login) signIn(v view, accountID uuid.UUID, setAt time.Time, kind identity.Kind, actor audit.Actor) {
 	ctx := v.r.Context()
 	now := time.Now()
 	sessionID := uuid.Must(uuid.NewV7())
@@ -504,7 +516,10 @@ func (l *Login) signIn(v view, accountID uuid.UUID, kind identity.Kind, actor au
 	var sess session.Session
 	var cookieValue string
 	err = l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		var err error
+		err := l.cfg.Passwords.Unchanged(ctx, tx, accountID, setAt)
+		if err != nil {
+			return err
+		}
 		sess, cookieValue, err = l.cfg.Sessions.Create(ctx, tx, session.New{
 			ID: sessionID, AccountID: accountID, AuthTime: now, AMR: []string{amrPassword}, ACR: token.ACRPassword,
 			UserAgent: actor.UserAgent, IP: actor.IP, Timeouts: next.SessionTimeouts, LoginKind: string(kind),
@@ -524,6 +539,10 @@ func (l *Login) signIn(v view, accountID uuid.UUID, kind identity.Kind, actor au
 		}})
 		return err
 	})
+	if errors.Is(err, identity.ErrPasswordChanged) {
+		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
+		return
+	}
 	if err != nil {
 		// The request is claimed but no session exists: the browser gets
 		// an error and never reaches the callback.

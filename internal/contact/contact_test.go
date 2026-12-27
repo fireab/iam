@@ -89,12 +89,31 @@ func (w world) phone() To {
 	return To{AccountID: w.account, Kind: identity.KindPhone, Value: "+2519112345" + string(rune('0'+n/10)) + string(rune('0'+n%10))}
 }
 
-func (w world) in(budget int) SignIn {
-	return SignIn{TenantID: w.tenant, SMS: &policy.SMS{AllowedCountries: []string{"ET"}, DailyBudget: &budget},
+func (w world) in(budget int) Origin {
+	return Origin{TenantID: w.tenant, SMS: &policy.SMS{AllowedCountries: []string{"ET"}, DailyBudget: &budget},
 		Locale: "en", RemoteIP: uuid.NewString(), By: audit.Actor{Type: audit.ActorAccount, ID: &w.account}}
 }
 
 var roomy = ratelimit.Rule{Limit: 1000, Window: time.Hour}
+
+// TestSignedOutBudget: messages to people who are not signed in use at most
+// half of the Tenant's budget.
+func TestSignedOutBudget(t *testing.T) {
+	w := newWorld(t, Limits{roomy, roomy, roomy})
+	c := w.in(4)
+	c.SignedOut = true
+	to := w.phone()
+	data := notify.CodeData{Code: "04213312", Minutes: 15}
+	for i, want := range []error{nil, nil, ErrBudget} {
+		if err := w.Message(context.Background(), to, c, notify.KindReset, data); !errors.Is(err, want) {
+			t.Errorf("signed out %d: %v, want %v", i, err, want)
+		}
+	}
+	c.SignedOut = false
+	if err := w.Message(context.Background(), to, c, notify.KindReset, data); err != nil {
+		t.Errorf("signed in: %v", err)
+	}
+}
 
 func TestDailyBudget(t *testing.T) {
 	w := newWorld(t, Limits{roomy, roomy, roomy})
@@ -135,7 +154,7 @@ func TestDailyBudget(t *testing.T) {
 func TestSMSLimits(t *testing.T) {
 	one := ratelimit.Rule{Limit: 1, Window: time.Hour}
 	ctx := context.Background()
-	limited := func(t *testing.T, w world, first, second To, a, b SignIn) {
+	limited := func(t *testing.T, w world, first, second To, a, b Origin) {
 		t.Helper()
 		if err := w.Send(ctx, first, a); err != nil {
 			t.Fatal(err)
@@ -168,7 +187,7 @@ func TestSMSLimits(t *testing.T) {
 	t.Run("without Redis nothing is sent", func(t *testing.T) {
 		w := newWorld(t, Limits{roomy, roomy, roomy})
 		_ = w.rdb.Close()
-		if err := w.admit(ctx, w.phone(), "ET", w.in(9)); err == nil {
+		if err := w.admit(ctx, w.phone(), "ET", w.in(9), notify.KindCode); err == nil {
 			t.Error("admitted")
 		}
 	})

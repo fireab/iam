@@ -45,7 +45,7 @@ func DisableAccount(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, reason 
 	if _, err := sessions.EndAccountSessions(ctx, tx, accountID, uuid.Nil, session.ReasonAccountDisabled, by); err != nil {
 		return Account{}, fmt.Errorf("identity: end sessions: %w", err)
 	}
-	if err := session.NotifyAccount(ctx, tx, nil, accountID, "account_disabled", by, nil); err != nil {
+	if err := session.NotifyAccount(ctx, tx, nil, accountID, session.NoticeAccountDisabled, by, nil); err != nil {
 		return Account{}, err
 	}
 	return toAccount(row), nil

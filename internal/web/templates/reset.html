@@ -1,0 +1,45 @@
+{{define "content"}}
+<h1>{{.Title}}</h1>
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{if eq .Step "start"}}
+<p>{{.T.reset_intro}}</p>
+<form method="post" action="/login/reset/send" novalidate>
+  {{template "reset_fields" .}}
+  <label for="identifier">{{.T.identifier_label}}</label>
+  <input id="identifier" name="identifier" type="text" value="{{.Email}}" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+  <button type="submit">{{.T.code_send}}</button>
+</form>
+{{else if eq .Step "code"}}
+<p>{{.Intro}}</p>
+<form method="post" action="/login/reset/code" novalidate>
+  {{template "reset_fields" .}}
+  <input type="hidden" name="identifier" value="{{.Email}}">
+  <label for="code">{{.T.code_label}}</label>
+  <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="11" required autofocus>
+  <button type="submit">{{.T.continue}}</button>
+</form>
+<form method="post" action="/login/reset/send" novalidate>
+  {{template "reset_fields" .}}
+  <input type="hidden" name="identifier" value="{{.Email}}">
+  <button type="submit" class="secondary">{{.T.code_resend}}</button>
+</form>
+<p class="alt">{{.T.reset_nothing}} <a href="/login/reset?authRequest={{.AuthRequest}}">{{.T.change_identifier}}</a></p>
+{{else if eq .Step "password"}}
+<p>{{.Intro}}</p>
+<form method="post" action="/login/reset/password" novalidate>
+  {{template "reset_fields" .}}
+  <input type="hidden" name="ticket" value="{{.Ticket}}">
+  <label for="new_password">{{.T.newpw_label}}</label>
+  <input id="new_password" name="new_password" type="password" autocomplete="new-password" required autofocus>
+  <label for="confirm_password">{{.T.newpw_confirm}}</label>
+  <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" required>
+  <button type="submit">{{.T.newpw_submit}}</button>
+</form>
+{{else}}
+<p>{{.T.reset_done}}</p>
+{{if not .ContinueURL}}<p>{{.T.reset_done_return}}</p>{{end}}
+{{end}}
+{{if .ContinueURL}}<p class="alt"><a href="{{.ContinueURL}}">{{.T.reset_back}}</a></p>{{end}}
+{{end}}
+{{define "reset_fields"}}<input type="hidden" name="authRequest" value="{{.AuthRequest}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}

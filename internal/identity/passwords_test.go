@@ -124,6 +124,48 @@ func TestChangePassword(t *testing.T) {
 	}
 }
 
+// TestUnchanged: what stood on the old password is refused once it changed,
+// and a change waits for a transaction that relies on it.
+func TestUnchanged(t *testing.T) {
+	d := dbtest.New(t)
+	ctx := context.Background()
+	acc, _ := create(t, d, "unchanged@example.com")
+	pw := newPasswords(t, d, fastArgon2)
+	if err := pw.Set(ctx, acc.ID, "first passphrase", 8, system); err != nil {
+		t.Fatal(err)
+	}
+	ok, setAt, err := pw.VerifySetAt(ctx, acc.ID, "first passphrase")
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	changed := make(chan error, 1)
+	if err := d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		if err := pw.Unchanged(ctx, tx, acc.ID, setAt); err != nil {
+			return err
+		}
+		go func() { changed <- pw.Set(ctx, acc.ID, "second passphrase", 8, system) }()
+		select {
+		case err := <-changed:
+			t.Errorf("the change did not wait: %v", err)
+		case <-time.After(300 * time.Millisecond):
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-changed; err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error { return pw.Unchanged(ctx, tx, acc.ID, setAt) }); !errors.Is(err, ErrPasswordChanged) {
+		t.Errorf("after a change: %v", err)
+	}
+	claimed := false
+	err = pw.Reset(ctx, ResetProof{AccountID: acc.ID, PasswordSetAt: setAt, Claim: func(context.Context) error { claimed = true; return nil }}, "third passphrase", 8, system)
+	if !errors.Is(err, ErrPasswordChanged) || claimed {
+		t.Errorf("reset with an old proof: %v, claimed %v", err, claimed)
+	}
+}
+
 func TestVerifyRehashesOldParameters(t *testing.T) {
 	d := dbtest.New(t)
 	ctx := context.Background()

@@ -14,8 +14,15 @@ import (
 // Kind is what a message is for. Only these values select templates.
 type Kind string
 
-// KindCode is a one-time code (CodeData).
-const KindCode Kind = "code"
+// The kinds: one-time codes (CodeData), and notices about the Account's
+// security (NoticeData; NoticeKind).
+const (
+	KindCode  Kind = "code"
+	KindReset Kind = "reset" // a password reset code
+)
+
+// NoticeKind is the kind of a security notice (session.Notices).
+func NoticeKind(notice string) Kind { return Kind("notice." + notice) }
 
 // Channel is how a message travels.
 type Channel string
@@ -30,6 +37,12 @@ const (
 type CodeData struct {
 	Code    string
 	Minutes int
+}
+
+// NoticeData fills a notice's template.
+type NoticeData struct {
+	Reason string // the Platform Admin's
+	Tenant string // the Tenant's name, for a notice about one
 }
 
 // DefaultLocale is used when there is no text for the requested locale.
@@ -48,9 +61,10 @@ type Message struct {
 // allowed placeholders, or leaves out the code.
 var ErrBadTemplate = errors.New("notify: invalid message template")
 
-// Render fills in a one-time code message.
-func (m Message) Render(d CodeData) (subject, body string, err error) {
-	if !strings.Contains(strings.ReplaceAll(m.Body, " ", ""), "{{.Code}}") {
+// Render fills in the message's data: CodeData, which the body must show, or
+// NoticeData.
+func (m Message) Render(d any) (subject, body string, err error) {
+	if _, code := d.(CodeData); code && !strings.Contains(strings.ReplaceAll(m.Body, " ", ""), "{{.Code}}") {
 		return "", "", fmt.Errorf("%w: the body must contain {{.Code}}", ErrBadTemplate)
 	}
 	if subject, err = fillIn(m.Subject, d); err != nil {

@@ -420,12 +420,8 @@ func (l *Login) stepUpNewPasswordSubmit(w http.ResponseWriter, r *http.Request) 
 	case errors.Is(err, identity.ErrWrongPassword):
 		l.recordFailure(ctx, v.actor(), &v.st.AccountID, v.st.ClientID, "bad_credentials")
 		l.showStep(v, "login.error.password", nil)
-	case errors.Is(err, identity.ErrPasswordTooShort):
-		l.showStep(v, "login.error.password_short", nil)
-	case errors.Is(err, identity.ErrPasswordTooLong), errors.Is(err, identity.ErrPasswordInvalid):
-		l.showStep(v, "login.error.password_invalid", nil)
-	case errors.Is(err, identity.ErrPasswordBreached):
-		l.showStep(v, "login.error.password_breached", nil)
+	case passwordRefused(err) != "":
+		l.showStep(v, passwordRefused(err), nil)
 	case errors.Is(err, identity.ErrHasherBusy):
 		l.fail(w, http.StatusServiceUnavailable, v.lc, "login.error.busy")
 	default:

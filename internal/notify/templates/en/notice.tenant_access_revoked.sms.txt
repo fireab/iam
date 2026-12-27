@@ -1,0 +1,1 @@
+An administrator signed you out of {{.Tenant}}. You can sign in again. If you did not expect this, contact support.

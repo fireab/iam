@@ -1,0 +1,1 @@
+An administrator removed you from {{.Tenant}}. If you think this is a mistake, contact support.

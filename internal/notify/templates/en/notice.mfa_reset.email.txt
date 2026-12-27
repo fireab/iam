@@ -1,0 +1,7 @@
+Subject: Your two-step verification was reset
+
+An administrator removed your two-step verification and signed you out everywhere. You may be asked to set it up again when you sign in.
+
+Reason given: {{.Reason}}
+
+If you did not ask for this, contact support.

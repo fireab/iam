@@ -564,6 +564,7 @@ type PasswordCredential struct {
 	LengthAtSet int32
 	MustChange  bool
 	SetAt       pgtype.Timestamptz
+	MfaPending  bool
 }
 
 type RecoveryCode struct {

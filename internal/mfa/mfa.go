@@ -206,6 +206,9 @@ func (s *Service) ConfirmTOTP(ctx context.Context, accountID, enrollmentID uuid.
 		if err := q.ConfirmTOTP(ctx, dbgen.ConfirmTOTPParams{ID: row.ID, Step: pgtype.Int8{Int64: st, Valid: true}}); err != nil {
 			return fmt.Errorf("mfa: confirm: %w", err)
 		}
+		if err := passed(ctx, q, accountID); err != nil {
+			return err
+		}
 		if err := q.DeletePendingTOTP(ctx, accountID); err != nil {
 			return fmt.Errorf("mfa: drop pending: %w", err)
 		}
@@ -280,6 +283,9 @@ func (s *Service) VerifyTOTP(ctx context.Context, accountID uuid.UUID, code stri
 		result, details := audit.Failure, map[string]any{"factor": "totp"}
 		if ok {
 			result, details["credential_id"] = audit.Success, used
+			if err := passed(ctx, q, accountID); err != nil {
+				return err
+			}
 		}
 		return record(ctx, tx, by, accountID, ActionVerified, result, details)
 	})
@@ -331,6 +337,9 @@ func (s *Service) UseRecoveryCode(ctx context.Context, accountID uuid.UUID, code
 		}
 		if n != 1 {
 			return record(ctx, tx, by, accountID, ActionRecoveryCodeUsed, audit.Failure, nil)
+		}
+		if err := passed(ctx, q, accountID); err != nil {
+			return err
 		}
 		left = len(rows) - 1
 		return record(ctx, tx, by, accountID, ActionRecoveryCodeUsed, audit.Success, map[string]any{"remaining": left})
@@ -461,6 +470,15 @@ func (s *Service) clearFailures(ctx context.Context, accountID uuid.UUID) {
 
 func limitSubject(accountID uuid.UUID) string { return "mfa:" + accountID.String() }
 
+// passed notes that the Account passed a second factor: one a password
+// reset left pending is done (docs/04 F12).
+func passed(ctx context.Context, q *dbgen.Queries, accountID uuid.UUID) error {
+	if err := q.ClearMFAPending(ctx, accountID); err != nil {
+		return fmt.Errorf("mfa: clear pending mfa: %w", err)
+	}
+	return nil
+}
+
 // record audits a factor event about the Account (on the Account's chain
 // when the Account acts itself, see audit.Event.ChainKey).
 func record(ctx context.Context, tx pgx.Tx, by audit.Actor, accountID uuid.UUID, action string, result audit.Result, details map[string]any) error {
@@ -492,6 +510,9 @@ func announce(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, action string
 func (s *Service) EnableSMS(ctx context.Context, tx pgx.Tx, accountID, identifierID uuid.UUID, by audit.Actor) error {
 	if err := dbgen.New(tx).SetSMSFactor(ctx, dbgen.SetSMSFactorParams{AccountID: accountID, IdentifierID: identifierID}); err != nil {
 		return fmt.Errorf("mfa: enable sms: %w", err)
+	}
+	if err := passed(ctx, dbgen.New(tx), accountID); err != nil {
+		return err
 	}
 	details := map[string]any{"factor": "sms", "identifier_id": identifierID}
 	if err := record(ctx, tx, by, accountID, ActionEnrolled, audit.Success, details); err != nil {
@@ -525,6 +546,11 @@ func (s *Service) RecordSMS(ctx context.Context, accountID uuid.UUID, ok bool, b
 		result = audit.Success
 	}
 	return s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		if ok {
+			if err := passed(ctx, dbgen.New(tx), accountID); err != nil {
+				return err
+			}
+		}
 		return record(ctx, tx, by, accountID, ActionVerified, result, map[string]any{"factor": "sms"})
 	})
 }
@@ -571,6 +597,6 @@ func (s *Service) Reset(ctx context.Context, accountID, keep uuid.UUID, by audit
 		if _, err := s.sessions.EndAccountSessions(ctx, tx, accountID, keep, session.ReasonMFAReset, by); err != nil {
 			return fmt.Errorf("mfa: end other sessions: %w", err)
 		}
-		return session.NotifyAccount(ctx, tx, nil, accountID, "mfa_reset", by, nil)
+		return session.NotifyAccount(ctx, tx, nil, accountID, session.NoticeMFAReset, by, nil)
 	})
 }

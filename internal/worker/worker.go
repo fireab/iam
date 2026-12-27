@@ -15,6 +15,7 @@ import (
 
 	"github.com/fireab/iam/internal/backchannel"
 	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/notice"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/crypto"
 	"github.com/fireab/iam/internal/platform/db"
@@ -27,14 +28,14 @@ import (
 // listener (/metrics, /health/*) until ctx is cancelled. It then lets the
 // dispatcher finish its current batch and waits for running jobs, so the
 // database pool is not closed under them.
-func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool, keyring *crypto.Keyring, args []string) error {
+func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool, keyring *crypto.Keyring, notices *notice.Sender, args []string) error {
 	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
 	metricsAddr := fs.String("metrics-addr", cfg.MetricsAddr, "internal metrics listen address (overrides IAM_METRICS_ADDR)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	dispatcher := newDispatcher(pool, backchannel.New(pool, token.NewKeyStore(pool, keyring), cfg.Issuer))
+	dispatcher := newDispatcher(pool, backchannel.New(pool, token.NewKeyStore(pool, keyring), cfg.Issuer), notices)
 	deps.Metrics.Registry.MustRegister(dispatcher.Collectors()...)
 
 	slog.InfoContext(ctx, "worker started")
@@ -58,12 +59,13 @@ func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool
 // land. Until webhook fan-out exists (M5), events with no consumer yet are
 // acknowledged, so they do not retry for a day and dead-letter; an
 // unlisted type still fails loudly ("no handler").
-func newDispatcher(pool *db.Pool, logout *backchannel.Sender) *events.Dispatcher {
+func newDispatcher(pool *db.Pool, logout *backchannel.Sender, notices *notice.Sender) *events.Dispatcher {
 	dispatcher := events.NewDispatcher(pool)
 	for _, t := range unconsumedEventTypes {
 		dispatcher.Handle(t, acknowledge)
 	}
 	dispatcher.Handle(session.EventBackchannelLogout, logout.Handle)
+	dispatcher.Handle(session.EventSecurityNotice, notices.Handle)
 	return dispatcher
 }
 
@@ -77,9 +79,6 @@ var unconsumedEventTypes = []string{
 	"login.succeeded", "login.failed",
 	"security.refresh_reuse_detected",
 	"session.revoked", "grant.revoked",
-	// The Account's security notices (a Platform Admin revoked a session):
-	// mailed once the Notifier is wired into the worker.
-	"account.security_notice",
 }
 
 // acknowledge marks an event delivered without doing anything.

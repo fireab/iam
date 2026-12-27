@@ -377,6 +377,24 @@ func (r *Resolver) Effective(ctx context.Context, tenantID, clientID uuid.UUID) 
 	return out, err
 }
 
+// Tenant returns the Tenant Policy over the platform defaults, for what
+// happens outside any Client (a password reset). Not cached.
+func (r *Resolver) Tenant(ctx context.Context, tenantID uuid.UUID) (Policy, error) {
+	var out Policy
+	err := r.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		raw, err := dbgen.New(tx).GetTenantPolicy(ctx, tenantID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("policy: get tenant policy: %w", err)
+		}
+		out, err = effectiveOf(raw)
+		return err
+	})
+	return out, err
+}
+
 // SessionLimits are the session.max_active values of a Tenant and a Client
 // in it, by layer (F11). Tenant counts the Account's sessions across the
 // Tenant; Client, the stricter of the Client's own layers (for every Tenant
