@@ -308,7 +308,7 @@ func TestIntrospectionOfAnotherClientsToken(t *testing.T) {
 	e.inTenant(t, func(ctx context.Context, tx pgx.Tx) error {
 		_, _, err := clients.Create(ctx, tx, clients.NewClient{
 			ClientID: id, Name: "JWT API", Type: clients.TypeConfidential, AuthMethod: clients.AuthPrivateKeyJWT,
-			OwnerTenantID: &e.tenantID, Development: true, FirstParty: true, RedirectURIs: []string{redirectURI},
+			OwnerTenantID: &e.tenantID, Development: true, RedirectURIs: []string{redirectURI},
 			Keys: []json.RawMessage{pub}, IntrospectionEnabled: true,
 		}, system)
 		return err

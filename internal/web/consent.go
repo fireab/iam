@@ -46,12 +46,12 @@ func scopeText(lc *i18n.Localizer, s oidcprovider.ConsentScope) string {
 func (l *Login) consentPage(w http.ResponseWriter, r *http.Request) {
 	sessionID, err := l.browserSession(r)
 	if err != nil {
-		l.chooserError(w, r, err)
+		l.requestError(w, r, "consent", err)
 		return
 	}
 	c, err := l.cfg.Requests.Consent(r.Context(), r.URL.Query().Get("authRequest"), sessionID, requestActor(r))
 	if err != nil {
-		l.chooserError(w, r, err)
+		l.requestError(w, r, "consent", err)
 		return
 	}
 	v := view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: c.ID, UILocales: c.UILocales}, lc: l.localizer(r, c.UILocales)}
@@ -78,7 +78,7 @@ func (l *Login) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID, err := l.browserSession(r)
 	if err != nil {
-		l.chooserError(w, r, err)
+		l.requestError(w, r, "consent", err)
 		return
 	}
 	v := view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: id}, lc: l.localizer(r, nil)}
@@ -92,7 +92,7 @@ func (l *Login) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, oidcprovider.ErrConsentChanged):
 		l.redirect(v, l.origin+consentPath+"?authRequest="+url.QueryEscape(id))
 	case err != nil:
-		l.chooserError(w, r, err)
+		l.requestError(w, r, "consent", err)
 	default:
 		l.follow(v, next)
 	}

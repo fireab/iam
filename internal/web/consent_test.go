@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -255,6 +256,49 @@ func TestConsentDescribesPermissions(t *testing.T) {
 	}
 }
 
+// TestConsentAnsweredOnce: of answers sent at once only one counts, and the
+// record says the same as what the Client hears.
+func TestConsentAnsweredOnce(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	e.thirdParty(t, "openid", "email")
+	b := e.browser(t)
+	for round := range 5 {
+		id, loc := b.enterAt(t, url.Values{"prompt": {"consent"}})
+		page := b.consentPage(t, loc, "openid", "email")
+		answers := make([]response, 4)
+		var wg sync.WaitGroup
+		for i := range answers {
+			wg.Go(func() { answers[i] = b.answer(t, id, page, []string{"allow", "decline"}[i%2]) })
+		}
+		wg.Wait()
+		won := 0
+		for _, r := range answers {
+			if r.status == http.StatusSeeOther {
+				won++
+			}
+		}
+		records := e.count(t, `SELECT count(*) FROM audit_events WHERE action IN ('consent.given', 'consent.declined')`)
+		if won != 1 || records != round+1 {
+			t.Fatalf("round %d: %d answers accepted, %d recorded in all", round, won, records)
+		}
+	}
+}
+
+// TestGrantWithoutConsent: a Grant from when the Client was First-party
+// gives nothing more once it is not.
+func TestGrantWithoutConsent(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	b := e.browser(t)
+	tr := b.exchange(t, b.code(t, "openid email offline_access"))
+	e.thirdParty(t, "openid", "email", "offline_access")
+	if r := b.refresh(t, tr.RefreshToken); r.Error != "invalid_grant" {
+		t.Errorf("refresh = %+v", r)
+	}
+	if status, _, _ := b.userinfo(t, http.MethodGet, tr.AccessToken); status != http.StatusForbidden {
+		t.Errorf("userinfo = %d", status)
+	}
+}
+
 func TestWithdrawConsent(t *testing.T) {
 	e := newEnv(t, fastArgon2)
 	e.thirdParty(t, "openid", "email", "offline_access")
@@ -281,6 +325,9 @@ func TestWithdrawConsent(t *testing.T) {
 	}
 	if _, err := store.WithdrawConsent(context.Background(), key, by); !errors.Is(err, session.ErrNoConsent) {
 		t.Fatalf("second withdrawal = %v", err)
+	}
+	if status, body, _ := b.userinfo(t, http.MethodGet, tr.AccessToken); status != http.StatusForbidden || body["email"] != nil {
+		t.Errorf("userinfo after withdrawal = %d %v", status, body)
 	}
 	if r := b.refresh(t, tr.RefreshToken); r.Error != "invalid_grant" {
 		t.Errorf("refresh after withdrawal = %+v", r)

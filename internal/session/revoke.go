@@ -266,21 +266,36 @@ func RevokeClientGrants(ctx context.Context, tx pgx.Tx, tenantID, clientID uuid.
 		return nil, fmt.Errorf("session: revoke client grants: %w", err)
 	}
 	ids := make([]uuid.UUID, len(rows))
+	revoked := make([]grantRevoked, len(rows))
 	for i, g := range rows {
 		ids[i] = g.ID
-	}
-	if len(ids) == 0 {
-		return ids, nil
-	}
-	if _, err := q.RevokeGrantsRefreshTokens(ctx, ids); err != nil {
-		return nil, fmt.Errorf("session: revoke refresh tokens: %w", err)
-	}
-	for _, g := range rows {
-		if err := publishGrantRevoked(ctx, tx, grantRevoked{
+		revoked[i] = grantRevoked{
 			tenantID: tenantID, grantID: g.ID, accountID: g.AccountID, sessionID: g.SessionID, clientRowID: clientID, clientRef: clientRef, reason: reason,
-		}); err != nil {
-			return nil, err
 		}
 	}
+	if err := finishRevoke(ctx, tx, revoked); err != nil {
+		return nil, err
+	}
 	return ids, nil
+}
+
+// finishRevoke revokes the refresh tokens of Grants just revoked in tx and
+// publishes grant.revoked for each.
+func finishRevoke(ctx context.Context, tx pgx.Tx, grants []grantRevoked) error {
+	if len(grants) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, len(grants))
+	for i, g := range grants {
+		ids[i] = g.grantID
+	}
+	if _, err := dbgen.New(tx).RevokeGrantsRefreshTokens(ctx, ids); err != nil {
+		return fmt.Errorf("session: revoke refresh tokens: %w", err)
+	}
+	for _, g := range grants {
+		if err := publishGrantRevoked(ctx, tx, g); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -14,7 +14,6 @@ import (
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
-	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/session"
 )
 
@@ -76,20 +75,23 @@ func consentNeeded(ctx context.Context, tx pgx.Tx, c clients.Client, k session.C
 	return session.WithoutConsent(ctx, tx, k, ar.Scopes)
 }
 
+// consentCovers reports whether the Account's Consent, as it is now, covers
+// scopes given before; always for a First-party Client.
+func consentCovers(ctx context.Context, tx pgx.Tx, c clients.Client, accountID, tenantID uuid.UUID, scopes []string) (bool, error) {
+	if c.FirstParty {
+		return true, nil
+	}
+	missing, err := session.WithoutConsent(ctx, tx, consentKey(c, accountID, tenantID), scopes)
+	return len(missing) == 0, err
+}
+
 // waitingForConsent returns the request if it waits for Consent and was
 // authenticated with the browser's IAM Session; anything else is
 // ErrLoginRequestNotFound, as in waitingForTenant.
 func (p *Provider) waitingForConsent(ctx context.Context, id string, sessionID uuid.UUID) (consentPending, error) {
-	ar, err := p.storage.requests.get(ctx, id)
+	ar, accountID, err := p.waiting(ctx, id, sessionID, (*authRequest).waitingForConsent)
 	if err != nil {
-		return consentPending{}, loginGone(err)
-	}
-	if !ar.waitingForConsent() || sessionID == uuid.Nil || ar.SessionID != sessionID {
-		return consentPending{}, ErrLoginRequestNotFound
-	}
-	accountID, err := identity.ParseSubject(ar.Subject)
-	if err != nil {
-		return consentPending{}, fmt.Errorf("oidcprovider: auth request subject: %w", err)
+		return consentPending{}, err
 	}
 	c, err := p.storage.registry.Get(ctx, ar.ClientID)
 	if err != nil {
@@ -155,13 +157,17 @@ func (p *Provider) Consent(ctx context.Context, id string, sessionID uuid.UUID, 
 // GiveConsent records that the user agreed to the scopes the page showed
 // and continues at the callback. If more is asked by now (the Consent was
 // withdrawn meanwhile), or the Tenant is no longer eligible, nothing is
-// recorded: ErrConsentChanged.
+// recorded: ErrConsentChanged. The answer is claimed on the request before
+// it is recorded, so of two at once (a double click, Allow and Decline)
+// only one counts.
 func (p *Provider) GiveConsent(ctx context.Context, id string, sessionID uuid.UUID, shown []string, actor audit.Actor) (Next, error) {
 	w, err := p.waitingForConsent(ctx, id, sessionID)
 	if err != nil {
 		return Next{}, err
 	}
 	actor.Type, actor.ID = audit.ActorAccount, &w.key.AccountID
+	var next Next
+	claimed := false
 	err = p.storage.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		_, err := findEligible(ctx, tx, w.key.AccountID, w.client.ID, w.key.TenantID, w.client.OwnerTenantID)
 		if errors.Is(err, errNotEligible) {
@@ -171,21 +177,31 @@ func (p *Provider) GiveConsent(ctx context.Context, id string, sessionID uuid.UU
 			return err
 		}
 		needed, err := consentNeeded(ctx, tx, w.client, w.key, w.ar)
-		if err != nil || len(needed) == 0 {
+		if err != nil {
 			return err
 		}
 		if slices.ContainsFunc(needed, func(sc string) bool { return !slices.Contains(shown, sc) }) {
 			return ErrConsentChanged
 		}
+		if next, err = p.consented(ctx, w.ar.ID); err != nil {
+			return err
+		}
+		claimed = true
+		if len(needed) == 0 {
+			return nil
+		}
 		return session.GiveConsent(ctx, tx, w.key, needed, actor)
 	})
-	if errors.Is(err, ErrConsentChanged) {
-		return Next{}, err
-	}
 	if err != nil {
+		if claimed {
+			// As in ChooseTenant: no code yet, so the request can still end.
+			if _, abErr := p.storage.requests.abandon(ctx, w.ar.ID, func(*authRequest) bool { return false }); abErr != nil {
+				slog.ErrorContext(ctx, "end request after failed record", "err", abErr)
+			}
+		}
 		return Next{}, fmt.Errorf("oidcprovider: give consent: %w", err)
 	}
-	return p.consented(ctx, w.ar.ID)
+	return next, nil
 }
 
 // DeclineConsent ends the request: the Client gets access_denied. A Consent
@@ -203,10 +219,14 @@ func (p *Provider) DeclineConsent(ctx context.Context, id string, sessionID uuid
 	// Client must not depend on it.
 	actor.Type, actor.ID = audit.ActorAccount, &w.key.AccountID
 	if err := p.storage.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		_, err := audit.AppendBy(ctx, tx, actor, audit.Event{
+		needed, err := consentNeeded(ctx, tx, w.client, w.key, w.ar)
+		if err != nil {
+			return err
+		}
+		_, err = audit.AppendBy(ctx, tx, actor, audit.Event{
 			TenantID: &w.key.TenantID, Action: actionConsentDeclined, TargetType: "client", TargetID: &w.client.ID,
 			SubjectAccountID: &w.key.AccountID, Result: audit.Failure,
-			Details: map[string]any{"client_id": w.client.ClientID, "scopes": w.ar.Scopes},
+			Details: map[string]any{"client_id": w.client.ClientID, "scopes": needed},
 		})
 		return err
 	}); err != nil {

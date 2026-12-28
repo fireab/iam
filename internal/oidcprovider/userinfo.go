@@ -172,7 +172,8 @@ func (s *Storage) verifyAccessToken(ctx context.Context, raw, issuer string) (*a
 // scopes allow (OIDC Core §5.4): the profile fields of the profile, email
 // and phone scopes, and the Client's Claim Mapping. Mapped claims come from
 // the Membership as it is now; once the Member may not enter the Tenant
-// with the Client any more, there are none.
+// with the Client any more, there are none. A Third-party Client gets no
+// answer once the Account withdrew its Consent.
 func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserInfo, _, subject, _ string) error {
 	c, ok := ctx.Value(accessClaimsKey{}).(*accessClaims)
 	if !ok || c.Subject != subject {
@@ -194,8 +195,12 @@ func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserI
 	var acc identity.Account
 	var profile map[string]any
 	var member memberClaims
+	consented := false
 	err = s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		var err error
+		if consented, err = consentCovers(ctx, tx, client, accountID, tenantID, scopes); err != nil || !consented {
+			return err
+		}
 		if acc, profile, err = readProfile(ctx, tx, accountID); err != nil {
 			return err
 		}
@@ -211,7 +216,7 @@ func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserI
 	if err != nil {
 		return serverError(ctx, "userinfo", err)
 	}
-	if acc.Status != identity.StatusActive {
+	if !consented || acc.Status != identity.StatusActive {
 		return oidc.ErrAccessDenied()
 	}
 	userinfo.Subject = subject

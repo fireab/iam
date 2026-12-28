@@ -326,7 +326,8 @@ paths:
         and has no code yet, a code is issued (one per request, 60 s,
         stored as `code:{sha256}`) and the browser is redirected to the
         Client. A request that is not authenticated, has no Active Tenant
-        yet, already has a code, or expired gets an error instead.
+        yet, still waits for the Step-up or for Consent, already has a code,
+        or expired gets an error instead.
       x-status: implemented
       security: []
       parameters:
@@ -368,7 +369,8 @@ paths:
         `security.refresh_reuse_detected` (docs/04 F5). Every token is bound
         to one Grant (IAM Session, Client, Tenant). A refresh re-checks that
         the Membership is active, the Tenant active and the Client owned by
-        or enabled for the Tenant; otherwise `invalid_grant`, and the refresh
+        or enabled for the Tenant, and that a Third-party Client still has
+        the Account's Consent; otherwise `invalid_grant`, and the refresh
         token is left as it was. A `tenant` parameter is ignored: a refresh
         never changes Tenant. Access tokens are JWTs
         with `typ: at+jwt` (RFC 9068), lasting the effective policy's
@@ -480,7 +482,8 @@ paths:
         without one is refused). The claims of the Client's Claim Mapping
         that go to userinfo follow under their own names while their scope
         is in effect, with the Member's current values; there are none once
-        the Member may not enter the Tenant with the Client.
+        the Member may not enter the Tenant with the Client. A Third-party
+        Client gets 403 once the Account withdrew its Consent.
       x-status: implemented
       security:
         - bearer: []

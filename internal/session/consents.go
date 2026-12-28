@@ -21,11 +21,11 @@ const (
 	actionConsentWithdrawn = "consent.withdrawn"
 )
 
-// ReasonConsentWithdrawn: the Account withdrew its Consent, so its Grants
-// for that Client in that Tenant ended.
+// ReasonConsentWithdrawn is why an Account's Grants for a Client in a Tenant
+// ended when it withdrew its Consent.
 const ReasonConsentWithdrawn = "consent_withdrawn"
 
-// ErrNoConsent: the Account has no Consent for the Client in the Tenant, or
+// ErrNoConsent means the Account has no Consent for the Client in the Tenant, or
 // (Authorize) none that covers the scopes.
 var ErrNoConsent = errors.New("session: the account has not consented")
 
@@ -33,7 +33,7 @@ var ErrNoConsent = errors.New("session: the account has not consented")
 type ConsentKey struct {
 	AccountID uuid.UUID
 	ClientID  uuid.UUID // the Client's row ID
-	ClientRef string    // the public client_id, for audit details and events
+	ClientRef string    // its public client_id, for audit details and events
 	TenantID  uuid.UUID
 }
 
@@ -102,20 +102,15 @@ func (s *Store) WithdrawConsent(ctx context.Context, k ConsentKey, by audit.Acto
 			return fmt.Errorf("session: revoke grants: %w", err)
 		}
 		n = len(rows)
-		ids := make([]uuid.UUID, n)
+		revoked := make([]grantRevoked, n)
 		for i, g := range rows {
-			ids[i] = g.ID
-		}
-		if _, err := q.RevokeGrantsRefreshTokens(ctx, ids); err != nil {
-			return fmt.Errorf("session: revoke refresh tokens: %w", err)
-		}
-		for _, g := range rows {
-			if err := publishGrantRevoked(ctx, tx, grantRevoked{
+			revoked[i] = grantRevoked{
 				tenantID: k.TenantID, grantID: g.ID, accountID: k.AccountID, sessionID: g.SessionID,
 				clientRowID: k.ClientID, clientRef: k.ClientRef, reason: ReasonConsentWithdrawn,
-			}); err != nil {
-				return err
 			}
+		}
+		if err := finishRevoke(ctx, tx, revoked); err != nil {
+			return err
 		}
 		return consentChanged(ctx, tx, k, actionConsentWithdrawn, by, map[string]any{"client_id": k.ClientRef, "scopes": scopes, "grants": n})
 	})

@@ -107,16 +107,9 @@ func (p *Provider) tenantSet(ctx context.Context, id string, tenantID uuid.UUID,
 // after each step the login UI calls it to learn the next one. A request
 // of another session, or not waiting, is ErrLoginRequestNotFound.
 func (p *Provider) StepUp(ctx context.Context, id string, sessionID uuid.UUID) (StepUp, error) {
-	ar, err := p.storage.requests.get(ctx, id)
+	ar, accountID, err := p.waiting(ctx, id, sessionID, (*authRequest).waitingForStepUp)
 	if err != nil {
-		return StepUp{}, loginGone(err)
-	}
-	if !ar.waitingForStepUp() || sessionID == uuid.Nil || ar.SessionID != sessionID {
-		return StepUp{}, ErrLoginRequestNotFound
-	}
-	accountID, err := identity.ParseSubject(ar.Subject)
-	if err != nil {
-		return StepUp{}, fmt.Errorf("oidcprovider: auth request subject: %w", err)
+		return StepUp{}, err
 	}
 	sess, err := p.storage.sessions.Get(ctx, sessionID)
 	if errors.Is(err, session.ErrNotFound) {

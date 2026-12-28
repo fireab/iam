@@ -108,7 +108,7 @@ sequenceDiagram
   RP2->>IAM: token exchange → tokens
 ```
 
-If the policy is not satisfied (for example App 2 has `reauth.max_age = 15m`), it falls back to the F1 credential prompt or F2.
+If the policy is not satisfied (for example App 2 has `reauth.max_age = 15m`), it falls back to the F1 credential prompt or F2. If App 2 is a Third-party Client asking for a scope the Account has not agreed to there, the Consent page comes first (F1).
 
 ---
 

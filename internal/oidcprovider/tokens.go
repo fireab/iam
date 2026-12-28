@@ -124,7 +124,8 @@ func (s *Storage) TokenRequestByRefreshToken(ctx context.Context, rt string) (op
 }
 
 // refreshCheck is the F5 re-check of a refresh token's Grant: Membership
-// active, Tenant active, Client owned by or enabled for the Tenant. It runs
+// active, Tenant active, Client owned by or enabled for the Tenant, and for
+// a Third-party Client a Consent that covers the Grant's scopes. It runs
 // inside the rotation, after replay detection (a replayed token still
 // revokes everything) and before the token is marked used (a refusal
 // changes nothing). It records what the tokens say about the Member now and
@@ -133,6 +134,9 @@ func (s *Storage) TokenRequestByRefreshToken(ctx context.Context, rt string) (op
 // Reading them here, a failure leaves the refresh token usable.
 func refreshCheck(r *refreshRequest, c clients.Client) session.RotateCheck {
 	return func(ctx context.Context, tx pgx.Tx, info session.RefreshInfo) (bool, error) {
+		if ok, err := consentCovers(ctx, tx, c, info.AccountID, info.TenantID, info.Scopes); err != nil || !ok {
+			return false, err
+		}
 		member, scopes, err := resolveMember(ctx, tx, c, info.TenantID, info.AccountID, r.scopes)
 		if errors.Is(err, errNotEligible) {
 			return false, nil
