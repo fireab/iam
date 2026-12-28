@@ -221,23 +221,10 @@ var errNotEligible = errors.New("oidcprovider: tenant not eligible")
 // notEligibleText is the invalid_grant description of errNotEligible.
 const notEligibleText = "the account can no longer use this client in the tenant"
 
-// eligibleTenant checks, at the code exchange, that the Account may still
-// enter the Tenant with the Client: a Membership suspended or a Client
-// disabled for the Tenant since the login gives errNotEligible. It returns
-// the Tenant (for the ID token's slug). A refresh does the same inside its
-// rotation (Storage.refreshCheck).
-func (s *Storage) eligibleTenant(ctx context.Context, accountID, clientID, tenantID uuid.UUID, ownerTenantID *uuid.UUID) (tenancy.Tenant, error) {
-	var t tenancy.Tenant
-	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		var err error
-		t, err = findEligible(ctx, tx, accountID, clientID, tenantID, ownerTenantID)
-		return err
-	})
-	return t, err
-}
-
 // findEligible returns the Tenant among the Account's eligible ones for the
-// Client, or errNotEligible.
+// Client, or errNotEligible: a Membership suspended or a Client disabled
+// for the Tenant since the login. The code exchange, a refresh (inside its
+// rotation) and introspection all check it. tx is account-scoped, or scoped to tenantID.
 func findEligible(ctx context.Context, tx pgx.Tx, accountID, clientID, tenantID uuid.UUID, ownerTenantID *uuid.UUID) (tenancy.Tenant, error) {
 	eligible, err := tenancy.EligibleTenants(ctx, tx, accountID, clientID, ownerTenantID)
 	if err != nil {

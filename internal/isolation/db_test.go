@@ -18,6 +18,7 @@ import (
 // tenant table's row can point at.
 type tenantRows struct {
 	id, account, session, client, grant uuid.UUID
+	membership, role, permission        uuid.UUID // the Role and Permission are of client
 }
 
 // world is the fixture: Tenants A and B, each with an Account that is a
@@ -29,6 +30,8 @@ type world struct {
 	a, b     tenantRows
 	platform uuid.UUID
 	both     uuid.UUID // the Account in both Tenants
+	// The Platform Client's Role and Permission.
+	platformRole, platformPermission uuid.UUID
 }
 
 // tableCase is the isolation case of one tenant table. column names the
@@ -118,6 +121,33 @@ var cases = map[string]tableCase{
 			return `INSERT INTO client_policies (client_id, tenant_id) VALUES ($1, NULL)
 				ON CONFLICT ON CONSTRAINT client_policies_client_tenant DO UPDATE SET version = client_policies.version + 1`, []any{w.platform}
 		}},
+	"permissions": {column: "tenant_id", shared: "tenant_id IS NULL",
+		insert: func(t tenantRows) (string, []any) {
+			return `INSERT INTO permissions (id, client_id, tenant_id, name) VALUES ($1, $2, $3, $4)`, []any{uuid.New(), t.client, t.id, uuid.NewString()}
+		},
+		insertShared: func(w world) (string, []any) {
+			return `INSERT INTO permissions (id, client_id, name) VALUES ($1, $2, $3)`, []any{uuid.New(), w.platform, uuid.NewString()}
+		}},
+	"roles": {column: "tenant_id", shared: "tenant_id IS NULL",
+		insert: func(t tenantRows) (string, []any) {
+			return `INSERT INTO roles (id, client_id, tenant_id, name) VALUES ($1, $2, $3, $4)`, []any{uuid.New(), t.client, t.id, uuid.NewString()}
+		},
+		insertShared: func(w world) (string, []any) {
+			return `INSERT INTO roles (id, client_id, name) VALUES ($1, $2, $3)`, []any{uuid.New(), w.platform, uuid.NewString()}
+		}},
+	"role_permissions": {column: "tenant_id", shared: "tenant_id IS NULL",
+		insert: func(t tenantRows) (string, []any) {
+			return `INSERT INTO role_permissions (role_id, permission_id, client_id, tenant_id) VALUES ($1, $2, $3, $4)
+				ON CONFLICT (role_id, permission_id) DO UPDATE SET tenant_id = EXCLUDED.tenant_id`, []any{t.role, t.permission, t.client, t.id}
+		},
+		insertShared: func(w world) (string, []any) {
+			return `INSERT INTO role_permissions (role_id, permission_id, client_id) VALUES ($1, $2, $3)
+				ON CONFLICT (role_id, permission_id) DO UPDATE SET tenant_id = NULL`, []any{w.platformRole, w.platformPermission, w.platform}
+		}},
+	"membership_roles": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		return `INSERT INTO membership_roles (membership_id, role_id, tenant_id) VALUES ($1, $2, $3)
+			ON CONFLICT (membership_id, role_id) DO UPDATE SET assigned_at = now()`, []any{t.membership, t.role, t.id}
+	}},
 	"audit_events": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
 		id := uuid.New()
 		return `INSERT INTO audit_events (id, occurred_at, chain_key, seq, tenant_id, actor_type, action, result, prev_hash, hash)
@@ -143,19 +173,25 @@ func newWorld(t *testing.T) world {
 		}
 	}
 	exec(`INSERT INTO clients (id, client_id, owner, type, name, token_endpoint_auth) VALUES ($1, 'platform-app', 'platform', 'public', 'Platform', 'none')`, w.platform)
+	w.platformRole, w.platformPermission = uuid.New(), uuid.New()
+	exec(`INSERT INTO roles (id, client_id, name) VALUES ($1, $2, 'base')`, w.platformRole, w.platform)
+	exec(`INSERT INTO permissions (id, client_id, name) VALUES ($1, $2, 'base:read')`, w.platformPermission, w.platform)
 	w.both = uuid.New()
 	bothSession := uuid.New()
 	exec(`INSERT INTO accounts (id, status) VALUES ($1, 'active')`, w.both)
 	exec(`INSERT INTO iam_sessions (id, token_hash, account_id, auth_time, amr, acr, idle_expires_at, expires_at)
 		VALUES ($1, $2, $3, now(), '{pwd}', 'urn:iam:acr:pwd', now() + interval '1h', now() + interval '1d')`, bothSession, hash32(bothSession), w.both)
 	for _, r := range []*tenantRows{&w.a, &w.b} {
-		*r = tenantRows{id: uuid.New(), account: uuid.New(), session: uuid.New(), client: uuid.New(), grant: uuid.New()}
+		*r = tenantRows{id: uuid.New(), account: uuid.New(), session: uuid.New(), client: uuid.New(), grant: uuid.New(),
+			membership: uuid.New(), role: uuid.New(), permission: uuid.New()}
 		exec(`INSERT INTO tenants (id, slug, name) VALUES ($1, $2, 'T')`, r.id, "t-"+r.id.String()[:8])
 		exec(`INSERT INTO tenant_policies (tenant_id) VALUES ($1)`, r.id)
 		exec(`INSERT INTO accounts (id, status) VALUES ($1, 'active')`, r.account)
-		exec(`INSERT INTO memberships (id, tenant_id, account_id, added_via) VALUES ($1, $2, $3, 'seed')`, uuid.New(), r.id, r.account)
+		exec(`INSERT INTO memberships (id, tenant_id, account_id, added_via) VALUES ($1, $2, $3, 'seed')`, r.membership, r.id, r.account)
 		exec(`INSERT INTO clients (id, client_id, owner, owner_tenant_id, type, name, token_endpoint_auth)
 			VALUES ($1, $2, 'tenant', $3, 'public', 'App', 'none')`, r.client, "app-"+r.id.String()[:8], r.id)
+		exec(`INSERT INTO roles (id, client_id, tenant_id, name) VALUES ($1, $2, $3, 'base')`, r.role, r.client, r.id)
+		exec(`INSERT INTO permissions (id, client_id, tenant_id, name) VALUES ($1, $2, $3, 'base:read')`, r.permission, r.client, r.id)
 		exec(`INSERT INTO tenant_client_enablements (tenant_id, client_id) VALUES ($1, $2)`, r.id, w.platform)
 		exec(`INSERT INTO iam_sessions (id, token_hash, account_id, auth_time, amr, acr, idle_expires_at, expires_at)
 			VALUES ($1, $2, $3, now(), '{pwd}', 'urn:iam:acr:pwd', now() + interval '1h', now() + interval '1d')`, r.session, hash32(r.session), r.account)

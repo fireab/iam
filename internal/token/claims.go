@@ -79,15 +79,28 @@ func ParseTenantClaim(claim string) (id uuid.UUID, ok bool) {
 	return id, err == nil && TenantClaim(id) == claim
 }
 
+// Authority is what a Member may do at one audience: the roles and
+// permissions claims (docs/03 §6, §7).
+type Authority struct {
+	Roles       []string
+	Permissions []string
+}
+
 // AccessTokenClaims are the access token claims beyond the registered ones
 // the provider sets (iss, sub, aud, exp, iat, nbf, jti, client_id): scope
-// (RFC 9068 §2.2.3), tenant_id, sid, and the RFC 9068 §2.2.1
-// authentication claims. Without a Tenant it returns ErrNoTenant.
-func AccessTokenClaims(sc SessionClaims, scopes []string) (map[string]any, error) {
+// (RFC 9068 §2.2.3), tenant_id, sid, the RFC 9068 §2.2.1 authentication
+// claims and, when authority is set (the roles scope), roles and
+// permissions, [] when the Member has none. Without a Tenant it returns
+// ErrNoTenant.
+func AccessTokenClaims(sc SessionClaims, scopes []string, authority *Authority) (map[string]any, error) {
 	if sc.TenantID == uuid.Nil {
 		return nil, ErrNoTenant
 	}
 	claims := map[string]any{"scope": strings.Join(scopes, " ")}
+	if authority != nil {
+		claims["roles"] = append([]string{}, authority.Roles...)
+		claims["permissions"] = append([]string{}, authority.Permissions...)
+	}
 	addSession(claims, sc, true)
 	return claims, nil
 }

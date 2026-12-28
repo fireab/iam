@@ -247,6 +247,41 @@ func (q *Queries) ListEligibleTenants(ctx context.Context, arg ListEligibleTenan
 	return items, nil
 }
 
+const listMembershipRoleNames = `-- name: ListMembershipRoleNames :many
+SELECT (c.client_id || '/' || r.name)::text AS role
+FROM membership_roles mr
+JOIN roles r ON r.id = mr.role_id
+JOIN clients c ON c.id = r.client_id
+WHERE mr.membership_id = $1 AND mr.tenant_id = $2
+ORDER BY 1
+`
+
+type ListMembershipRoleNamesParams struct {
+	MembershipID uuid.UUID
+	TenantID     uuid.UUID
+}
+
+// Every Role a Membership holds, as client_id/role.
+func (q *Queries) ListMembershipRoleNames(ctx context.Context, arg ListMembershipRoleNamesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listMembershipRoleNames, arg.MembershipID, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var role string
+		if err := rows.Scan(&role); err != nil {
+			return nil, err
+		}
+		items = append(items, role)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTenantMembers = `-- name: ListTenantMembers :many
 SELECT m.id AS membership_id, m.status AS membership_status, m.created_at AS member_since,
        a.id AS account_id, a.status AS account_status, a.display_name,
@@ -305,6 +340,24 @@ func (q *Queries) ListTenantMembers(ctx context.Context, arg ListTenantMembersPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockMembership = `-- name: LockMembership :one
+SELECT id FROM memberships WHERE tenant_id = $1 AND account_id = $2 FOR UPDATE
+`
+
+type LockMembershipParams struct {
+	TenantID  uuid.UUID
+	AccountID uuid.UUID
+}
+
+// Holds off Role assignments (they lock the row FOR KEY SHARE) until the
+// Membership is gone.
+func (q *Queries) LockMembership(ctx context.Context, arg LockMembershipParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockMembership, arg.TenantID, arg.AccountID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const setLastUsedTenant = `-- name: SetLastUsedTenant :exec

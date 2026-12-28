@@ -17,6 +17,8 @@ type Querier interface {
 	AddVerifiedIdentifier(ctx context.Context, arg AddVerifiedIdentifierParams) (IamSession, error)
 	// Takes an advisory lock for the rest of the transaction (keys: db/locks.go).
 	AdvisoryXactLock(ctx context.Context, arg AdvisoryXactLockParams) error
+	// No row when the Membership holds the Role already.
+	AssignRole(ctx context.Context, arg AssignRoleParams) (int64, error)
 	// Due, undelivered events, locked for this transaction. SKIP LOCKED lets
 	// several workers claim disjoint batches.
 	ClaimOutboxEvents(ctx context.Context, batchSize int32) ([]ClaimOutboxEventsRow, error)
@@ -40,6 +42,8 @@ type Querier interface {
 	// (or confirming) drops the others.
 	DeletePendingTOTP(ctx context.Context, accountID uuid.UUID) error
 	DeleteRecoveryCodes(ctx context.Context, accountID uuid.UUID) error
+	// Takes from the Role every Permission not in keep.
+	DeleteRolePermissionsExcept(ctx context.Context, arg DeleteRolePermissionsExceptParams) (int64, error)
 	DeleteSMSFactor(ctx context.Context, accountID uuid.UUID) (int64, error)
 	DeleteTOTP(ctx context.Context, arg DeleteTOTPParams) (int64, error)
 	// No row when the Account does not exist or is already disabled.
@@ -60,6 +64,9 @@ type Querier interface {
 	GetActiveSession(ctx context.Context, id uuid.UUID) (IamSession, error)
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash []byte) (IamSession, error)
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
+	// A Role as seen from the Tenant: its own Clients' Roles and the Platform
+	// Clients' (RLS shows no others in tenant scope).
+	GetAssignableRole(ctx context.Context, arg GetAssignableRoleParams) (GetAssignableRoleRow, error)
 	GetAuditChainHead(ctx context.Context, chainKey string) (GetAuditChainHeadRow, error)
 	GetClient(ctx context.Context, clientID string) (Client, error)
 	GetClientByID(ctx context.Context, id uuid.UUID) (Client, error)
@@ -120,8 +127,13 @@ type Querier interface {
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) error
 	// No row for a credential that is registered already, by any Account.
 	InsertPasskey(ctx context.Context, arg InsertPasskeyParams) (int64, error)
+	// No row when the Client declares it already.
+	InsertPermission(ctx context.Context, arg InsertPermissionParams) (Permission, error)
 	InsertRecoveryCode(ctx context.Context, arg InsertRecoveryCodeParams) error
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) error
+	// No row when the Client has a Role of that name.
+	InsertRole(ctx context.Context, arg InsertRoleParams) (Role, error)
+	InsertRolePermission(ctx context.Context, arg InsertRolePermissionParams) (int64, error)
 	InsertSession(ctx context.Context, arg InsertSessionParams) (IamSession, error)
 	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) error
 	InsertTOTP(ctx context.Context, arg InsertTOTPParams) error
@@ -145,13 +157,21 @@ type Querier interface {
 	// when the Tenant Policy changes.
 	ListClientPoliciesInTenant(ctx context.Context, tenantID uuid.NullUUID) ([]ListClientPoliciesInTenantRow, error)
 	ListClientRedirectURIs(ctx context.Context, clientID uuid.UUID) ([]string, error)
+	// A Client's Roles as seen from the Tenant.
+	ListClientRoles(ctx context.Context, arg ListClientRolesParams) ([]ListClientRolesRow, error)
 	ListConfirmedTOTP(ctx context.Context, accountID uuid.UUID) ([]TotpCredential, error)
 	// The Tenants an Account may sign in to with a Client (Active Tenant
 	// resolution, docs/03 §5): active Membership in an active Tenant, and the
 	// Client is the Tenant's own (Tenant Client) or enabled there (Platform
 	// Client). Account scope.
 	ListEligibleTenants(ctx context.Context, arg ListEligibleTenantsParams) ([]ListEligibleTenantsRow, error)
+	// The Roles an active Member holds in the Tenant for one audience Client,
+	// with each Role's Permissions (the roles and permissions claims).
+	ListMemberRoles(ctx context.Context, arg ListMemberRolesParams) ([]ListMemberRolesRow, error)
+	// Every Role a Membership holds, as client_id/role.
+	ListMembershipRoleNames(ctx context.Context, arg ListMembershipRoleNamesParams) ([]string, error)
 	ListPasskeys(ctx context.Context, accountID uuid.UUID) ([]WebauthnCredential, error)
+	ListPermissionsByName(ctx context.Context, arg ListPermissionsByNameParams) ([]ListPermissionsByNameRow, error)
 	// Every Platform Client that is enabled globally, with its enablement in
 	// the Tenant (false when it has no row there).
 	ListPlatformClients(ctx context.Context, tenantID uuid.UUID) ([]ListPlatformClientsRow, error)
@@ -181,12 +201,19 @@ type Querier interface {
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
+	// Holds off Role assignments (they lock the row FOR KEY SHARE) until the
+	// Membership is gone.
+	LockMembership(ctx context.Context, arg LockMembershipParams) (uuid.UUID, error)
+	// Locked against removal until the assignment is written.
+	LockMembershipAccount(ctx context.Context, arg LockMembershipAccountParams) (uuid.UUID, error)
 	// By the authenticator's ID; locked, so parallel uses compare their
 	// counters one after the other.
 	LockPasskey(ctx context.Context, credentialID []byte) (WebauthnCredential, error)
 	// When the password was set, held until the transaction ends: a change
 	// waits for it, or is seen by it.
 	LockPasswordSetAt(ctx context.Context, accountID uuid.UUID) (pgtype.Timestamptz, error)
+	// Serialises changes of one Role's Permissions.
+	LockRole(ctx context.Context, arg LockRoleParams) (Role, error)
 	// Serialises Grant creation for one Account in one Tenant (F11), so two
 	// devices signing in at once cannot both pass the session limit.
 	LockSessionLimit(ctx context.Context, lockKey string) error
@@ -258,6 +285,7 @@ type Querier interface {
 	TouchSession(ctx context.Context, arg TouchSessionParams) (IamSession, error)
 	// Non-blocking advisory lock for the rest of the transaction (keys: db/locks.go).
 	TryAdvisoryXactLock(ctx context.Context, arg TryAdvisoryXactLockParams) (bool, error)
+	UnassignRole(ctx context.Context, arg UnassignRoleParams) (int64, error)
 	// MFA reset: a lost phone must not stay the only one codes go to, so the
 	// Account's phones are to be confirmed again. Not when a phone is its only
 	// way to sign in.

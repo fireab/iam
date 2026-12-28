@@ -39,7 +39,7 @@ The guard fails as soon as a migration adds a table with a `tenant_id` column, a
 1. Make sure the table has row-level security. `internal/platform/db/rls_guard_test.go` checks this.
 2. Add an entry to `cases` in `db_test.go`:
    - `column`: the Tenant column, usually `tenant_id`.
-   - `insert(t)`: returns an `INSERT` that adds a new row belonging to Tenant `t`. It may only refer to rows of `t` in the fixture: `t.id`, `t.account`, `t.session`, `t.client` and `t.grant`.
+   - `insert(t)`: returns an `INSERT` that adds a new row belonging to Tenant `t`. It may only refer to rows of `t` in the fixture: `t.id`, `t.account`, `t.session`, `t.client`, `t.grant`, `t.membership`, `t.role` and `t.permission`.
    The suite runs `insert(B)` and `insert(A)` as the owner to fill the fixture. In A's scope it expects `insert(B)` to be refused and `insert(A)` to succeed. That second check is the positive control: it proves a refusal isn't just a broken statement.
 3. If the row needs a parent the fixture doesn't have yet, add it to `tenantRows` and `newWorld`.
 4. If the table has platform-wide rows that every Tenant may read (like `client_policies` without a Tenant), set `shared` to the SQL condition of those rows and `insertShared` to a statement adding one. The suite checks that A can read them but can't update, delete or add them, and that they stay invisible without a scope.

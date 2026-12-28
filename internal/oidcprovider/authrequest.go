@@ -18,6 +18,7 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/session"
+	"github.com/fireab/iam/internal/token"
 )
 
 // Errors of the authRequest store.
@@ -75,6 +76,8 @@ type authRequest struct {
 	// tenantSlug is set by the code exchange's eligibility check, for the
 	// ID token's tenant claim; it is not stored.
 	tenantSlug string
+	// authority is read with it, when the roles scope was granted.
+	authority *token.Authority
 
 	// CodeIssued is set when the callback issues the code: one code per
 	// request, so a replayed callback cannot mint a second one.

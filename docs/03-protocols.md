@@ -120,10 +120,12 @@ Details (decided in 123ru7v3k75):
 | `email` | `email`, `email_verified` (the primary email Identifier) |
 | `phone` | `phone_number` (E.164), `phone_number_verified` (the primary phone Identifier) |
 | `offline_access` | A refresh token |
-| `roles` | `roles`, `permissions` for the requested audience |
+| `roles` | `roles`, `permissions` for the requested audience, in the access token and the introspection answer |
 | `tenant:attributes` | Tenant Attributes mapped by the Client's Claim Mapping |
 | custom (`inventory:read`, ...) | API Permissions; included only if the Member holds them |
 | Management API: `users:read`, `users:create`, `users:update`, `memberships:manage`, `roles:assign`, `sessions:revoke`, `attributes:write`, `clients:manage`, `policy:manage`, `branding:manage`, `audit:read`, `webhooks:manage` | Service Clients only (see [07](07-management-api.md)) |
+
+**Roles and Permissions** (decided in 123ru7v3cje): with the `roles` scope (the Client must be registered for it) the access token carries the names of the Roles the Member holds in the Active Tenant for the audience Client, and the Permissions they bundle. Both are sorted lists, `[]` when there are none; Roles of other Clients are never included. The audience is the requesting Client until `resource` arrives. They are read at the code exchange and again at every refresh, so a change shows at the next refresh; on a refresh the read is part of the rotation's transaction, so a failed read leaves the refresh token usable. Userinfo and the ID token do not carry them (Claim Mapping can place them there, 123ru7v3cjg).
 
 Scoped claims are served by `/oidc/userinfo`, not put in the ID token (the ID token has `sub`, `sid` and the login facts). Userinfo accepts only our access tokens (`typ: at+jwt`, 30 s clock leeway) whose `aud` contains their own `client_id` or the issuer, with a `sid` whose IAM Session is not revoked and an enabled Client. Responses are `no-store`.
 
@@ -211,7 +213,8 @@ Implementation notes (M1): `aud` is the `client_id` until `resource` arrives; th
   - `active` is true while the token is one of our unexpired access tokens with the caller in its `aud`, its Grant and IAM Session are not revoked, and its Account is active and may still enter the Tenant with its Client (Membership and Tenant active, Client enabled there). The answer then carries `scope`, `client_id`, `token_type`, `exp`, `iat`, `sub`, `aud`, `iss`, `jti`, `tenant_id` and `sid`. Any other token, refresh tokens included, is `{"active": false}` and nothing else.
   - **No cache.** The state is read from PostgreSQL on every call. Several revocations run inside their caller's transaction, so a cached "active" could outlive one. Authenticating the caller reads PostgreSQL anyway, so a cache would save little (docs/02 §4 target: p99 < 20 ms, checked by `make perf`). A failure to read the state is a `500`, never an answer.
   - **Renewed Grants.** A new sign-in can renew a revoked Grant (above). `grants.renewed_at` records when: tokens issued before it stay inactive. `iat` has whole seconds, so a token issued, revoked and followed by a renewal within the same second is not told apart; app hosts must keep their clocks in sync (NTP), as the comparison is between their clocks.
-  - The IAM Session's idle and absolute timeouts do not count: with `offline_access`, tokens outlive the browser session (docs/04 F5). `roles` and `permissions` join the answer with M4, when tokens carry them.
+  - The IAM Session's idle and absolute timeouts do not count: with `offline_access`, tokens outlive the browser session (docs/04 F5).
+  - With the `roles` scope the answer also has `roles` and `permissions`: what the Member holds now for the calling Client, not what the token was issued with (123ru7v3cje).
 
 ## 9. Webhooks
 
