@@ -592,6 +592,8 @@ paths:
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
 
+        The `RateLimit-*` headers and `429` come with 123ru7v3k7j.
+
         Errors of its own:
 
         - `409 already_member`: the person is already a Member of this Tenant, or invited.

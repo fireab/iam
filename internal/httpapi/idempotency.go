@@ -27,6 +27,7 @@ const (
 	// holds its key. Longer than the server lets one run.
 	idempotencyLease = time.Minute
 	idempotencyKept  = 24 * time.Hour
+	storeTimeout     = 10 * time.Second
 )
 
 // Idempotency keeps the answers of POSTs by their Idempotency-Key (docs/07 §1).
@@ -85,8 +86,7 @@ func (h *handler) idempotent(next http.Handler) http.Handler {
 			return
 		}
 		// The outcome is stored even if the caller hangs up or next panics.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
-		defer cancel()
+		ctx := context.WithoutCancel(r.Context())
 		done := false
 		defer func() {
 			if !done {
@@ -200,6 +200,8 @@ func (i *Idempotency) claim(ctx context.Context, caller, key string, request []b
 }
 
 func (c *claim) keep(ctx context.Context, a answer) error {
+	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
 	plain, err := json.Marshal(a)
 	if err != nil {
 		return err
@@ -217,6 +219,8 @@ func (c *claim) keep(ctx context.Context, a answer) error {
 }
 
 func (c *claim) release(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+	defer cancel()
 	if err := c.store.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		return dbgen.New(tx).ReleaseIdempotencyKey(ctx, dbgen.ReleaseIdempotencyKeyParams{Caller: c.caller, Key: c.key, RequestMac: c.mac})
 	}); err != nil {

@@ -18,8 +18,13 @@ FROM invitations i
 JOIN memberships m ON m.id = i.membership_id
 JOIN accounts a ON a.id = m.account_id
 JOIN tenants t ON t.id = i.tenant_id
-WHERE i.id = $1 AND i.status = 'pending' AND i.expires_at > now() AND t.status = 'active'
+WHERE i.id = $1 AND i.tenant_id = $2 AND i.status = 'pending' AND i.expires_at > now() AND t.status = 'active'
 `
+
+type GetInvitationToSendParams struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+}
 
 type GetInvitationToSendRow struct {
 	ID         uuid.UUID
@@ -33,8 +38,8 @@ type GetInvitationToSendRow struct {
 }
 
 // An open Invitation with what its message needs; no row once it is closed.
-func (q *Queries) GetInvitationToSend(ctx context.Context, id uuid.UUID) (GetInvitationToSendRow, error) {
-	row := q.db.QueryRow(ctx, getInvitationToSend, id)
+func (q *Queries) GetInvitationToSend(ctx context.Context, arg GetInvitationToSendParams) (GetInvitationToSendRow, error) {
+	row := q.db.QueryRow(ctx, getInvitationToSend, arg.ID, arg.TenantID)
 	var i GetInvitationToSendRow
 	err := row.Scan(
 		&i.ID,
@@ -99,19 +104,34 @@ func (q *Queries) InsertInvitation(ctx context.Context, arg InsertInvitationPara
 	return i, err
 }
 
+const markInvitationSent = `-- name: MarkInvitationSent :exec
+UPDATE invitations SET last_sent_at = now() WHERE id = $1 AND tenant_id = $2
+`
+
+type MarkInvitationSentParams struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+}
+
+func (q *Queries) MarkInvitationSent(ctx context.Context, arg MarkInvitationSentParams) error {
+	_, err := q.db.Exec(ctx, markInvitationSent, arg.ID, arg.TenantID)
+	return err
+}
+
 const setInvitationToken = `-- name: SetInvitationToken :execrows
-UPDATE invitations SET token_hash = $1, last_sent_at = now()
-WHERE id = $2 AND status = 'pending'
+UPDATE invitations SET token_hash = $1
+WHERE id = $2 AND tenant_id = $3 AND status = 'pending'
 `
 
 type SetInvitationTokenParams struct {
 	TokenHash []byte
 	ID        uuid.UUID
+	TenantID  uuid.UUID
 }
 
 // A new link; the earlier one stops working.
 func (q *Queries) SetInvitationToken(ctx context.Context, arg SetInvitationTokenParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setInvitationToken, arg.TokenHash, arg.ID)
+	result, err := q.db.Exec(ctx, setInvitationToken, arg.TokenHash, arg.ID, arg.TenantID)
 	if err != nil {
 		return 0, err
 	}

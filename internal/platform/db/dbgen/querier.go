@@ -97,7 +97,7 @@ type Querier interface {
 	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
 	// An open Invitation with what its message needs; no row once it is closed.
-	GetInvitationToSend(ctx context.Context, id uuid.UUID) (GetInvitationToSendRow, error)
+	GetInvitationToSend(ctx context.Context, arg GetInvitationToSendParams) (GetInvitationToSendRow, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
 	GetNotificationTemplate(ctx context.Context, arg GetNotificationTemplateParams) (GetNotificationTemplateRow, error)
 	GetPasswordCredential(ctx context.Context, accountID uuid.UUID) (PasswordCredential, error)
@@ -262,6 +262,7 @@ type Querier interface {
 	// Sets verified_at once. No row comes back if it was already verified (or
 	// does not exist), so exactly one caller records the verification.
 	MarkIdentifierVerified(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
+	MarkInvitationSent(ctx context.Context, arg MarkInvitationSentParams) error
 	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error
 	MarkOutboxProcessed(ctx context.Context, id uuid.UUID) error
 	MarkRecoveryCodeUsed(ctx context.Context, id uuid.UUID) (int64, error)

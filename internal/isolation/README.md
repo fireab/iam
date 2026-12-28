@@ -28,7 +28,7 @@ It also runs in every `make test-integration`, and in CI as its own step in the 
 - **CI:** CI runs the suite against GitHub Actions service containers (PostgreSQL 16, Redis 7), the same images as the dev stack, not testcontainers. `IAM_TEST_REQUIRE_SERVICES=1` makes a missing database fail the step instead of skipping it.
 - **Required for merge:** this has to be set in the repository's branch protection, by requiring the CI `test` job. The code can't set it.
 - **Roles:** the suite runs as the application role. The worker role (`iam_worker`, docs/05 §3) gets its own case when the worker gets a database role in tests.
-- **Route coverage guard:** `TestIsolationEveryRouteHasACase` (`internal/web/create_user_test.go`) fails when a served Management API operation is not in `isolationCases`. `TestEveryOperationIsGuarded` (`internal/httpapi`) proves that no operation answers without a token and its scope.
+- **Route coverage guard:** `TestIsolationEveryRouteHasACase` (`internal/web/api_isolation_test.go`) fails when a served Management API operation is not in `isolationCases`. `TestEveryOperationIsGuarded` (`internal/httpapi`) proves that no operation answers without a token and its scope.
 
 The `clients` table is the one recorded exception to row-level security (docs/05 §3, ticket 123ru7v3k74). Its rules are tested in `internal/clients` (`TestTenantClientsStayInTheirTenant`).
 

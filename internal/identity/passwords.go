@@ -86,10 +86,7 @@ func (p *Passwords) Reset(ctx context.Context, proof ResetProof, password string
 }
 
 // Temporary is a checked and hashed temporary password (docs/04 F7).
-type Temporary struct {
-	hash   string
-	length int
-}
+type Temporary hashed
 
 // PrepareTemporary checks a temporary password like Set and hashes it. It
 // takes as long whether or not the password is used afterwards.
@@ -97,12 +94,37 @@ func (p *Passwords) PrepareTemporary(ctx context.Context, password string, minLe
 	if err := CheckPasswordLength(password, minLength); err != nil {
 		return Temporary{}, err
 	}
-	password = NormalizePassword(password)
-	if p.breach.Breached(ctx, password) {
-		return Temporary{}, ErrPasswordBreached
+	h, err := p.hashUnbreached(ctx, NormalizePassword(password))
+	return Temporary(h), err
+}
+
+// hashed is a password that passed the checks.
+type hashed struct {
+	hash   string
+	length int
+}
+
+func (p *Passwords) hashUnbreached(ctx context.Context, normalized string) (hashed, error) {
+	if p.breach.Breached(ctx, normalized) {
+		return hashed{}, ErrPasswordBreached
 	}
-	hash, err := p.hasher.Hash(ctx, password)
-	return Temporary{hash: hash, length: PasswordLength(password)}, err
+	hash, err := p.hasher.Hash(ctx, normalized)
+	return hashed{hash: hash, length: PasswordLength(normalized)}, err
+}
+
+// recordPassword writes the credential.changed audit and outbox events;
+// detail is what kind of change it was.
+func recordPassword(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, detail string, value bool, by audit.Actor) error {
+	if err := record(ctx, tx, by, "credential.changed", "account", accountID, accountID,
+		map[string]any{"credential": credentialPassword, detail: value}); err != nil {
+		return err
+	}
+	if _, err := events.Publish(ctx, tx, events.Event{Type: "credential.changed", Payload: credentialChanged{
+		AccountID: accountID, Credential: credentialPassword,
+	}}); err != nil {
+		return fmt.Errorf("identity: %w", err)
+	}
+	return nil
 }
 
 // SetTemporary gives an Account that tx creates its temporary password,
@@ -113,16 +135,7 @@ func (p *Passwords) SetTemporary(ctx context.Context, tx pgx.Tx, accountID uuid.
 	}); err != nil {
 		return dbErr("store temporary password", err)
 	}
-	if err := record(ctx, tx, by, "credential.changed", "account", accountID, accountID,
-		map[string]any{"credential": credentialPassword, "temporary": true}); err != nil {
-		return err
-	}
-	if _, err := events.Publish(ctx, tx, events.Event{Type: "credential.changed", Payload: credentialChanged{
-		AccountID: accountID, Credential: credentialPassword,
-	}}); err != nil {
-		return fmt.Errorf("identity: %w", err)
-	}
-	return nil
+	return recordPassword(ctx, tx, accountID, "temporary", true, by)
 }
 
 // ResetProof is what a Reset stands on.
@@ -175,10 +188,7 @@ func (p *Passwords) set(ctx context.Context, c passwordChange) error {
 	}); err != nil {
 		return dbErr("get account", err)
 	}
-	if p.breach.Breached(ctx, password) {
-		return ErrPasswordBreached
-	}
-	hash, err := p.hasher.Hash(ctx, password)
+	h, err := p.hashUnbreached(ctx, password)
 	if err != nil {
 		return err
 	}
@@ -191,19 +201,13 @@ func (p *Passwords) set(ctx context.Context, c passwordChange) error {
 		}
 		q := dbgen.New(tx)
 		if err := q.UpsertPasswordCredential(ctx, dbgen.UpsertPasswordCredentialParams{
-			AccountID: accountID, Hash: hash, LengthAtSet: int32(PasswordLength(password)), // #nosec G115 -- at most maxPasswordLength
+			AccountID: accountID, Hash: h.hash, LengthAtSet: int32(h.length), // #nosec G115 -- at most maxPasswordLength
 			MfaPending: reset,
 		}); err != nil {
 			return dbErr("store password", err)
 		}
-		if err := record(ctx, tx, by, "credential.changed", "account", accountID, accountID,
-			map[string]any{"credential": credentialPassword, "reset": reset}); err != nil {
+		if err := recordPassword(ctx, tx, accountID, "reset", reset, by); err != nil {
 			return err
-		}
-		if _, err := events.Publish(ctx, tx, events.Event{Type: "credential.changed", Payload: credentialChanged{
-			AccountID: accountID, Credential: credentialPassword,
-		}}); err != nil {
-			return fmt.Errorf("identity: %w", err)
 		}
 		if p.sessions != nil {
 			if _, err := p.sessions.EndAccountSessions(ctx, tx, accountID, c.keep, session.ReasonPasswordChanged, by); err != nil {

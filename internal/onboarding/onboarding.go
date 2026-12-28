@@ -16,6 +16,7 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/notify"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/tenancy"
@@ -153,7 +154,7 @@ func (s *Service) Create(ctx context.Context, c Caller, r Request, by audit.Acto
 			}
 		}
 		inv, err := tenancy.Invite(ctx, tx, tenancy.NewInvitation{
-			Membership: m, Channel: channel(r.Kind), Method: r.Method, Identifier: value,
+			Membership: m, Channel: string(channel(r.Kind)), Method: r.Method, Identifier: value,
 			Profile: r.Profile.given(), TTL: p.Onboarding.LinkTTL.D(),
 		}, by)
 		out = Created{InvitationID: inv, MembershipID: m.ID}
@@ -190,7 +191,7 @@ func (s *Service) admit(c Caller, r *Request, p policy.Policy) (string, error) {
 	if (r.Method == policy.OnboardTempPassword) != (r.TempPassword != "") {
 		return "", ErrTempPassword
 	}
-	if !s.sends(r.Kind) || (r.Kind == identity.KindPhone && !(p.SMS.On() && p.SMS.Reaches(identity.PhoneCountry(value)))) {
+	if !s.sends(r.Kind) || (r.Kind == identity.KindPhone && (!p.SMS.On() || !p.SMS.Reaches(identity.PhoneCountry(value)))) {
 		return "", ErrUnreachable
 	}
 	return value, nil
@@ -203,6 +204,12 @@ var errDecoy = errors.New("onboarding: decoy")
 // is none. For an existing Account it does the same writes for a made-up
 // one and undoes them, so both take as long.
 func (s *Service) account(ctx context.Context, tx pgx.Tx, value string, r Request, temp *identity.Temporary, by audit.Actor) (uuid.UUID, error) {
+	// Until this transaction ends, any other create waits here, so what it
+	// then sees and how long it waited are the same for both. Without it, only
+	// a new Account holds this lock (account.created) and its Identifier.
+	if err := audit.LockPlatformChain(ctx, tx); err != nil {
+		return uuid.Nil, err
+	}
 	ident, err := identity.Lookup(ctx, tx, r.Kind, value)
 	found := err == nil
 	if err != nil && !errors.Is(err, identity.ErrNotFound) {
@@ -240,7 +247,7 @@ func (s *Service) account(ctx context.Context, tx pgx.Tx, value string, r Reques
 	switch {
 	case errors.Is(err, errDecoy):
 		return ident.AccountID, nil
-	case errors.Is(err, identity.ErrIdentifierTaken): // by a request at the same time
+	case errors.Is(err, identity.ErrIdentifierTaken): // at the same time, by something other than a create
 		if ident, err = identity.Lookup(ctx, tx, r.Kind, value); err != nil {
 			return uuid.Nil, err
 		}
@@ -251,9 +258,9 @@ func (s *Service) account(ctx context.Context, tx pgx.Tx, value string, r Reques
 	return created, nil
 }
 
-func channel(k identity.Kind) string {
+func channel(k identity.Kind) notify.Channel {
 	if k == identity.KindPhone {
-		return "sms"
+		return notify.ChannelSMS
 	}
-	return "email"
+	return notify.ChannelEmail
 }

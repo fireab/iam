@@ -13,41 +13,18 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/events"
-	"github.com/fireab/iam/internal/httpapi"
 	"github.com/fireab/iam/internal/onboarding"
+	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/tenancy"
 )
-
-// isolationCases are the cross-tenant tests of the served operations of the
-// Management API (internal/isolation/README.md).
-var isolationCases = map[string]func(*testing.T){
-	"POST /api/v1/users": TestIsolationCreateUser,
-}
-
-// TestIsolationEveryRouteHasACase is the route coverage guard.
-func TestIsolationEveryRouteHasACase(t *testing.T) {
-	ops, err := httpapi.ContractOperations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, op := range ops {
-		if op.Served != (isolationCases[name] != nil) {
-			t.Errorf("%s: served %v, has a cross-tenant case %v", name, op.Served, isolationCases[name] != nil)
-		}
-	}
-	for name := range isolationCases {
-		if _, ok := ops[name]; !ok {
-			t.Errorf("%s is not in the contract", name)
-		}
-	}
-}
 
 // userAPI calls POST /users as a Service Client of the env's Tenant, whose
 // Policy allows every Onboarding Method.
@@ -374,7 +351,7 @@ func TestIsolationCreateUser(t *testing.T) {
 
 	// Both Tenants' name "agent": only the caller's Role is given.
 	e.exec(t, `DELETE FROM memberships WHERE tenant_id = $1 AND account_id <> $2`, e.tenantID, e.acct.ID) // newTenant adds its Member here too
-	inv, member := a.create(t, byEmail("other@example.com", `,"roles":["agent"]`)) // a Member of the other Tenant
+	inv, member := a.create(t, byEmail("other@example.com", `,"roles":["agent"]`))                        // a Member of the other Tenant
 	if got := e.queryString(t, `SELECT string_agg(role_id::text, ',') FROM membership_roles WHERE membership_id = '`+member.String()+`'`); got != own.String() {
 		t.Errorf("roles = %s, want %s", got, own)
 	}
@@ -446,10 +423,73 @@ func TestInvitationSender(t *testing.T) {
 		return err
 	})
 	e.sendInvitations(t)
+	if n := e.count(t, `SELECT count(*) FROM audit_events WHERE action = 'invitation.sent' AND tenant_id = $1 AND subject_account_id IS NULL`, e.tenantID); n != 2 {
+		t.Errorf("%d sends audited, want 2", n)
+	}
 	if len(e.sentEmails()) != 2 || hash() == first {
 		t.Error("sending again did not make a new link")
 	}
 	if ident := e.count(t, `SELECT count(*) FROM account_identifiers WHERE value_norm = 'again@example.com' AND verified_at IS NOT NULL`); ident != 0 {
 		t.Error("an invitation verified the address")
 	}
+}
+
+// TestCreateUserAtOnceLooksTheSame: a second request sent while the first
+// still runs waits as long, and gets the same answer, whether or not the
+// person had an Account.
+func TestCreateUserAtOnceLooksTheSame(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	a := e.userAPI(t)
+	e.stranger(t, "known@example.com")
+	for _, who := range []string{"known@example.com", "new@example.com"} {
+		// The first one stops at the Tenant's audit chain, near its end.
+		release, held := make(chan struct{}), make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if err := e.d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error {
+				_, err := tx.Exec(context.Background(), `SELECT pg_advisory_xact_lock($1, hashtext($2))`, db.LockNamespaceAudit, e.tenantID.String())
+				held <- struct{}{}
+				<-release
+				return err
+			}); err != nil {
+				t.Error(err)
+			}
+		})
+		<-held
+		first := make(chan int, 1)
+		wg.Go(func() { s, _ := a.post(byEmail(who, "")); first <- s })
+		if !e.lockWaiters(t, 1) {
+			t.Errorf("%s: the first did not reach the audit chain", who)
+		}
+		second := make(chan string, 2)
+		for _, body := range []string{byEmail(who, `,"attributes":{"nope":1}`), byEmail(userEmail, "")} {
+			wg.Go(func() { s, b := a.post(body); second <- fmt.Sprint(s, strings.Contains(b, "/already_member")) })
+		}
+		if !e.lockWaiters(t, 3) || len(second) != 0 {
+			t.Errorf("%s: a request did not wait for the first", who)
+		}
+		close(release)
+		wg.Wait()
+		if s := <-first; s != 202 {
+			t.Errorf("%s: the first = %d", who, s)
+		}
+		for range 2 {
+			if got := <-second; got != "409 true" {
+				t.Errorf("%s: a request meanwhile = %s, want 409 already_member", who, got)
+			}
+		}
+	}
+}
+
+// lockWaiters reports whether n sessions of this database come to wait for
+// an advisory lock within a few seconds.
+func (e *env) lockWaiters(t *testing.T, n int) bool {
+	t.Helper()
+	for range 150 {
+		if e.count(t, `SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`) >= n {
+			return true
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return false
 }

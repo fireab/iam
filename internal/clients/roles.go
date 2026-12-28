@@ -264,7 +264,7 @@ func changeAssignment(ctx context.Context, tx pgx.Tx, tenantID, membershipID, ro
 	return nil
 }
 
-// ErrRoleAmbiguous: several Clients define a Role of that name.
+// ErrRoleAmbiguous means several Clients define a Role of that name.
 var ErrRoleAmbiguous = errors.New("clients: several clients define a role of that name")
 
 // FindRole returns the ID of a Role the Tenant can give a Member, by its ID

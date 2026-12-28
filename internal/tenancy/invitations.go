@@ -75,8 +75,8 @@ type InvitationMessage struct {
 }
 
 // InvitationToSend returns an open Invitation, or ErrInvitationClosed.
-func InvitationToSend(ctx context.Context, tx pgx.Tx, id uuid.UUID) (InvitationMessage, error) {
-	r, err := dbgen.New(tx).GetInvitationToSend(ctx, id)
+func InvitationToSend(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (InvitationMessage, error) {
+	r, err := dbgen.New(tx).GetInvitationToSend(ctx, dbgen.GetInvitationToSendParams{ID: id, TenantID: tenantID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return InvitationMessage{}, ErrInvitationClosed
 	}
@@ -91,12 +91,12 @@ func InvitationToSend(ctx context.Context, tx pgx.Tx, id uuid.UUID) (InvitationM
 
 // RenewInvitationToken gives the Invitation a new link token, 256 random
 // bits of which only the hash is stored; the earlier one stops working.
-func RenewInvitationToken(ctx context.Context, tx pgx.Tx, id uuid.UUID) (string, error) {
+func RenewInvitationToken(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (string, error) {
 	raw := make([]byte, 32)
 	_, _ = rand.Read(raw) // never fails (Go 1.24+)
 	t := base64.RawURLEncoding.EncodeToString(raw)
 	sum := sha256.Sum256([]byte(t))
-	n, err := dbgen.New(tx).SetInvitationToken(ctx, dbgen.SetInvitationTokenParams{ID: id, TokenHash: sum[:]})
+	n, err := dbgen.New(tx).SetInvitationToken(ctx, dbgen.SetInvitationTokenParams{ID: id, TenantID: tenantID, TokenHash: sum[:]})
 	if err != nil {
 		return "", fmt.Errorf("tenancy: set invitation token: %w", err)
 	}
@@ -104,4 +104,24 @@ func RenewInvitationToken(ctx context.Context, tx pgx.Tx, id uuid.UUID) (string,
 		return "", ErrInvitationClosed
 	}
 	return t, nil
+}
+
+// RecordInvitationSend audits one try to send the Invitation's message
+// (invitation.sent or invitation.send_failed), without naming the Account.
+// tx is for this alone: the record survives a failed handler
+// (docs/02 §3).
+func RecordInvitationSend(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, channel string, sendErr error) error {
+	e := audit.Event{
+		TenantID: &tenantID, Action: "invitation.sent", TargetType: "invitation", TargetID: &id,
+		Result: audit.Success, Details: map[string]any{"channel": channel},
+	}
+	if sendErr != nil {
+		e.Action, e.Result = "invitation.send_failed", audit.Failure
+	} else if err := dbgen.New(tx).MarkInvitationSent(ctx, dbgen.MarkInvitationSentParams{ID: id, TenantID: tenantID}); err != nil {
+		return fmt.Errorf("tenancy: mark invitation sent: %w", err)
+	}
+	if _, err := audit.AppendBy(ctx, tx, audit.Actor{Type: audit.ActorSystem}, e); err != nil {
+		return fmt.Errorf("tenancy: %w", err)
+	}
+	return nil
 }

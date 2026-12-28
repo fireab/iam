@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -16,6 +17,7 @@ import (
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/onboarding"
+	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/tenancy"
 )
 
@@ -87,9 +89,7 @@ func userRequest(b *apigen.UserCreate) (onboarding.Request, error) {
 		in.Roles = roleRefs(*b.Roles, &bad)
 	}
 	if b.OnboardingMethod != nil {
-		switch in.Method = string(*b.OnboardingMethod); in.Method {
-		case "email_link", "sms_code", "temp_password":
-		default:
+		if in.Method = string(*b.OnboardingMethod); !slices.Contains(policy.OnboardingMethods, in.Method) {
 			bad.add("/onboarding_method", "invalid_value", "Must be email_link, sms_code or temp_password")
 		}
 	}

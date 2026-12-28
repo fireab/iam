@@ -38,8 +38,8 @@ func NewSender(pool *db.Pool, c *contact.Service, issuer string) *Sender {
 	return &Sender{pool: pool, contact: c, policies: policy.NewResolver(pool, nil), issuer: strings.TrimSuffix(issuer, "/")}
 }
 
-// Handle is the outbox handler. Each try makes a new link, committed before
-// the message leaves, so a link that arrives works; if a message arrives
+// Handle is the outbox handler. Each message has a new link, made once the
+// limits let it leave and committed before it does, so a link that arrives works; if a message arrives
 // twice, the last one counts. An Invitation that is closed meanwhile or
 // cannot be sent at all is dropped, anything else retried.
 func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error {
@@ -49,7 +49,10 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 	if err := json.Unmarshal(d.Payload, &p); err != nil {
 		return fmt.Errorf("onboarding: malformed event: %w", err)
 	}
-	inv, err := tenancy.InvitationToSend(ctx, tx, p.InvitationID)
+	if d.TenantID == nil {
+		return errors.New("onboarding: malformed event: no tenant")
+	}
+	inv, err := tenancy.InvitationToSend(ctx, tx, *d.TenantID, p.InvitationID)
 	if errors.Is(err, tenancy.ErrInvitationClosed) {
 		return nil
 	}
@@ -58,7 +61,7 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 	}
 	to := contact.To{AccountID: inv.AccountID, Kind: identity.KindEmail, Value: inv.Identifier}
 	from := contact.Origin{TenantID: inv.TenantID, Locale: inv.Locale, By: audit.Actor{Type: audit.ActorSystem}}
-	if inv.Channel == channel(identity.KindPhone) {
+	if inv.Channel == string(notify.ChannelSMS) {
 		to.Kind = identity.KindPhone
 		pol, err := s.policies.Tenant(ctx, inv.TenantID)
 		if err != nil {
@@ -66,22 +69,29 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 		}
 		from.SMS = pol.SMS
 	}
-	var token string
-	err = s.pool.InTenantTx(ctx, inv.TenantID, func(tx pgx.Tx) error {
-		var err error
-		token, err = tenancy.RenewInvitationToken(ctx, tx, inv.ID)
-		return err
+	err = s.contact.MessageWith(ctx, to, from, notify.KindInvitation, func(ctx context.Context) (any, error) {
+		var token string
+		err := s.pool.InTenantTx(ctx, inv.TenantID, func(tx pgx.Tx) error {
+			var err error
+			token, err = tenancy.RenewInvitationToken(ctx, tx, inv.TenantID, inv.ID)
+			return err
+		})
+		return notify.InvitationData{
+			Tenant: inv.TenantName, URL: s.issuer + InvitePath + token,
+			Expires: inv.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
+		}, err
 	})
 	if errors.Is(err, tenancy.ErrInvitationClosed) {
-		return nil
+		return nil // in between
 	}
-	if err != nil {
-		return err
+	if aerr := s.pool.InTenantTx(ctx, inv.TenantID, func(tx pgx.Tx) error {
+		return tenancy.RecordInvitationSend(ctx, tx, inv.TenantID, inv.ID, inv.Channel, err)
+	}); aerr != nil && err != nil {
+		return errors.Join(err, aerr)
+	} else if aerr != nil {
+		// Retrying would send the message twice and end the link just sent.
+		slog.ErrorContext(ctx, "invitation sent, but not recorded", "invitation_id", inv.ID, "err", aerr)
 	}
-	err = s.contact.Message(ctx, to, from, notify.KindInvitation, notify.InvitationData{
-		Tenant: inv.TenantName, URL: s.issuer + InvitePath + token,
-		Expires: inv.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
-	})
 	if errors.Is(err, contact.ErrUnavailable) || errors.Is(err, contact.ErrCountry) {
 		slog.WarnContext(ctx, "invitation not sent", "invitation_id", inv.ID, "err", err)
 		return nil

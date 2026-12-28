@@ -11,9 +11,12 @@ FROM invitations i
 JOIN memberships m ON m.id = i.membership_id
 JOIN accounts a ON a.id = m.account_id
 JOIN tenants t ON t.id = i.tenant_id
-WHERE i.id = @id AND i.status = 'pending' AND i.expires_at > now() AND t.status = 'active';
+WHERE i.id = @id AND i.tenant_id = @tenant_id AND i.status = 'pending' AND i.expires_at > now() AND t.status = 'active';
 
 -- name: SetInvitationToken :execrows
 -- A new link; the earlier one stops working.
-UPDATE invitations SET token_hash = @token_hash, last_sent_at = now()
-WHERE id = @id AND status = 'pending';
+UPDATE invitations SET token_hash = @token_hash
+WHERE id = @id AND tenant_id = @tenant_id AND status = 'pending';
+
+-- name: MarkInvitationSent :exec
+UPDATE invitations SET last_sent_at = now() WHERE id = @id AND tenant_id = @tenant_id;

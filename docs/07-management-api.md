@@ -7,10 +7,10 @@ The spec has the exact schemas, errors and examples; this page has the rules beh
 ## 1. Authentication & scoping
 
 - **Tenant callers:** a Service Client gets a token with `client_credentials` (`private_key_jwt` preferred). **`tenant_id` comes from the token only.** A path or body that names another Tenant gets `404` (not `403`, so the response doesn't reveal that the Tenant exists).
-- **How a call is checked** (123ru7v3k7b, `internal/httpapi`): the scopes an operation needs are read at startup from its `security` in the spec, so the spec and the check cannot differ. An operation with several `managementToken` entries needs one of them. The token must be a Service Client's (`aud` = the issuer, no `sid`, `sub` = `client_id`), its Client enabled and its Tenant active now, and its scopes still in the Client's `api_scopes`. Handlers reach data through `httpapi.InTenant`, which takes the Tenant from the verified token and has no parameter for it.
+- **How a call is checked** (123ru7v3k7b, `internal/httpapi`): the scopes an operation needs are read at startup from its `security` in the spec, so the spec and the check cannot differ. An operation with several `managementToken` entries needs one of them. The token must be a Service Client's (`aud` = the issuer, no `sid`, `sub` = `client_id`), its Client enabled and its Tenant active now, and its scopes still in the Client's `api_scopes`. Handlers take the Tenant from the verified token only: through `httpapi.InTenant`, which has no parameter for it, or by handing the caller's `TenantID` to a domain service that opens its own transaction (`onboarding.Create`).
 - **Tenant Admins in the console** and **Platform Admins** go through the same API layer, using session-bound internal tokens (M6; until then the API takes a Service Client's token only). Platform calls are under `/api/v1/platform/*`, need the `platform:*` scopes ([03](03-protocols.md) §6), and **require an `X-IAM-Reason` header**, on reads too (ADR 0005).
 - Every write: requires an `Idempotency-Key` header on POST, writes an audit event and an outbox event in the same transaction, and requires `If-Match: <etag>` on PATCH and PUT, for optimistic concurrency. Without it the answer is `400`, with an older version `412`. The entity tag is the `ETag` header and the `etag` member of the resource, so a list gives it too.
-- An `Idempotency-Key` belongs to the caller. The first request still running: `409 idempotency_in_progress`. Used before with another request: `422 idempotency_key_reused`. The answer is kept for 24 hours, encrypted, because some show a secret once (a Client secret, recovery codes) and a retry must get the same answer. An answer of `5xx` or `429` is not kept: the retry runs again. A request that never answered (a crash) frees its key after a minute.
+- An `Idempotency-Key` belongs to the caller. The first request still running: `409 idempotency_in_progress`. Used before with another request: `422 idempotency_key_reused`. The answer is kept for 24 hours, encrypted, because some show a secret once (a Client secret, recovery codes) and a retry must get the same answer. An answer of `5xx` or `429` is not kept: the retry runs again. A request that never answered (a crash) frees its key after a minute; if it had made its change before the crash, the retry gets the refusal that follows from it (such as `409 already_member`).
 
 ## 2. Conventions
 
@@ -20,7 +20,7 @@ The spec has the exact schemas, errors and examples; this page has the rules beh
 - `422` answers list the invalid parts in `errors`, each with a JSON Pointer; no answer repeats a value of the request.
 - An action on one resource is a verb after a colon: `POST /tenants/{ten}:suspend`. Three keep a path segment: `/invitations/{inv}/resend`, `/webhooks/{whk}/test` and `/webhooks/deliveries/{whd}/replay`.
 - An unknown member of a body is refused (`400`), so `tenant_id` or `first_party` in a tenant request is never ignored silently. Bodies are at most 1 MB (`413`), of the content type in the spec (`415`).
-- Rate limits are per Service Client and are reported in `RateLimit-*` headers; when exceeded the response is `429` with `Retry-After`.
+- Rate limits are per Service Client and are reported in `RateLimit-*` headers (not sent yet: 123ru7v3k7j); when exceeded the response is `429` with `Retry-After`.
 
 ## 3. Tenant-scoped endpoints
 
