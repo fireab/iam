@@ -72,6 +72,9 @@ type authRequest struct {
 	// the Active Tenant and Client (Step-up, docs/06 §4). AuthTime, AMR and
 	// ACR are then the session's at that moment.
 	SteppedUp bool `json:"stepped_up,omitempty"`
+	// Consented is set once the Account has agreed to the Scopes, or need
+	// not (a First-party Client).
+	Consented bool `json:"consented,omitempty"`
 	// member is set by the code exchange's eligibility check; it is not
 	// stored.
 	member memberClaims
@@ -98,14 +101,22 @@ func (a *authRequest) GetResponseType() oidc.ResponseType { return a.ResponseTyp
 func (a *authRequest) GetResponseMode() oidc.ResponseMode { return a.ResponseMode }
 
 // Done reports whether the callback may issue a code: the login finished,
-// the Active Tenant is resolved and the session met its Policy (Step-up).
+// the Active Tenant is resolved, the session met its Policy (Step-up) and
+// the Account consented where it must.
 // Until then the library's callback answers interaction_required.
-func (a *authRequest) Done() bool { return a.authenticated() && a.TenantID != uuid.Nil && a.SteppedUp }
+func (a *authRequest) Done() bool {
+	return a.authenticated() && a.TenantID != uuid.Nil && a.SteppedUp && a.Consented
+}
 
 // waitingForStepUp reports whether the request has its Active Tenant but
 // its session has not met the Policy yet.
 func (a *authRequest) waitingForStepUp() bool {
 	return a.authenticated() && a.TenantID != uuid.Nil && !a.SteppedUp
+}
+
+// waitingForConsent reports whether only the Account's Consent is missing.
+func (a *authRequest) waitingForConsent() bool {
+	return a.authenticated() && a.TenantID != uuid.Nil && a.SteppedUp && !a.Consented
 }
 
 // authenticated reports whether a login was recorded (Complete). The
@@ -249,7 +260,8 @@ func (s *authRequests) setTenant(ctx context.Context, id string, tenantID uuid.U
 
 // steppedUp records that the request's IAM Session meets the Policy, with
 // the session's authentication at that moment (for the tokens), once.
-func (s *authRequests) steppedUp(ctx context.Context, id string, sess session.Session) error {
+// consented: no Consent has to be asked for.
+func (s *authRequests) steppedUp(ctx context.Context, id string, sess session.Session, consented bool) error {
 	return s.update(ctx, id, func(ar *authRequest, remaining time.Duration) (time.Duration, error) {
 		switch {
 		case !ar.waitingForStepUp():
@@ -258,6 +270,18 @@ func (s *authRequests) steppedUp(ctx context.Context, id string, sess session.Se
 			return 0, errNotDone
 		}
 		ar.SteppedUp, ar.AuthTime, ar.AMR, ar.ACR = true, sess.AuthTime, sess.AMR, sess.ACR
+		ar.Consented = consented
+		return remaining, nil
+	})
+}
+
+// consented records that the Account agreed to the request's scopes, once.
+func (s *authRequests) consented(ctx context.Context, id string) error {
+	return s.update(ctx, id, func(ar *authRequest, remaining time.Duration) (time.Duration, error) {
+		if !ar.waitingForConsent() {
+			return 0, errAlreadyCompleted
+		}
+		ar.Consented = true
 		return remaining, nil
 	})
 }

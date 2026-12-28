@@ -55,7 +55,7 @@ func (l *Login) showChooser(w http.ResponseWriter, r *http.Request, id string, s
 			return
 		}
 	}
-	l.chooserError(w, r, err)
+	l.requestError(w, r, "tenant chooser", err)
 }
 
 func (l *Login) renderChooser(w http.ResponseWriter, r *http.Request, choice oidcprovider.TenantChoice, status int, errID string) {
@@ -76,16 +76,17 @@ func (l *Login) renderChooser(w http.ResponseWriter, r *http.Request, choice oid
 	l.render(w, status, "tenant", p)
 }
 
-// chooserError answers a failure to load or record a chooser request: an
-// unknown, expired, finished or other browser's request is the "expired"
-// page, anything else a server error.
-func (l *Login) chooserError(w http.ResponseWriter, r *http.Request, err error) {
+// requestError answers a failure to load or record a request waiting for a
+// page after the login (tenant chooser, Step-up, Consent; op names it in
+// the log): an unknown, expired, finished or other browser's request is the
+// "expired" page, anything else a server error.
+func (l *Login) requestError(w http.ResponseWriter, r *http.Request, op string, err error) {
 	lc := l.localizer(r, nil)
 	if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
 		l.fail(w, http.StatusBadRequest, lc, "login.error.expired")
 		return
 	}
-	l.serverError(w, r, lc, "tenant chooser", err)
+	l.serverError(w, r, lc, op, err)
 }
 
 // tenantSubmit records the pick. The provider checks the Tenant again: a
@@ -103,7 +104,7 @@ func (l *Login) tenantSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID, err := l.browserSession(r)
 	if err != nil {
-		l.chooserError(w, r, err)
+		l.requestError(w, r, "tenant chooser", err)
 		return
 	}
 	next, err := l.cfg.Requests.ChooseTenant(r.Context(), id, sessionID, tenantID, requestActor(r))
@@ -111,9 +112,8 @@ func (l *Login) tenantSubmit(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, oidcprovider.ErrTenantNotEligible):
 		l.showChooser(w, r, id, http.StatusUnprocessableEntity, "login.error.tenant_unavailable")
 	case err != nil:
-		l.chooserError(w, r, err)
+		l.requestError(w, r, "tenant chooser", err)
 	default:
-		extendCookie(w, r, next)
-		l.redirect(view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: id}, lc: l.localizer(r, nil)}, next.URL)
+		l.follow(view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: id}, lc: l.localizer(r, nil)}, next)
 	}
 }

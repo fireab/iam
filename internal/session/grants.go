@@ -75,14 +75,19 @@ type GrantInput struct {
 	Actor     audit.Actor // the request's IP and user agent
 	Lifetimes Lifetimes   // from the effective policy
 	Limits    []Limit     // the Policy's session limits (F11)
+	// NeedsConsent: a Third-party Client, whose Scopes the Account's
+	// Consent must cover.
+	NeedsConsent bool
 }
 
 // Authorize creates (or renews) the Grant for a code exchange and, when
 // withRefresh is set (offline_access), issues the first refresh token of a
 // new family, returned once (only its SHA-256 is stored). A Grant revoked by
-// its own Client is renewed; one revoked otherwise, or any Grant of a
-// session that is no longer active, is refused: ErrGrantRevoked. The
-// session limit applies first (F11): ErrSessionLimit under deny_new.
+// its own Client is renewed (UpsertGrant lists the other cases); one
+// revoked otherwise, or any Grant of a session that is no longer active, is
+// refused: ErrGrantRevoked. A Third-party Client needs the Account's
+// Consent (ErrNoConsent), and the session limit applies before the Grant
+// (F11): ErrSessionLimit under deny_new.
 func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) (string, error) {
 	now := s.now()
 	lt := in.Lifetimes.orDefaults()
@@ -97,6 +102,13 @@ func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) 
 		}
 		if err != nil {
 			return fmt.Errorf("session: session status: %w", err)
+		}
+		// Nor may a code outlive a Consent withdrawn since the login.
+		if in.NeedsConsent {
+			k := ConsentKey{AccountID: in.AccountID, ClientID: in.ClientID, ClientRef: in.ClientRef, TenantID: in.TenantID}
+			if err := holdConsent(ctx, q, k, in.Scopes); err != nil {
+				return err
+			}
 		}
 		switch err := enforceLimits(ctx, tx, q, in.AccountID, in.TenantID, in.SessionID, in.Limits, in.Actor); {
 		case errors.Is(err, ErrSessionLimit):

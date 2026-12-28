@@ -93,6 +93,10 @@ var cases = map[string]tableCase{
 		return `INSERT INTO last_used_tenants (account_id, client_id, tenant_id) VALUES ($1, $2, $3)
 			ON CONFLICT (account_id, client_id) DO UPDATE SET tenant_id = EXCLUDED.tenant_id`, []any{t.account, t.client, t.id}
 	}},
+	"consents": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		return `INSERT INTO consents (account_id, client_id, tenant_id, scopes) VALUES ($1, $2, $3, '{openid}')
+			ON CONFLICT ON CONSTRAINT consents_pkey DO UPDATE SET granted_at = now()`, []any{t.account, t.client, t.id}
+	}},
 	"grants": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
 		// A new IAM Session (sessions are per Account, not tenant data):
 		// Grants are unique per (session, Client, Tenant).

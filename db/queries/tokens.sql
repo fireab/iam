@@ -1,8 +1,9 @@
 -- name: UpsertGrant :one
 -- One Grant per (IAM Session, Client, Tenant): a new code exchange of the
 -- same session for the same Client renews it, also after the Client itself
--- revoked it (RFC 7009) or a session limit ended it (F11): the user signed
--- in to that Client again, and the limit was applied to this new Grant.
+-- revoked it (RFC 7009), a session limit ended it (F11) or the Account
+-- withdrew its Consent: the user signed in to that Client again, and the
+-- limit and the Consent were checked for this new Grant.
 -- A Grant revoked in its Tenant (an admin, the Membership suspended or
 -- removed, the Client disabled: F10) is renewed only once the session has
 -- authenticated again since (Step-up rule 1 asks for it). Grants revoked
@@ -16,7 +17,7 @@ ON CONFLICT (session_id, client_id, tenant_id) DO UPDATE
 SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, last_used_at = now(),
     renewed_at = CASE WHEN grants.status = 'active' THEN grants.renewed_at ELSE sqlc.arg(renewed_at)::timestamptz END,
     status = 'active', revoked_at = NULL, revoked_reason = NULL
-WHERE grants.status = 'active' OR grants.revoked_reason IN ('revoked_by_client', 'session_limit')
+WHERE grants.status = 'active' OR grants.revoked_reason IN ('revoked_by_client', 'session_limit', 'consent_withdrawn')
    OR (grants.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
        AND (SELECT auth_time FROM iam_sessions s WHERE s.id = grants.session_id) > grants.revoked_at)
 RETURNING *;
@@ -140,6 +141,13 @@ UPDATE grants g SET status = 'revoked', revoked_at = now(), revoked_reason = @re
 FROM clients c
 WHERE c.id = g.client_id AND g.tenant_id = @tenant_id AND g.account_id = @account_id AND g.status = 'active'
 RETURNING g.id, g.session_id, g.client_id, c.client_id AS client_ref;
+
+-- name: RevokeAccountClientGrants :many
+-- Every active Grant of an Account for one Client in one Tenant (tenant
+-- scope), whatever its IAM Session: its Consent was withdrawn.
+UPDATE grants SET status = 'revoked', revoked_at = now(), revoked_reason = @reason
+WHERE tenant_id = @tenant_id AND account_id = @account_id AND client_id = @client_id AND status = 'active'
+RETURNING id, session_id;
 
 -- name: GetTenantRevocation :one
 -- The latest time any of the session's Grants in the Tenant, for any

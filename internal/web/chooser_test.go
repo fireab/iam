@@ -50,7 +50,7 @@ func newChooserEnv(t *testing.T) chooserEnv {
 		}
 		c, _, err := clients.Create(ctx, tx, clients.NewClient{
 			ClientID: platformID, Name: "Platform SPA", Type: clients.TypePublic, AuthMethod: clients.AuthNone,
-			Development: true, RedirectURIs: []string{redirectURI}, AllowedScopes: []string{"openid", "email", "offline_access"},
+			Development: true, FirstParty: true, RedirectURIs: []string{redirectURI}, AllowedScopes: []string{"openid", "email", "offline_access"},
 		}, system)
 		if err != nil {
 			return err

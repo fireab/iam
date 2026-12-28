@@ -92,24 +92,13 @@ func RevokeAccountGrantsInTenant(ctx context.Context, tx pgx.Tx, tenantID, accou
 	if err != nil {
 		return 0, fmt.Errorf("session: revoke grants in tenant: %w", err)
 	}
-	if len(rows) == 0 {
-		return 0, nil
-	}
-	ids := make([]uuid.UUID, len(rows))
+	revoked := make([]grantRevoked, len(rows))
 	for i, g := range rows {
-		ids[i] = g.ID
-	}
-	if _, err := q.RevokeGrantsRefreshTokens(ctx, ids); err != nil {
-		return 0, fmt.Errorf("session: revoke refresh tokens: %w", err)
-	}
-	for _, g := range rows {
-		if err := publishGrantRevoked(ctx, tx, grantRevoked{
+		revoked[i] = grantRevoked{
 			tenantID: tenantID, grantID: g.ID, accountID: accountID, sessionID: g.SessionID, clientRowID: g.ClientID, clientRef: g.ClientRef, reason: reason,
-		}); err != nil {
-			return 0, err
 		}
 	}
-	return len(rows), nil
+	return len(rows), finishRevoke(ctx, tx, revoked)
 }
 
 // RevokeInTenant is admin revocation in one Tenant (F10): a Tenant Admin,

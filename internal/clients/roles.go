@@ -295,6 +295,22 @@ func DeclaredPermissions(ctx context.Context, tx pgx.Tx, clientID uuid.UUID, nam
 	return out, nil
 }
 
+// PermissionDescriptions returns the descriptions of those of names that the
+// Client declares as Permissions and describes.
+func PermissionDescriptions(ctx context.Context, tx pgx.Tx, clientID uuid.UUID, names []string) (map[string]string, error) {
+	rows, err := dbgen.New(tx).ListPermissionsByName(ctx, dbgen.ListPermissionsByNameParams{ClientID: clientID, Names: names})
+	if err != nil {
+		return nil, fmt.Errorf("clients: list permissions: %w", err)
+	}
+	out := map[string]string{}
+	for _, r := range rows {
+		if r.Description.String != "" {
+			out[r.Name] = r.Description.String
+		}
+	}
+	return out, nil
+}
+
 // ownsRoles checks that the transaction may define the Client's Roles: in
 // platform scope any Client's, in tenant scope only the Tenant's own.
 // Row-level security refuses the same writes; this gives them one error.

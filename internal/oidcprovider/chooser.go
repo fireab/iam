@@ -38,11 +38,17 @@ type TenantChoice struct {
 // else is ErrLoginRequestNotFound: a request ID alone (it travels in URLs)
 // must not let another browser pick the Tenant.
 func (p *Provider) waitingForTenant(ctx context.Context, id string, sessionID uuid.UUID) (*authRequest, uuid.UUID, error) {
+	return p.waiting(ctx, id, sessionID, func(ar *authRequest) bool { return ar.authenticated() && ar.TenantID == uuid.Nil })
+}
+
+// waiting returns the request and its Account if it waits for the page that
+// asks (is) and was authenticated with the browser's IAM Session.
+func (p *Provider) waiting(ctx context.Context, id string, sessionID uuid.UUID, is func(*authRequest) bool) (*authRequest, uuid.UUID, error) {
 	ar, err := p.storage.requests.get(ctx, id)
 	if err != nil {
 		return nil, uuid.Nil, loginGone(err)
 	}
-	if !ar.authenticated() || ar.TenantID != uuid.Nil || sessionID == uuid.Nil || ar.SessionID != sessionID {
+	if !is(ar) || sessionID == uuid.Nil || ar.SessionID != sessionID {
 		return nil, uuid.Nil, ErrLoginRequestNotFound
 	}
 	accountID, err := identity.ParseSubject(ar.Subject)

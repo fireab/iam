@@ -306,6 +306,51 @@ func (q *Queries) MarkRefreshTokenUsed(ctx context.Context, id uuid.UUID) error 
 	return err
 }
 
+const revokeAccountClientGrants = `-- name: RevokeAccountClientGrants :many
+UPDATE grants SET status = 'revoked', revoked_at = now(), revoked_reason = $1
+WHERE tenant_id = $2 AND account_id = $3 AND client_id = $4 AND status = 'active'
+RETURNING id, session_id
+`
+
+type RevokeAccountClientGrantsParams struct {
+	Reason    pgtype.Text
+	TenantID  uuid.UUID
+	AccountID uuid.UUID
+	ClientID  uuid.UUID
+}
+
+type RevokeAccountClientGrantsRow struct {
+	ID        uuid.UUID
+	SessionID uuid.UUID
+}
+
+// Every active Grant of an Account for one Client in one Tenant (tenant
+// scope), whatever its IAM Session: its Consent was withdrawn.
+func (q *Queries) RevokeAccountClientGrants(ctx context.Context, arg RevokeAccountClientGrantsParams) ([]RevokeAccountClientGrantsRow, error) {
+	rows, err := q.db.Query(ctx, revokeAccountClientGrants,
+		arg.Reason,
+		arg.TenantID,
+		arg.AccountID,
+		arg.ClientID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RevokeAccountClientGrantsRow{}
+	for rows.Next() {
+		var i RevokeAccountClientGrantsRow
+		if err := rows.Scan(&i.ID, &i.SessionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const revokeAccountGrantsInTenant = `-- name: RevokeAccountGrantsInTenant :many
 UPDATE grants g SET status = 'revoked', revoked_at = now(), revoked_reason = $1
 FROM clients c
@@ -583,7 +628,7 @@ ON CONFLICT (session_id, client_id, tenant_id) DO UPDATE
 SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, last_used_at = now(),
     renewed_at = CASE WHEN grants.status = 'active' THEN grants.renewed_at ELSE $8::timestamptz END,
     status = 'active', revoked_at = NULL, revoked_reason = NULL
-WHERE grants.status = 'active' OR grants.revoked_reason IN ('revoked_by_client', 'session_limit')
+WHERE grants.status = 'active' OR grants.revoked_reason IN ('revoked_by_client', 'session_limit', 'consent_withdrawn')
    OR (grants.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
        AND (SELECT auth_time FROM iam_sessions s WHERE s.id = grants.session_id) > grants.revoked_at)
 RETURNING id, session_id, account_id, client_id, tenant_id, scopes, status, expires_at, revoked_at, revoked_reason, last_used_at, created_at, renewed_at
@@ -602,8 +647,9 @@ type UpsertGrantParams struct {
 
 // One Grant per (IAM Session, Client, Tenant): a new code exchange of the
 // same session for the same Client renews it, also after the Client itself
-// revoked it (RFC 7009) or a session limit ended it (F11): the user signed
-// in to that Client again, and the limit was applied to this new Grant.
+// revoked it (RFC 7009), a session limit ended it (F11) or the Account
+// withdrew its Consent: the user signed in to that Client again, and the
+// limit and the Consent were checked for this new Grant.
 // A Grant revoked in its Tenant (an admin, the Membership suspended or
 // removed, the Client disabled: F10) is renewed only once the session has
 // authenticated again since (Step-up rule 1 asks for it). Grants revoked

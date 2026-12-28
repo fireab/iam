@@ -40,7 +40,7 @@ func TestSampleRelyingParty(t *testing.T) {
 		}
 		_, secret, err = clients.Create(ctx, tx, clients.NewClient{
 			ClientID: clientID, Name: "Sample RP", Type: clients.TypeConfidential, AuthMethod: clients.AuthClientSecretBasic,
-			OwnerTenantID: &ten.ID, Development: true, AllowedScopes: []string{"openid", "email"},
+			OwnerTenantID: &ten.ID, Development: true, FirstParty: true, AllowedScopes: []string{"openid", "email"},
 			RedirectURIs:           []string{rpSrv.URL + samplerp.CallbackPath},
 			PostLogoutRedirectURIs: []string{rpSrv.URL + "/"},
 		}, audit.Actor{Type: audit.ActorSystem})

@@ -75,23 +75,19 @@ func (l *Login) stepUpState(w http.ResponseWriter, r *http.Request, id string, w
 	}
 	sess, err := l.cfg.Sessions.Lookup(r.Context(), c.Value)
 	if err != nil {
-		l.chooserError(w, r, loginGoneOr(err))
+		l.requestError(w, r, "step-up", loginGoneOr(err))
 		return stepUpView{}, false
 	}
 	st, err := l.cfg.Requests.StepUp(r.Context(), id, sess.ID)
 	if err != nil {
-		l.chooserError(w, r, err)
+		l.requestError(w, r, "step-up", err)
 		return stepUpView{}, false
 	}
 	v := stepUpView{w: w, r: r, st: st, sess: sess, token: c.Value, lc: l.localizer(r, st.UILocales)}
 	base := view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: st.ID, UILocales: st.UILocales}, lc: v.lc}
 	switch {
-	case st.Next != nil && st.Next.Step == oidcprovider.NextClient:
-		l.toClient(base, st.Next.URL)
-		return stepUpView{}, false
 	case st.Next != nil:
-		extendCookie(base.w, base.r, *st.Next)
-		l.redirect(base, st.Next.URL)
+		l.follow(base, *st.Next)
 		return stepUpView{}, false
 	case want != "" && st.Step.Kind != want:
 		// A stale or replayed form: show the step that is needed now.

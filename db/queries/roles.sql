@@ -35,7 +35,7 @@ GROUP BY r.id
 ORDER BY r.name;
 
 -- name: ListPermissionsByName :many
-SELECT id, name FROM permissions WHERE client_id = @client_id AND name = ANY(@names::text[]);
+SELECT id, name, description FROM permissions WHERE client_id = @client_id AND name = ANY(@names::text[]);
 
 -- name: DeleteRolePermissionsExcept :execrows
 -- Takes from the Role every Permission not in keep.

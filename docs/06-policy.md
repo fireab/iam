@@ -103,7 +103,7 @@ All the results are recorded on the IAM Session (`amr`, `acr`, `auth_time`, `ver
 - **`prompt=none`.** Any needed step ends the request with `interaction_required`.
 - **Tokens.** When the Step-up is done, the session's `auth_time`, `amr` and `acr` are copied to the AuthRequest. The code exchange then issues them, and a refresh reads them from the session.
 - **Audit.** These events go on the Tenant's chain, both best effort: `login.step_up_required`, written once per request when the first decision is made (the Step-up page re-evaluates on every view without writing), and `login.step_up_denied`. A re-authentication is audited as `login.reauthenticated` on the Account's chain, in the same transaction as the session update. Factor events come from `internal/mfa`, and a password change is `credential.changed`.
-- **Not in this ticket.** The pages are plain HTML forms like the rest of the login UI, which uses no htmx yet. After the Step-up the flow continues at the code callback, because Consent does not exist yet.
+- **Not in this ticket.** The pages are plain HTML forms like the rest of the login UI, which uses no htmx yet. After the Step-up the flow continues at the Consent page if a Third-party Client needs it (docs/03 §6), else at the code callback.
 
 ### Phone and SMS (decided in 123ru7v3cht)
 

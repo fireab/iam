@@ -16,6 +16,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/op"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 	"github.com/fireab/iam/internal/policy"
@@ -52,7 +53,8 @@ type StepUp struct {
 	// scope, oldest first, for a SessionLimit step (F11, deny_new).
 	Devices []session.Device
 	// Next is set when the request is done with Step-up: the callback
-	// (NextCallback) or the Client with an error (NextClient).
+	// (NextCallback), the Consent page (NextConsent) or the Client with an
+	// error (NextClient).
 	Next *Next
 }
 
@@ -105,16 +107,9 @@ func (p *Provider) tenantSet(ctx context.Context, id string, tenantID uuid.UUID,
 // after each step the login UI calls it to learn the next one. A request
 // of another session, or not waiting, is ErrLoginRequestNotFound.
 func (p *Provider) StepUp(ctx context.Context, id string, sessionID uuid.UUID) (StepUp, error) {
-	ar, err := p.storage.requests.get(ctx, id)
+	ar, accountID, err := p.waiting(ctx, id, sessionID, (*authRequest).waitingForStepUp)
 	if err != nil {
-		return StepUp{}, loginGone(err)
-	}
-	if !ar.waitingForStepUp() || sessionID == uuid.Nil || ar.SessionID != sessionID {
-		return StepUp{}, ErrLoginRequestNotFound
-	}
-	accountID, err := identity.ParseSubject(ar.Subject)
-	if err != nil {
-		return StepUp{}, fmt.Errorf("oidcprovider: auth request subject: %w", err)
+		return StepUp{}, err
 	}
 	sess, err := p.storage.sessions.Get(ctx, sessionID)
 	if errors.Is(err, session.ErrNotFound) {
@@ -144,6 +139,7 @@ func (p *Provider) StepUp(ctx context.Context, id string, sessionID uuid.UUID) (
 // decision is the Step-up result for a request, with the session
 // lifetimes of the effective Policy it was decided under.
 type decision struct {
+	client   clients.Client
 	step     stepup.Step
 	need     bool
 	timeouts session.Timeouts
@@ -153,11 +149,13 @@ type decision struct {
 
 // nextFor turns a Step-up decision into where the browser goes: the
 // callback when nothing is needed (recording the session's authentication
-// on the request and that the session was used in this Tenant), the
+// on the request and that the session was used in this Tenant), or first
+// the Consent page (consent_required with prompt=none); the
 // Step-up page for a step the IAM can run, else the Client with an error
 // (audited as login.step_up_denied; the request ends, so once).
 func (p *Provider) nextFor(ctx context.Context, ar *authRequest, accountID uuid.UUID, sess session.Session, d decision) (Next, error) {
 	step := d.step
+	promptNone := slices.Contains(ar.Prompt, oidc.PromptNone)
 	if !d.need {
 		// The session entered the Tenant: its idle time starts over and its
 		// lifetimes grow to this Policy's (docs/06 §4 "Session lifetimes"). Only now, after
@@ -175,15 +173,26 @@ func (p *Provider) nextFor(ctx context.Context, ar *authRequest, accountID uuid.
 			}
 			sess, expires = touched, touched.ExpiresAt
 		}
-		if err := p.storage.requests.steppedUp(ctx, ar.ID, sess); err != nil {
+		var needed []string
+		if err := p.storage.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+			var err error
+			needed, err = consentNeeded(ctx, tx, d.client, consentKey(d.client, accountID, ar.TenantID), ar)
+			return err
+		}); err != nil {
+			return Next{}, fmt.Errorf("oidcprovider: consent needed: %w", err)
+		}
+		if err := p.storage.requests.steppedUp(ctx, ar.ID, sess, len(needed) == 0); err != nil {
 			return Next{}, loginGone(err)
 		}
-		return Next{
-			Step: NextCallback, URL: op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), ar.ID),
-			SessionTimeouts: d.timeouts, SessionExpires: expires,
-		}, nil
+		next := Next{Step: NextCallback, URL: p.callbackURL(ctx, ar.ID), SessionTimeouts: d.timeouts, SessionExpires: expires}
+		if len(needed) > 0 {
+			if promptNone {
+				return p.endRequest(ctx, ar.ID, errConsentRequired, "the user must consent")
+			}
+			next.Step, next.URL = NextConsent, p.consentURL(ar.ID)
+		}
+		return next, nil
 	}
-	promptNone := slices.Contains(ar.Prompt, oidc.PromptNone)
 	if !step.Supported || promptNone {
 		p.recordStepUp(ctx, ar, accountID, actionStepUpDenied, step)
 	}
@@ -197,6 +206,11 @@ func (p *Provider) nextFor(ctx context.Context, ar *authRequest, accountID uuid.
 		Step: NextStepUp, URL: p.issuer + StepUpPath + "?authRequest=" + url.QueryEscape(ar.ID),
 		SessionTimeouts: d.timeouts,
 	}, nil
+}
+
+// callbackURL is the provider's callback, which issues the request's code.
+func (p *Provider) callbackURL(ctx context.Context, id string) string {
+	return op.AuthCallbackURL(p.op)(op.ContextWithIssuer(ctx, p.issuer), id)
 }
 
 // evaluate gathers the Step-up inputs (docs/06 §4) for the request and the
@@ -293,7 +307,7 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 	}
 	step, need := stepup.Evaluate(in)
 	idle, absolute := pol.Session.Lifetimes()
-	return decision{step: step, need: need, timeouts: session.Timeouts{Idle: idle, Absolute: absolute}, sms: pol.SMS, devices: devices}, nil
+	return decision{client: c, step: step, need: need, timeouts: session.Timeouts{Idle: idle, Absolute: absolute}, sms: pol.SMS, devices: devices}, nil
 }
 
 // recordStepUp audits a Step-up the session needs, or one refused, on the

@@ -75,6 +75,9 @@ type Requests interface {
 	TenantChoices(ctx context.Context, id string, sessionID uuid.UUID, actor audit.Actor) (oidcprovider.TenantChoice, error)
 	ChooseTenant(ctx context.Context, id string, sessionID, tenantID uuid.UUID, actor audit.Actor) (oidcprovider.Next, error)
 	StepUp(ctx context.Context, id string, sessionID uuid.UUID) (oidcprovider.StepUp, error)
+	Consent(ctx context.Context, id string, sessionID uuid.UUID, actor audit.Actor) (oidcprovider.ConsentRequest, error)
+	GiveConsent(ctx context.Context, id string, sessionID uuid.UUID, shown []string, actor audit.Actor) (oidcprovider.Next, error)
+	DeclineConsent(ctx context.Context, id string, sessionID uuid.UUID, actor audit.Actor) (oidcprovider.Next, error)
 	SignOutDevice(ctx context.Context, id string, sessionID, target uuid.UUID, by audit.Actor) error
 }
 
@@ -139,7 +142,7 @@ func NewLogin(cfg LoginConfig) (*Login, error) {
 		return nil, err
 	}
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"identifier", "password", "tenant", "stepup", "error", "logged_out", "reset"} {
+	for _, name := range []string{"identifier", "password", "tenant", "stepup", "consent", "error", "logged_out", "reset"} {
 		t, err := template.ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
@@ -167,6 +170,8 @@ func (l *Login) Handler() http.Handler {
 	mux.HandleFunc("GET "+tenantPath, l.tenantPage)
 	mux.HandleFunc("POST "+tenantPath, l.tenantSubmit)
 	mux.HandleFunc("GET "+stepUpPath, l.stepUpPage)
+	mux.HandleFunc("GET "+consentPath, l.consentPage)
+	mux.HandleFunc("POST "+consentPath, l.consentSubmit)
 	mux.HandleFunc("POST "+stepUpPasswordPath, l.stepUpPassword)
 	mux.HandleFunc("POST "+stepUpTOTPPath, l.stepUpTOTP)
 	mux.HandleFunc("POST "+stepUpRecoveryPath, l.stepUpRecovery)
@@ -196,10 +201,11 @@ type page struct {
 	Email       string // the email or phone typed, or the Account's
 	SigningInAs string
 	Error       string
-	CanReset    bool           // password page: a forgotten one can be reset
-	Ticket      string         // password reset: stands for the right code
-	Tenants     []tenantOption // tenant chooser
-	Passkey     *passkeyForm   // a passkey can be used, or made
+	CanReset    bool            // password page: a forgotten one can be reset
+	Ticket      string          // password reset: stands for the right code
+	Tenants     []tenantOption  // tenant chooser
+	Scopes      []consentOption // Consent
+	Passkey     *passkeyForm    // a passkey can be used, or made
 	// Step-up pages (docs/04 F2).
 	Step          string        // stepup.Kind, or "recovery_codes"
 	Intro         string        // a localized line with data
@@ -639,7 +645,8 @@ func (l *Login) reuseSession(v view) bool {
 }
 
 // continueLogin sends the browser on once the login is recorded and the
-// IAM Session exists: to the provider callback, or to the tenant chooser.
+// IAM Session exists: to the provider callback, or to the page that comes
+// first (tenant chooser, Step-up, Consent).
 func (l *Login) continueLogin(v view, next oidcprovider.Next) {
 	extendCookie(v.w, v.r, next)
 	if next.Step == oidcprovider.NextChooseTenant {

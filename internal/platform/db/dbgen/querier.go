@@ -12,6 +12,8 @@ import (
 )
 
 type Querier interface {
+	// Adds the scopes to those the Account agreed to before.
+	AddConsent(ctx context.Context, arg AddConsentParams) ([]string, error)
 	// An Identifier was proved with a code during the session (Step-up rules 4
 	// and 5). A use: the idle window starts over.
 	AddVerifiedIdentifier(ctx context.Context, arg AddVerifiedIdentifierParams) (IamSession, error)
@@ -43,6 +45,7 @@ type Querier interface {
 	DeleteClaimMapping(ctx context.Context, arg DeleteClaimMappingParams) (int64, error)
 	DeleteClientRedirectURIs(ctx context.Context, clientID uuid.UUID) error
 	DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) error
+	DeleteConsent(ctx context.Context, arg DeleteConsentParams) ([]string, error)
 	DeleteMembership(ctx context.Context, arg DeleteMembershipParams) (Membership, error)
 	// An Account has at most one unconfirmed enrollment: starting a new one
 	// (or confirming) drops the others.
@@ -83,6 +86,7 @@ type Querier interface {
 	GetClientPolicyForUpdate(ctx context.Context, arg GetClientPolicyForUpdateParams) (GetClientPolicyForUpdateRow, error)
 	// The cheap lookup in front of the Redis cache.
 	GetClientVersion(ctx context.Context, clientID string) (int64, error)
+	GetConsent(ctx context.Context, arg GetConsentParams) ([]string, error)
 	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
@@ -126,6 +130,9 @@ type Querier interface {
 	// checked against can change or go away. Take it before the Tenant's audit
 	// chain (any audited step): definition changes lock in that order.
 	HoldAttributeDefs(ctx context.Context, tenantID uuid.UUID) ([]TenantAttributeDef, error)
+	// As GetConsent, and keeps a withdrawal waiting until the transaction ends,
+	// so it sees (and revokes) the Grant made in it.
+	HoldConsent(ctx context.Context, arg HoldConsentParams) ([]string, error)
 	// Keeps a passkey from being removed until the transaction ends.
 	HoldPasskey(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
@@ -271,6 +278,9 @@ type Querier interface {
 	// No row comes back once the budget is spent. The first of a day is always
 	// counted: the caller refuses a budget of 0 itself.
 	ReserveSMS(ctx context.Context, arg ReserveSMSParams) (int32, error)
+	// Every active Grant of an Account for one Client in one Tenant (tenant
+	// scope), whatever its IAM Session: its Consent was withdrawn.
+	RevokeAccountClientGrants(ctx context.Context, arg RevokeAccountClientGrantsParams) ([]RevokeAccountClientGrantsRow, error)
 	// Every active Grant of an Account in one Tenant (tenant scope), whatever
 	// its IAM Session (F10): the sessions and other Tenants' Grants stay.
 	RevokeAccountGrantsInTenant(ctx context.Context, arg RevokeAccountGrantsInTenantParams) ([]RevokeAccountGrantsInTenantRow, error)
@@ -321,8 +331,9 @@ type Querier interface {
 	UpsertClientPolicy(ctx context.Context, arg UpsertClientPolicyParams) (int32, error)
 	// One Grant per (IAM Session, Client, Tenant): a new code exchange of the
 	// same session for the same Client renews it, also after the Client itself
-	// revoked it (RFC 7009) or a session limit ended it (F11): the user signed
-	// in to that Client again, and the limit was applied to this new Grant.
+	// revoked it (RFC 7009), a session limit ended it (F11) or the Account
+	// withdrew its Consent: the user signed in to that Client again, and the
+	// limit and the Consent were checked for this new Grant.
 	// A Grant revoked in its Tenant (an admin, the Membership suspended or
 	// removed, the Client disabled: F10) is renewed only once the session has
 	// authenticated again since (Step-up rule 1 asks for it). Grants revoked

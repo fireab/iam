@@ -19,6 +19,8 @@ button { width: 100%; margin-top: 18px; padding: 10px 12px; font: inherit; font-
 .alt { margin: 16px 0 0; text-align: center; }
 a { color: var(--accent); }
 .tenants button { margin-top: 10px; }
+.scopes { margin: 12px 0 0; padding-left: 1.2em; overflow-wrap: anywhere; }
+.scopes li { margin: 6px 0; }
 .qr-box { display: flex; justify-content: center; margin: 12px 0; }
 .qr { width: 200px; height: 200px; }
 .secret, .codes code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }

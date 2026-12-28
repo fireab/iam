@@ -98,7 +98,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		tenantID = ten.ID
 		if _, _, err := clients.Create(ctx, tx, clients.NewClient{
 			ClientID: cid, Name: "SPA", Type: clients.TypePublic,
-			AuthMethod: clients.AuthNone, OwnerTenantID: &ten.ID, Development: true,
+			AuthMethod: clients.AuthNone, OwnerTenantID: &ten.ID, Development: true, FirstParty: true,
 			RedirectURIs: []string{redirectURI}, AllowedScopes: []string{"openid", "email", "offline_access"},
 			PostLogoutRedirectURIs: []string{postLogoutURI},
 		}, system); err != nil {

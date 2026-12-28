@@ -51,7 +51,7 @@ func (e *env) newAPI(t *testing.T, optIn, platform bool) api {
 		var err error
 		a.client, a.secret, err = clients.Create(ctx, tx, clients.NewClient{
 			ClientID: a.id, Name: "API", Type: clients.TypeConfidential, AuthMethod: clients.AuthClientSecretPost,
-			OwnerTenantID: owner, Development: true, RedirectURIs: []string{redirectURI},
+			OwnerTenantID: owner, Development: true, FirstParty: true, RedirectURIs: []string{redirectURI},
 			PostLogoutRedirectURIs: []string{postLogoutURI},
 			AllowedScopes:          []string{"openid", "email", "offline_access"}, IntrospectionEnabled: optIn,
 		}, system)

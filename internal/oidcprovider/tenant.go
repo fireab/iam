@@ -60,18 +60,21 @@ const (
 	// NextStepUp: Next.URL is the Step-up page (StepUpPath, on the issuer):
 	// the IAM Session must meet the Tenant's Policy first (F2).
 	NextStepUp
+	// NextConsent: Next.URL is the Consent page (ConsentPath, on the
+	// issuer): the Account must agree to what a Third-party Client asks (F1).
+	NextConsent
 )
 
 // Next is the result of CompleteLogin.
 type Next struct {
 	Step NextStep
-	URL  string // for NextCallback, NextClient and NextStepUp
+	URL  string // for every step but NextChooseTenant
 	// SessionTimeouts are the effective Policy's session lifetimes, for
-	// NextCallback and NextStepUp: a new login creates its IAM Session
-	// with them.
+	// NextCallback, NextStepUp and NextConsent: a new login creates its
+	// IAM Session with them.
 	SessionTimeouts session.Timeouts
 	// SessionExpires is the IAM Session's absolute end after it entered
-	// the Tenant (NextCallback of a session that already existed), when
+	// the Tenant (NextCallback or NextConsent of a session that already existed), when
 	// it may have grown: the login UI extends the cookie to it.
 	SessionExpires time.Time
 }
@@ -119,7 +122,7 @@ func (p *Provider) CompleteLogin(ctx context.Context, authRequestID string, l Lo
 // endRequest discards an authenticated request that gets no code and sends
 // the error to the Client.
 func (p *Provider) endRequest(ctx context.Context, id, errType, description string) (Next, error) {
-	// Kept only once its Tenant is set: its code may be on the way.
+	// Kept only once nothing is missing: its code may be on the way.
 	ar, err := p.storage.requests.abandon(ctx, id, (*authRequest).Done)
 	if err != nil {
 		return Next{}, loginGone(err)

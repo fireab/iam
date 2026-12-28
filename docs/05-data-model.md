@@ -512,10 +512,12 @@ CREATE TABLE consents (
   account_id  uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   client_id   uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
   tenant_id   uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  scopes      text[] NOT NULL,
-  granted_at  timestamptz NOT NULL DEFAULT now(),
+  scopes      text[] NOT NULL,              -- every scope agreed to so far
+  granted_at  timestamptz NOT NULL DEFAULT now(),  -- the last time
   PRIMARY KEY (account_id, client_id, tenant_id)
 );
+-- Third-party Clients only (docs/03 §6). Tenant RLS (§3). Withdrawing deletes
+-- the row; the history is in the audit log.
 
 -- private_key_jwt replay protection, per Client (one Client cannot burn
 -- another's jti values); purged hourly once expired
