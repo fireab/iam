@@ -83,7 +83,7 @@ func NewProvider(cfg ProviderConfig, s *Storage) (*Provider, error) {
 		AuthMethodPrivateKeyJWT:  true,
 		GrantTypeRefreshToken:    true,
 		RequestObjectSupported:   false,
-		SupportedScopes:          []string{oidc.ScopeOpenID, oidc.ScopeProfile, oidc.ScopeEmail, oidc.ScopePhone, oidc.ScopeOfflineAccess},
+		SupportedScopes:          []string{oidc.ScopeOpenID, oidc.ScopeProfile, oidc.ScopeEmail, oidc.ScopePhone, oidc.ScopeOfflineAccess, scopeRoles},
 		// Back-channel logout tokens carry sid (docs/04 F9).
 		BackChannelLogoutSupported:        true,
 		BackChannelLogoutSessionSupported: true,
@@ -172,10 +172,15 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(p.discoveryDoc) // #nosec G705 -- our own static JSON document
 }
 
+// scopeRoles puts the Member's roles and permissions for the audience in the
+// access token (docs/03 §6).
+const scopeRoles = "roles"
+
 // claimsSupported are the claims this provider can return (docs/03 §7).
 var claimsSupported = []string{
 	"sub", "iss", "aud", "exp", "iat", "auth_time", "nonce", "acr", "amr", "sid", "azp", "at_hash", "tenant_id", "tenant",
 	"name", "given_name", "family_name", "locale", "picture", "updated_at", "email", "email_verified", "phone_number", "phone_number_verified",
+	"roles", "permissions",
 }
 
 // discoveryConfig is the document, built once: it depends only on the

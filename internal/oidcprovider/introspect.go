@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -34,6 +35,10 @@ type introspection struct {
 	ID        string   `json:"jti,omitempty"`
 	TenantID  string   `json:"tenant_id,omitempty"`
 	SID       string   `json:"sid,omitempty"`
+	// With the roles scope only: what the Member holds now for the calling
+	// Client, not what the token was issued with.
+	Roles       *[]string `json:"roles,omitempty"`
+	Permissions *[]string `json:"permissions,omitempty"`
 }
 
 // introspect answers POST /oauth/introspect (RFC 7662, docs/03 §8) in place
@@ -106,6 +111,7 @@ func (p *Provider) introspectAs(w http.ResponseWriter, r *http.Request, cr clien
 // The state is read from PostgreSQL every time and never cached: several
 // revocations run in their caller's transaction, so a cached "active"
 // could outlive one, and an answer after a revocation must be inactive.
+// The same goes for the Roles and Permissions it reports.
 func (s *Storage) introspectToken(ctx context.Context, raw, issuer string, caller clients.Client) (introspection, error) {
 	c, sid, err := s.parseAccessToken(ctx, raw, issuer)
 	if errors.Is(err, errTokenRefused) {
@@ -137,6 +143,7 @@ func (s *Storage) introspectToken(ctx context.Context, raw, issuer string, calle
 		}
 	}
 	live := false
+	var authority *token.Authority
 	err = s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		var err error
 		live, err = session.GrantIsLive(ctx, tx, session.AccessGrant{
@@ -160,16 +167,24 @@ func (s *Storage) introspectToken(ctx context.Context, raw, issuer string, calle
 			live = false
 			return nil
 		}
+		if err != nil {
+			return err
+		}
+		authority, err = authorityFor(ctx, tx, strings.Fields(c.Scope), tenantID, accountID, caller.ID)
 		return err
 	})
 	if err != nil || !live {
 		return introspection{}, err
 	}
-	return introspection{
+	out := introspection{
 		Active: true, Scope: c.Scope, ClientID: c.ClientID, TokenType: "Bearer",
 		Expiry: c.Expiry.Time().Unix(), IssuedAt: c.IssuedAt.Time().Unix(),
 		Subject: c.Subject, Audience: c.Audience, Issuer: c.Issuer, ID: c.ID, TenantID: c.TenantID, SID: c.SID,
-	}, nil
+	}
+	if authority != nil {
+		out.Roles, out.Permissions = &authority.Roles, &authority.Permissions
+	}
+	return out, nil
 }
 
 // clientCredentials reads a form POST's client authentication: the Basic

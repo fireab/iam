@@ -80,7 +80,7 @@ paths:
                 code_challenge_methods_supported: [S256]
                 token_endpoint_auth_methods_supported: [none, client_secret_basic, client_secret_post, private_key_jwt]
                 id_token_signing_alg_values_supported: [ES256]
-                scopes_supported: [openid, profile, email, phone, offline_access]
+                scopes_supported: [openid, profile, email, phone, offline_access, roles]
                 subject_types_supported: [public]
                 request_parameter_supported: false
                 request_uri_parameter_supported: false
@@ -374,7 +374,9 @@ paths:
         `tokens.access_token_ttl` for the Tenant and Client (5–15 minutes,
         10 by default; docs/06), `aud` = client_id, and the
         claims `scope`, `tenant_id` (always), `sid`, `auth_time`, `amr`,
-        `acr`. ID tokens last 5 minutes and carry `tenant_id` and `tenant`
+        `acr`, and with the `roles` scope `roles` and `permissions` (the
+        Member's in that Tenant for this Client, `[]` when none; read again
+        at every refresh). ID tokens last 5 minutes and carry `tenant_id` and `tenant`
         (the Tenant's slug). No token is signed without a Tenant. A Client
         authenticates with the method it is registered with; a secret in the
         other place (Basic header vs form body) is `invalid_client`.
@@ -576,7 +578,10 @@ paths:
         Everything else (another audience, expired, revoked, malformed, an
         ID token, a refresh token) is answered `{"active": false}` with no
         reason. `tenant_id` is the Tenant the token was issued in; compare
-        it with the Tenant that owns the requested data. Credentials and the
+        it with the Tenant that owns the requested data. With the `roles`
+        scope, `roles` and `permissions` are what the Member holds in that
+        Tenant for the calling Client now, which may differ from what the
+        token was issued with. Credentials and the
         token are read from the form body or the Basic header only, never
         from the query string.
       x-status: implemented
@@ -630,7 +635,7 @@ paths:
                   summary: A live access token
                   value:
                     active: true
-                    scope: openid email
+                    scope: openid email roles
                     client_id: inventory-api
                     token_type: Bearer
                     exp: 1766512800
@@ -641,6 +646,8 @@ paths:
                     jti: 0193f0a4-9c2d-7e10-8a4b-5d6e7f809102
                     tenant_id: ten_0193f0a3-1111-7aaa-8bbb-ccccdddd0001
                     sid: 0193f0a4-7b20-7f01-b2c3-d4e5f6071829
+                    roles: [inventory-manager]
+                    permissions: ["inventory:read", "inventory:write"]
                 inactive:
                   summary: Any other token
                   value:
@@ -2153,7 +2160,7 @@ components:
       name: scope
       in: query
       required: true
-      description: Space-separated; must include `openid`. Scopes the Client is not registered for are dropped.
+      description: Space-separated; must include `openid`. Scopes the Client is not registered for are dropped. `roles` adds the Member's Roles and Permissions to the access token.
       schema:
         type: string
       example: openid email offline_access
@@ -2580,6 +2587,20 @@ components:
         sid:
           type: string
           description: The IAM Session, as in the ID token.
+        roles:
+          type: array
+          items:
+            type: string
+          description: |
+            With the `roles` scope only: the Roles the Member holds now in
+            the Tenant for the calling Client, sorted; empty when none.
+        permissions:
+          type: array
+          items:
+            type: string
+          description: |
+            With the `roles` scope only: the Permissions those Roles bundle,
+            sorted; empty when none.
     LogoutTokenRequest:
       type: object
       required: [logout_token]

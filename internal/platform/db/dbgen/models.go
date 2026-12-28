@@ -534,6 +534,14 @@ type Membership struct {
 	UpdatedAt  pgtype.Timestamptz
 }
 
+type MembershipRole struct {
+	MembershipID uuid.UUID
+	RoleID       uuid.UUID
+	TenantID     uuid.UUID
+	AssignedBy   uuid.NullUUID
+	AssignedAt   pgtype.Timestamptz
+}
+
 type NotificationTemplate struct {
 	ID        uuid.UUID
 	TenantID  uuid.UUID
@@ -567,6 +575,15 @@ type PasswordCredential struct {
 	MfaPending  bool
 }
 
+type Permission struct {
+	ID          uuid.UUID
+	ClientID    uuid.UUID
+	TenantID    uuid.NullUUID
+	Name        string
+	Description pgtype.Text
+	CreatedAt   pgtype.Timestamptz
+}
+
 type RecoveryCode struct {
 	ID         uuid.UUID
 	AccountID  uuid.UUID
@@ -587,6 +604,22 @@ type RefreshToken struct {
 	ExpiresAt     pgtype.Timestamptz
 	IdleExpiresAt pgtype.Timestamptz
 	CreatedAt     pgtype.Timestamptz
+}
+
+type Role struct {
+	ID          uuid.UUID
+	ClientID    uuid.UUID
+	TenantID    uuid.NullUUID
+	Name        string
+	Description pgtype.Text
+	CreatedAt   pgtype.Timestamptz
+}
+
+type RolePermission struct {
+	RoleID       uuid.UUID
+	PermissionID uuid.UUID
+	ClientID     uuid.UUID
+	TenantID     uuid.NullUUID
 }
 
 type SigningKey struct {

@@ -1,6 +1,7 @@
 package token_test
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -13,7 +14,7 @@ import (
 // without tenant_id (docs/03 §7, ADR 0003).
 func TestNoTokenWithoutTenant(t *testing.T) {
 	sc := token.SessionClaims{SessionID: uuid.New(), AMR: []string{"pwd"}}
-	if _, err := token.AccessTokenClaims(sc, []string{"openid"}); !errors.Is(err, token.ErrNoTenant) {
+	if _, err := token.AccessTokenClaims(sc, []string{"openid"}, nil); !errors.Is(err, token.ErrNoTenant) {
 		t.Errorf("access token claims without tenant: err = %v", err)
 	}
 	if _, err := token.IDTokenClaims(sc, false); !errors.Is(err, token.ErrNoTenant) {
@@ -28,7 +29,7 @@ func TestNoTokenWithoutTenant(t *testing.T) {
 func TestTenantClaims(t *testing.T) {
 	ten := uuid.New()
 	sc := token.SessionClaims{TenantID: ten, TenantSlug: "acme", SessionID: uuid.New()}
-	at, err := token.AccessTokenClaims(sc, []string{"openid"})
+	at, err := token.AccessTokenClaims(sc, []string{"openid"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,6 +45,26 @@ func TestTenantClaims(t *testing.T) {
 	}
 	if id["tenant_id"] != "ten_"+ten.String() || id["tenant"] != "acme" {
 		t.Errorf("id token tenant claims = %v %v", id["tenant_id"], id["tenant"])
+	}
+}
+
+// TestRoleClaims: roles and permissions are there only when an Authority is
+// given, and are then lists even when it is empty.
+func TestRoleClaims(t *testing.T) {
+	sc := token.SessionClaims{TenantID: uuid.New()}
+	without, err := token.AccessTokenClaims(sc, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := without["roles"]; ok {
+		t.Error("roles without an Authority")
+	}
+	empty, err := token.AccessTokenClaims(sc, nil, &token.Authority{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := json.Marshal([]any{empty["roles"], empty["permissions"]}); string(raw) != "[[],[]]" {
+		t.Errorf("empty Authority = %s", raw)
 	}
 }
 

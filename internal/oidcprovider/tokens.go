@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,7 +22,8 @@ import (
 // refreshRequest is a validated refresh token, handed back by zitadel/oidc
 // to CreateAccessAndRefreshTokens.
 type refreshRequest struct {
-	tenantSlug string // set by the refresh's eligibility check
+	tenantSlug string           // set by the refresh's eligibility check
+	authority  *token.Authority // likewise, with the roles scope
 	info       session.RefreshInfo
 	scopes     []string
 }
@@ -39,7 +41,11 @@ func (r *refreshRequest) SetCurrentScopes(s []string) { r.scopes = s }
 // sessionBound is a token request that knows its login.
 type sessionBound interface {
 	sessionClaims() token.SessionClaims
+	roleClaims() *token.Authority // nil without the roles scope
 }
+
+func (r *refreshRequest) roleClaims() *token.Authority { return r.authority }
+func (a *authRequest) roleClaims() *token.Authority    { return a.authority }
 
 func (r *refreshRequest) sessionClaims() token.SessionClaims {
 	return token.SessionClaims{TenantID: r.info.TenantID, TenantSlug: r.tenantSlug, SessionID: r.info.SessionID, AuthTime: r.info.AuthTime, AMR: r.info.AMR, ACR: r.info.ACR}
@@ -112,7 +118,9 @@ func (s *Storage) TokenRequestByRefreshToken(ctx context.Context, rt string) (op
 // active, Tenant active, Client owned by or enabled for the Tenant. It runs
 // inside the rotation, after replay detection (a replayed token still
 // revokes everything) and before the token is marked used (a refusal
-// changes nothing). It records the Tenant's slug for the ID token.
+// changes nothing). It records the Tenant's slug for the ID token and the
+// Member's current Roles for the access token: reading them here, a failure
+// leaves the refresh token usable.
 func refreshCheck(r *refreshRequest, c clients.Client) session.RotateCheck {
 	return func(ctx context.Context, tx pgx.Tx, info session.RefreshInfo) (bool, error) {
 		t, err := findEligible(ctx, tx, info.AccountID, c.ID, info.TenantID, c.OwnerTenantID)
@@ -123,8 +131,23 @@ func refreshCheck(r *refreshRequest, c clients.Client) session.RotateCheck {
 			return false, err
 		}
 		r.tenantSlug = t.Slug
-		return true, nil
+		r.authority, err = authorityFor(ctx, tx, r.scopes, info.TenantID, info.AccountID, c.ID)
+		return err == nil, err
 	}
+}
+
+// authorityFor resolves the Member's Roles and Permissions for the audience
+// Client when the roles scope was granted, and is nil otherwise. The
+// audience is the requesting Client until resource arrives (docs/03 §7).
+func authorityFor(ctx context.Context, tx pgx.Tx, scopes []string, tenantID, accountID, audience uuid.UUID) (*token.Authority, error) {
+	if !slices.Contains(scopes, scopeRoles) {
+		return nil, nil
+	}
+	a, err := clients.ResolveAuthority(ctx, tx, tenantID, accountID, audience)
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
 }
 
 // lifetimes are the refresh token lifetimes of an effective policy.
@@ -146,14 +169,22 @@ func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bo
 	}
 	// Resolved at the login, up to ten minutes ago: a Membership suspended
 	// or the Client disabled for the Tenant since then ends here.
-	t, err := s.eligibleTenant(ctx, accountID, c.ID, ar.TenantID, c.OwnerTenantID)
+	// The Roles are read in the same transaction.
+	err = s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		t, err := findEligible(ctx, tx, accountID, c.ID, ar.TenantID, c.OwnerTenantID)
+		if err != nil {
+			return err
+		}
+		ar.tenantSlug = t.Slug
+		ar.authority, err = authorityFor(ctx, tx, ar.Scopes, ar.TenantID, accountID, c.ID)
+		return err
+	})
 	if errors.Is(err, errNotEligible) {
 		return "", 0, oidc.ErrInvalidGrant().WithDescription(notEligibleText)
 	}
 	if err != nil {
 		return "", 0, serverError(ctx, "check tenant", err)
 	}
-	ar.tenantSlug = t.Slug
 	p, err := s.policies.Effective(ctx, ar.TenantID, c.ID)
 	if errors.Is(err, policy.ErrNotFound) { // the Tenant is gone
 		return "", 0, oidc.ErrInvalidGrant().WithDescription(notEligibleText)
@@ -204,10 +235,11 @@ func (s *Storage) GetPrivateClaimsFromRequest(ctx context.Context, req op.TokenR
 	// login, a refresh from its Grant. Any other request has none, so no
 	// access token is signed for it.
 	var sc token.SessionClaims
+	var authority *token.Authority
 	if sb, ok := req.(sessionBound); ok {
-		sc = sb.sessionClaims()
+		sc, authority = sb.sessionClaims(), sb.roleClaims()
 	}
-	claims, err := token.AccessTokenClaims(sc, req.GetScopes())
+	claims, err := token.AccessTokenClaims(sc, req.GetScopes(), authority)
 	if err != nil {
 		return nil, serverError(ctx, "token claims", err)
 	}

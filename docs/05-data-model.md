@@ -320,37 +320,58 @@ CREATE TABLE service_client_settings (
   onboarding_methods text[]              -- NULL = inherit tenant's allowed methods
 );
 
-CREATE TABLE permissions (
+CREATE TABLE permissions (                    -- 00022, 123ru7v3cje
   id          uuid PRIMARY KEY,
   client_id   uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,  -- the API that declares it
+  tenant_id   uuid REFERENCES tenants(id) ON DELETE CASCADE,  -- the Client's owner; NULL = Platform Client
   name        text NOT NULL,              -- inventory:write
   description text,
-  UNIQUE (client_id, name)
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (client_id, name),
+  UNIQUE (id, client_id)
 );
 
-CREATE TABLE roles (
+CREATE TABLE roles (                          -- 00022
   id          uuid PRIMARY KEY,
   client_id   uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-  tenant_id   uuid REFERENCES tenants(id) ON DELETE CASCADE,  -- NULL = defined by Platform for a Platform Client
+  tenant_id   uuid REFERENCES tenants(id) ON DELETE CASCADE,  -- as in permissions: NULL = defined by the Platform
   name        text NOT NULL,
   description text,
-  UNIQUE NULLS NOT DISTINCT (client_id, tenant_id, name)
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (client_id, name),
+  UNIQUE (id, client_id)
 );
 
-CREATE TABLE role_permissions (
-  role_id        uuid NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
-  permission_id  uuid NOT NULL REFERENCES permissions(id) ON DELETE CASCADE,
-  PRIMARY KEY (role_id, permission_id)
+CREATE TABLE role_permissions (               -- 00022
+  role_id        uuid NOT NULL,
+  permission_id  uuid NOT NULL,
+  client_id      uuid NOT NULL,               -- in both foreign keys: a Role holds its own Client's Permissions only
+  tenant_id      uuid REFERENCES tenants(id) ON DELETE CASCADE,
+  PRIMARY KEY (role_id, permission_id),
+  FOREIGN KEY (role_id, client_id) REFERENCES roles (id, client_id) ON DELETE CASCADE,
+  FOREIGN KEY (permission_id, client_id) REFERENCES permissions (id, client_id) ON DELETE CASCADE
 );
 
-CREATE TABLE membership_roles (
-  membership_id uuid NOT NULL REFERENCES memberships(id) ON DELETE CASCADE,
+CREATE TABLE membership_roles (               -- 00022
+  membership_id uuid NOT NULL,
   role_id       uuid NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
-  tenant_id     uuid NOT NULL,               -- denormalized for RLS
+  tenant_id     uuid NOT NULL,               -- the Membership's, held by the foreign key
   assigned_by   uuid,
   assigned_at   timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (membership_id, role_id)
+  PRIMARY KEY (membership_id, role_id),
+  FOREIGN KEY (membership_id, tenant_id) REFERENCES memberships (id, tenant_id) ON DELETE CASCADE
 );
+-- RLS: tenant_isolation on all four, plus the SELECT-only policy for the rows
+-- without a Tenant on the first three, as on client_policies below: a Tenant
+-- reads and assigns a Platform Client's Roles, only the Platform writes them.
+-- Trigger client_owned_guard (first three): tenant_id is the Client's owner,
+-- so a Tenant cannot add a Role to a Platform Client under its own ID.
+-- Trigger membership_roles_guard: the Role is the Membership's own Tenant's
+-- or a Platform Client's.
+-- Code: internal/clients/roles.go. Permission names are resource:action, Role
+-- names have no colon. Audited: permission.declared, role.defined,
+-- role.permissions_changed; role.assigned and role.unassigned also go to the
+-- outbox (webhooks). Assigning or unassigning twice changes nothing.
 
 -- Client Policy: per client, optionally per tenant (for Platform Clients)
 CREATE TABLE client_policies (                -- 00015, 123ru7v3chh
