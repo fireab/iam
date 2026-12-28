@@ -102,6 +102,51 @@ func (ns NullAttrType) Value() (driver.Value, error) {
 	return string(ns.AttrType), nil
 }
 
+type ClaimSource string
+
+const (
+	ClaimSourceProfile     ClaimSource = "profile"
+	ClaimSourceAttribute   ClaimSource = "attribute"
+	ClaimSourceRoles       ClaimSource = "roles"
+	ClaimSourcePermissions ClaimSource = "permissions"
+	ClaimSourceStatic      ClaimSource = "static"
+)
+
+func (e *ClaimSource) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ClaimSource(s)
+	case string:
+		*e = ClaimSource(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ClaimSource: %T", src)
+	}
+	return nil
+}
+
+type NullClaimSource struct {
+	ClaimSource ClaimSource
+	Valid       bool // Valid is true if ClaimSource is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullClaimSource) Scan(value interface{}) error {
+	if value == nil {
+		ns.ClaimSource, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ClaimSource.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullClaimSource) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ClaimSource), nil
+}
+
 type ClientOwner string
 
 const (
@@ -468,6 +513,22 @@ type AuditEventsDefault struct {
 	Details          []byte
 	PrevHash         []byte
 	Hash             []byte
+}
+
+type ClaimMapping struct {
+	ID            uuid.UUID
+	ClientID      uuid.UUID
+	TenantID      uuid.NullUUID
+	ClaimName     string
+	Source        ClaimSource
+	SourceKey     pgtype.Text
+	StaticValue   []byte
+	RequiredScope string
+	InIDToken     bool
+	InAccessToken bool
+	InUserinfo    bool
+	CreatedAt     pgtype.Timestamptz
+	UpdatedAt     pgtype.Timestamptz
 }
 
 type Client struct {

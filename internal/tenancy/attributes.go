@@ -65,6 +65,9 @@ type Attributes map[string]any
 
 var attributeKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
+// ValidAttributeKey reports whether key could be a Tenant Attribute's.
+func ValidAttributeKey(key string) bool { return attributeKeyPattern.MatchString(key) }
+
 const (
 	maxAttributeLength = 256 // characters of a string or enum value: they go into tokens
 	maxEnumValues      = 100
@@ -81,7 +84,7 @@ func (d AttributeDef) validated() (AttributeDef, error) {
 }
 
 func (d AttributeDef) validate() error {
-	if !attributeKeyPattern.MatchString(d.Key) {
+	if !ValidAttributeKey(d.Key) {
 		return fmt.Errorf("%w: key must be lowercase letters, digits and underscores, starting with a letter (1–63)", ErrInvalidDefinition)
 	}
 	if !slices.Contains(attributeTypes, d.Type) {
@@ -166,6 +169,9 @@ func plainNumber(v any) (json.Number, bool) {
 	}
 	return json.Number(s), true
 }
+
+// PlainNumber reports whether n is a number an attribute could hold.
+func PlainNumber(n json.Number) bool { _, ok := plainNumber(n); return ok }
 
 // DefineAttribute adds a Tenant Attribute definition in tx, scoped to the
 // Tenant, and audits it. A required one is asked for when a Membership is

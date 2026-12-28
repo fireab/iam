@@ -79,6 +79,31 @@ func ParseTenantClaim(claim string) (id uuid.UUID, ok bool) {
 	return id, err == nil && TenantClaim(id) == claim
 }
 
+// reservedClaims are the names a Claim Mapping may not use: the claims this
+// IAM sets itself, and the registered ones that change what a token means
+// (docs/05 §2.3).
+var reservedClaims = map[string]bool{
+	"iss": true, "sub": true, "aud": true, "exp": true, "iat": true, "nbf": true, "jti": true,
+	"tenant_id": true, "tenant": true, "acr": true, "amr": true, "auth_time": true, "sid": true,
+	"scope": true, "client_id": true, "azp": true, "nonce": true, "at_hash": true, "c_hash": true, "s_hash": true,
+	"act": true, "may_act": true, "cnf": true, "events": true, "active": true, "token_type": true, "typ": true,
+	"_claim_names": true, "_claim_sources": true,
+}
+
+// ReservedClaim reports whether a Claim Mapping may not use the name. Case
+// does not count: some JSON decoders ignore it.
+func ReservedClaim(name string) bool { return reservedClaims[strings.ToLower(name)] }
+
+// AddMapped copies mapped claims into claims, except reserved names and
+// names that are set already.
+func AddMapped(claims, mapped map[string]any) {
+	for name, v := range mapped {
+		if _, set := claims[name]; !set && !ReservedClaim(name) {
+			claims[name] = v
+		}
+	}
+}
+
 // Authority is what a Member may do at one audience: the roles and
 // permissions claims (docs/03 §6, §7).
 type Authority struct {
@@ -90,9 +115,10 @@ type Authority struct {
 // the provider sets (iss, sub, aud, exp, iat, nbf, jti, client_id): scope
 // (RFC 9068 §2.2.3), tenant_id, sid, the RFC 9068 §2.2.1 authentication
 // claims and, when authority is set (the roles scope), roles and
-// permissions, [] when the Member has none. Without a Tenant it returns
+// permissions, [] when the Member has none. mapped are the Client's Claim
+// Mapping; they replace none of these. Without a Tenant it returns
 // ErrNoTenant.
-func AccessTokenClaims(sc SessionClaims, scopes []string, authority *Authority) (map[string]any, error) {
+func AccessTokenClaims(sc SessionClaims, scopes []string, authority *Authority, mapped map[string]any) (map[string]any, error) {
 	if sc.TenantID == uuid.Nil {
 		return nil, ErrNoTenant
 	}
@@ -102,20 +128,23 @@ func AccessTokenClaims(sc SessionClaims, scopes []string, authority *Authority) 
 		claims["permissions"] = append([]string{}, authority.Permissions...)
 	}
 	addSession(claims, sc, true)
+	AddMapped(claims, mapped)
 	return claims, nil
 }
 
 // IDTokenClaims are the ID token claims the provider does not set itself:
 // tenant_id and tenant (the slug), sid (OIDC Front/Back-Channel Logout)
 // and, for a refreshed ID token, acr, auth_time and amr (the provider
-// copies them only from an authorization request). Without the Tenant's ID
-// and slug it returns ErrNoTenant.
-func IDTokenClaims(sc SessionClaims, fromRefresh bool) (map[string]any, error) {
+// copies them only from an authorization request); then the mapped claims,
+// as in AccessTokenClaims. Without the Tenant's ID and slug it returns
+// ErrNoTenant.
+func IDTokenClaims(sc SessionClaims, fromRefresh bool, mapped map[string]any) (map[string]any, error) {
 	if sc.TenantID == uuid.Nil || sc.TenantSlug == "" {
 		return nil, ErrNoTenant
 	}
 	claims := map[string]any{"tenant": sc.TenantSlug}
 	addSession(claims, sc, fromRefresh)
+	AddMapped(claims, mapped)
 	return claims, nil
 }
 

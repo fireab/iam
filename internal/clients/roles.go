@@ -32,9 +32,9 @@ var (
 )
 
 // Permission names are "resource:action" (inventory:write), Role names are
-// plain (inventory-manager). Some IAM scopes have the same shape
-// (tenant:attributes, users:read): a Permission is only ever a permissions
-// claim for its own audience, so sharing a name grants nothing.
+// plain (inventory-manager). A Permission is also a scope of its Client, in
+// effect only for Members who hold it, so it cannot take the name of a
+// scope everyone gets (IsStandardScope).
 var (
 	permissionPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*(:[a-z0-9._-]+)+$`)
 	rolePattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
@@ -64,6 +64,9 @@ type NewRole struct {
 func DeclarePermission(ctx context.Context, tx pgx.Tx, c Client, name, description string, by audit.Actor) error {
 	if len(name) > maxNameLength || !permissionPattern.MatchString(name) {
 		return fmt.Errorf("clients: invalid permission name %q", name)
+	}
+	if IsStandardScope(name) {
+		return fmt.Errorf("clients: permission name %q is a scope of the IAM", name)
 	}
 	q := dbgen.New(tx)
 	if err := ownsRoles(ctx, q, c); err != nil {
@@ -276,6 +279,20 @@ func ResolveAuthority(ctx context.Context, tx pgx.Tx, tenantID, accountID, audie
 		permissions = append(permissions, r.Permissions...)
 	}
 	return token.Authority{Roles: sortedSet(roles), Permissions: sortedSet(permissions)}, nil
+}
+
+// DeclaredPermissions returns which of names the Client declares as
+// Permissions.
+func DeclaredPermissions(ctx context.Context, tx pgx.Tx, clientID uuid.UUID, names []string) ([]string, error) {
+	rows, err := dbgen.New(tx).ListPermissionsByName(ctx, dbgen.ListPermissionsByNameParams{ClientID: clientID, Names: names})
+	if err != nil {
+		return nil, fmt.Errorf("clients: list permissions: %w", err)
+	}
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.Name
+	}
+	return out, nil
 }
 
 // ownsRoles checks that the transaction may define the Client's Roles: in

@@ -111,7 +111,8 @@ func (p *Provider) introspectAs(w http.ResponseWriter, r *http.Request, cr clien
 // The state is read from PostgreSQL every time and never cached: several
 // revocations run in their caller's transaction, so a cached "active"
 // could outlive one, and an answer after a revocation must be inactive.
-// The same goes for the Roles and Permissions it reports.
+// The same goes for the Roles and Permissions it reports, and for scopes
+// that are Permissions: one the Member lost since is left out.
 func (s *Storage) introspectToken(ctx context.Context, raw, issuer string, caller clients.Client) (introspection, error) {
 	c, sid, err := s.parseAccessToken(ctx, raw, issuer)
 	if errors.Is(err, errTokenRefused) {
@@ -143,7 +144,7 @@ func (s *Storage) introspectToken(ctx context.Context, raw, issuer string, calle
 		}
 	}
 	live := false
-	var authority *token.Authority
+	var now effectiveAccess
 	err = s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		var err error
 		live, err = session.GrantIsLive(ctx, tx, session.AccessGrant{
@@ -170,18 +171,18 @@ func (s *Storage) introspectToken(ctx context.Context, raw, issuer string, calle
 		if err != nil {
 			return err
 		}
-		authority, err = authorityFor(ctx, tx, strings.Fields(c.Scope), tenantID, accountID, caller.ID)
+		now, err = resolveAccess(ctx, tx, tenantID, accountID, caller.ID, strings.Fields(c.Scope))
 		return err
 	})
 	if err != nil || !live {
 		return introspection{}, err
 	}
 	out := introspection{
-		Active: true, Scope: c.Scope, ClientID: c.ClientID, TokenType: "Bearer",
+		Active: true, Scope: strings.Join(now.scopes, " "), ClientID: c.ClientID, TokenType: "Bearer",
 		Expiry: c.Expiry.Time().Unix(), IssuedAt: c.IssuedAt.Time().Unix(),
 		Subject: c.Subject, Audience: c.Audience, Issuer: c.Issuer, ID: c.ID, TenantID: c.TenantID, SID: c.SID,
 	}
-	if authority != nil {
+	if authority := now.roles(); authority != nil {
 		out.Roles, out.Permissions = &authority.Roles, &authority.Permissions
 	}
 	return out, nil

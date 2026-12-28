@@ -121,6 +121,15 @@ var cases = map[string]tableCase{
 			return `INSERT INTO client_policies (client_id, tenant_id) VALUES ($1, NULL)
 				ON CONFLICT ON CONSTRAINT client_policies_client_tenant DO UPDATE SET version = client_policies.version + 1`, []any{w.platform}
 		}},
+	"claim_mappings": {column: "tenant_id", shared: "tenant_id IS NULL",
+		insert: func(t tenantRows) (string, []any) {
+			return `INSERT INTO claim_mappings (id, client_id, tenant_id, claim_name, source, required_scope) VALUES ($1, $2, $3, $4, 'roles', 'roles')`,
+				[]any{uuid.New(), t.client, t.id, uuid.NewString()}
+		},
+		insertShared: func(w world) (string, []any) {
+			return `INSERT INTO claim_mappings (id, client_id, claim_name, source, required_scope) VALUES ($1, $2, $3, 'roles', 'roles')`,
+				[]any{uuid.New(), w.platform, uuid.NewString()}
+		}},
 	"tenant_attribute_defs": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
 		return `INSERT INTO tenant_attribute_defs (id, tenant_id, key, type) VALUES ($1, $2, $3, 'string')`, []any{uuid.New(), t.id, uuid.NewString()}
 	}},

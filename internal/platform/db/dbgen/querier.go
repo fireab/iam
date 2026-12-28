@@ -40,6 +40,7 @@ type Querier interface {
 	// Every TOTP credential of an Account, confirmed or not (MFA reset, F12).
 	DeleteAllTOTP(ctx context.Context, accountID uuid.UUID) (int64, error)
 	DeleteAttributeDef(ctx context.Context, arg DeleteAttributeDefParams) error
+	DeleteClaimMapping(ctx context.Context, arg DeleteClaimMappingParams) (int64, error)
 	DeleteClientRedirectURIs(ctx context.Context, clientID uuid.UUID) error
 	DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) error
 	DeleteMembership(ctx context.Context, arg DeleteMembershipParams) (Membership, error)
@@ -55,6 +56,9 @@ type Querier interface {
 	DisableAccount(ctx context.Context, arg DisableAccountParams) (Account, error)
 	// Disables it; no row is affected when it was not enabled.
 	DisableClientInTenant(ctx context.Context, arg DisableClientInTenantParams) (int64, error)
+	// A Client's mappings in one Tenant: per claim the Tenant's own row, else
+	// the one for every Tenant.
+	EffectiveClaimMappings(ctx context.Context, arg EffectiveClaimMappingsParams) ([]ClaimMapping, error)
 	// Enables a Platform Client in the transaction's Tenant (RLS). No row is
 	// affected when it was enabled already, so concurrent calls change it once.
 	EnableClientInTenant(ctx context.Context, arg EnableClientInTenantParams) (int64, error)
@@ -312,6 +316,8 @@ type Querier interface {
 	UnverifyPhones(ctx context.Context, accountID uuid.UUID) (int64, error)
 	UpdateAttributeDef(ctx context.Context, arg UpdateAttributeDefParams) error
 	UpdateTenantPolicy(ctx context.Context, arg UpdateTenantPolicyParams) (int32, error)
+	// No row when the mapping is there already as given.
+	UpsertClaimMapping(ctx context.Context, arg UpsertClaimMappingParams) (int64, error)
 	UpsertClientPolicy(ctx context.Context, arg UpsertClientPolicyParams) (int32, error)
 	// One Grant per (IAM Session, Client, Tenant): a new code exchange of the
 	// same session for the same Client renews it, also after the Client itself

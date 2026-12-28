@@ -22,37 +22,46 @@ import (
 // refreshRequest is a validated refresh token, handed back by zitadel/oidc
 // to CreateAccessAndRefreshTokens.
 type refreshRequest struct {
-	tenantSlug string           // set by the refresh's eligibility check
-	authority  *token.Authority // likewise, with the roles scope
-	info       session.RefreshInfo
-	scopes     []string
+	member memberClaims // set by the refresh's eligibility check
+	info   session.RefreshInfo
+	scopes []string
 }
 
 var _ op.RefreshTokenRequest = (*refreshRequest)(nil)
 
-func (r *refreshRequest) GetAMR() []string            { return r.info.AMR }
-func (r *refreshRequest) GetAudience() []string       { return []string{r.info.ClientID} }
-func (r *refreshRequest) GetAuthTime() time.Time      { return r.info.AuthTime }
-func (r *refreshRequest) GetClientID() string         { return r.info.ClientID }
-func (r *refreshRequest) GetScopes() []string         { return r.scopes }
-func (r *refreshRequest) GetSubject() string          { return identity.Subject(r.info.AccountID) }
-func (r *refreshRequest) SetCurrentScopes(s []string) { r.scopes = s }
+func (r *refreshRequest) GetAMR() []string       { return r.info.AMR }
+func (r *refreshRequest) GetAudience() []string  { return []string{r.info.ClientID} }
+func (r *refreshRequest) GetAuthTime() time.Time { return r.info.AuthTime }
+func (r *refreshRequest) GetClientID() string    { return r.info.ClientID }
+func (r *refreshRequest) GetScopes() []string    { return r.scopes }
+func (r *refreshRequest) GetSubject() string     { return identity.Subject(r.info.AccountID) }
+
+// SetCurrentScopes narrows the scopes to those the refresh asks for (the
+// library has checked them against the Grant's). openid always stays: the
+// response has an ID token, and without the scope the library would leave
+// tenant_id and sid out of it.
+func (r *refreshRequest) SetCurrentScopes(s []string) {
+	if !slices.Contains(s, oidc.ScopeOpenID) {
+		s = append([]string{oidc.ScopeOpenID}, s...)
+	}
+	r.scopes = s
+}
 
 // sessionBound is a token request that knows its login.
 type sessionBound interface {
 	sessionClaims() token.SessionClaims
-	roleClaims() *token.Authority // nil without the roles scope
+	aboutMember() memberClaims
 }
 
-func (r *refreshRequest) roleClaims() *token.Authority { return r.authority }
-func (a *authRequest) roleClaims() *token.Authority    { return a.authority }
+func (r *refreshRequest) aboutMember() memberClaims { return r.member }
+func (a *authRequest) aboutMember() memberClaims    { return a.member }
 
 func (r *refreshRequest) sessionClaims() token.SessionClaims {
-	return token.SessionClaims{TenantID: r.info.TenantID, TenantSlug: r.tenantSlug, SessionID: r.info.SessionID, AuthTime: r.info.AuthTime, AMR: r.info.AMR, ACR: r.info.ACR}
+	return token.SessionClaims{TenantID: r.info.TenantID, TenantSlug: r.member.tenantSlug, SessionID: r.info.SessionID, AuthTime: r.info.AuthTime, AMR: r.info.AMR, ACR: r.info.ACR}
 }
 
 func (a *authRequest) sessionClaims() token.SessionClaims {
-	return token.SessionClaims{TenantID: a.TenantID, TenantSlug: a.tenantSlug, SessionID: a.SessionID, AuthTime: a.AuthTime, AMR: a.AMR, ACR: a.ACR}
+	return token.SessionClaims{TenantID: a.TenantID, TenantSlug: a.member.tenantSlug, SessionID: a.SessionID, AuthTime: a.AuthTime, AMR: a.AMR, ACR: a.ACR}
 }
 
 // CreateAccessToken handles a code exchange without offline_access: the
@@ -118,36 +127,22 @@ func (s *Storage) TokenRequestByRefreshToken(ctx context.Context, rt string) (op
 // active, Tenant active, Client owned by or enabled for the Tenant. It runs
 // inside the rotation, after replay detection (a replayed token still
 // revokes everything) and before the token is marked used (a refusal
-// changes nothing). It records the Tenant's slug for the ID token and the
-// Member's current Roles for the access token: reading them here, a failure
-// leaves the refresh token usable.
+// changes nothing). It records what the tokens say about the Member now and
+// narrows the request to the scopes in effect; the Grant keeps the scopes
+// it was given, so a Permission gained later counts at the next refresh.
+// Reading them here, a failure leaves the refresh token usable.
 func refreshCheck(r *refreshRequest, c clients.Client) session.RotateCheck {
 	return func(ctx context.Context, tx pgx.Tx, info session.RefreshInfo) (bool, error) {
-		t, err := findEligible(ctx, tx, info.AccountID, c.ID, info.TenantID, c.OwnerTenantID)
+		member, scopes, err := resolveMember(ctx, tx, c, info.TenantID, info.AccountID, r.scopes)
 		if errors.Is(err, errNotEligible) {
 			return false, nil
 		}
 		if err != nil {
 			return false, err
 		}
-		r.tenantSlug = t.Slug
-		r.authority, err = authorityFor(ctx, tx, r.scopes, info.TenantID, info.AccountID, c.ID)
-		return err == nil, err
+		r.member, r.scopes = member, scopes
+		return true, nil
 	}
-}
-
-// authorityFor resolves the Member's Roles and Permissions for the audience
-// Client when the roles scope was granted, and is nil otherwise. The
-// audience is the requesting Client until resource arrives (docs/03 §7).
-func authorityFor(ctx context.Context, tx pgx.Tx, scopes []string, tenantID, accountID, audience uuid.UUID) (*token.Authority, error) {
-	if !slices.Contains(scopes, scopeRoles) {
-		return nil, nil
-	}
-	a, err := clients.ResolveAuthority(ctx, tx, tenantID, accountID, audience)
-	if err != nil {
-		return nil, err
-	}
-	return &a, nil
 }
 
 // lifetimes are the refresh token lifetimes of an effective policy.
@@ -169,14 +164,13 @@ func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bo
 	}
 	// Resolved at the login, up to ten minutes ago: a Membership suspended
 	// or the Client disabled for the Tenant since then ends here.
-	// The Roles are read in the same transaction.
+	// What the tokens say about the Member is read in the same transaction.
+	// The Grant records the scopes asked for, the tokens carry those in
+	// effect (refreshCheck).
+	requested := ar.Scopes
 	err = s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		t, err := findEligible(ctx, tx, accountID, c.ID, ar.TenantID, c.OwnerTenantID)
-		if err != nil {
-			return err
-		}
-		ar.tenantSlug = t.Slug
-		ar.authority, err = authorityFor(ctx, tx, ar.Scopes, ar.TenantID, accountID, c.ID)
+		var err error
+		ar.member, ar.Scopes, err = resolveMember(ctx, tx, c, ar.TenantID, accountID, requested)
 		return err
 	})
 	if errors.Is(err, errNotEligible) {
@@ -198,7 +192,7 @@ func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bo
 	}
 	refresh, err := s.sessions.Authorize(ctx, session.GrantInput{
 		SessionID: ar.SessionID, AccountID: accountID, ClientID: c.ID, ClientRef: c.ClientID,
-		TenantID: ar.TenantID, Scopes: ar.Scopes, Actor: requestActor(ctx), Lifetimes: lifetimes(p), Limits: limits,
+		TenantID: ar.TenantID, Scopes: requested, Actor: requestActor(ctx), Lifetimes: lifetimes(p), Limits: limits,
 	}, withRefresh)
 	switch {
 	case errors.Is(err, session.ErrGrantRevoked):
@@ -235,11 +229,11 @@ func (s *Storage) GetPrivateClaimsFromRequest(ctx context.Context, req op.TokenR
 	// login, a refresh from its Grant. Any other request has none, so no
 	// access token is signed for it.
 	var sc token.SessionClaims
-	var authority *token.Authority
+	var member memberClaims
 	if sb, ok := req.(sessionBound); ok {
-		sc, authority = sb.sessionClaims(), sb.roleClaims()
+		sc, member = sb.sessionClaims(), sb.aboutMember()
 	}
-	claims, err := token.AccessTokenClaims(sc, req.GetScopes(), authority)
+	claims, err := token.AccessTokenClaims(sc, req.GetScopes(), member.authority, member.mapped.accessToken)
 	if err != nil {
 		return nil, serverError(ctx, "token claims", err)
 	}
@@ -258,7 +252,8 @@ func newTokenID() string { return uuid.Must(uuid.NewV7()).String() }
 // SetUserinfoFromRequest fills the userinfo part of an ID token. The
 // library copies it over the ID token's claims, so the subject must be set
 // here or the ID token loses its sub. Profile and email claims are served
-// by the userinfo endpoint (123ru7v3ck1), not put in the ID token.
+// by the userinfo endpoint (123ru7v3ck1), not put in the ID token unless
+// the Client's Claim Mapping does.
 //
 // It also adds the ID token claims the library leaves out (sid; and
 // auth_time, amr, acr after a refresh, see token.IDTokenClaims).
@@ -269,7 +264,7 @@ func (s *Storage) SetUserinfoFromRequest(ctx context.Context, userinfo *oidc.Use
 		return serverError(ctx, "id token claims", token.ErrNoTenant)
 	}
 	_, fromRefresh := req.(*refreshRequest)
-	claims, err := token.IDTokenClaims(sb.sessionClaims(), fromRefresh)
+	claims, err := token.IDTokenClaims(sb.sessionClaims(), fromRefresh, sb.aboutMember().mapped.idToken)
 	if err != nil {
 		return serverError(ctx, "id token claims", err)
 	}
