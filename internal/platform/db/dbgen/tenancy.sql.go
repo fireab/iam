@@ -86,19 +86,20 @@ func (q *Queries) GetTenant(ctx context.Context, id uuid.UUID) (Tenant, error) {
 }
 
 const insertMembership = `-- name: InsertMembership :one
-INSERT INTO memberships (id, tenant_id, account_id, status, added_by, added_via)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO memberships (id, tenant_id, account_id, status, added_by, added_via, attributes)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT ON CONSTRAINT memberships_tenant_account DO NOTHING
 RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at
 `
 
 type InsertMembershipParams struct {
-	ID        uuid.UUID
-	TenantID  uuid.UUID
-	AccountID uuid.UUID
-	Status    MembershipStatus
-	AddedBy   uuid.NullUUID
-	AddedVia  string
+	ID         uuid.UUID
+	TenantID   uuid.UUID
+	AccountID  uuid.UUID
+	Status     MembershipStatus
+	AddedBy    uuid.NullUUID
+	AddedVia   string
+	Attributes []byte
 }
 
 // No row when the Account is already a Member (the transaction stays usable).
@@ -110,6 +111,7 @@ func (q *Queries) InsertMembership(ctx context.Context, arg InsertMembershipPara
 		arg.Status,
 		arg.AddedBy,
 		arg.AddedVia,
+		arg.Attributes,
 	)
 	var i Membership
 	err := row.Scan(
@@ -289,15 +291,16 @@ SELECT m.id AS membership_id, m.status AS membership_status, m.created_at AS mem
 FROM memberships m
 JOIN accounts a ON a.id = m.account_id
 LEFT JOIN account_identifiers e ON e.account_id = a.id AND e.kind = 'email' AND e.is_primary
-WHERE m.tenant_id = $1 AND m.id > $2
+WHERE m.tenant_id = $1 AND m.id > $2 AND m.attributes @> $3::jsonb
 ORDER BY m.id
-LIMIT $3
+LIMIT $4
 `
 
 type ListTenantMembersParams struct {
-	TenantID uuid.UUID
-	After    uuid.UUID
-	PageSize int32
+	TenantID   uuid.UUID
+	After      uuid.UUID
+	Attributes []byte
+	PageSize   int32
 }
 
 type ListTenantMembersRow struct {
@@ -314,8 +317,15 @@ type ListTenantMembersRow struct {
 // accounts, so a Tenant never sees Accounts that are not its Members
 // (docs/05 §3). Filtered by tenant_id explicitly, and by RLS in tenant
 // scope. Keyset pagination by membership id (uuid v7: creation order).
+// attributes is a filter, {} for none. It is applied to the rows of the
+// Tenant's index: row-level security keeps @> off the GIN index (docs/05 §3).
 func (q *Queries) ListTenantMembers(ctx context.Context, arg ListTenantMembersParams) ([]ListTenantMembersRow, error) {
-	rows, err := q.db.Query(ctx, listTenantMembers, arg.TenantID, arg.After, arg.PageSize)
+	rows, err := q.db.Query(ctx, listTenantMembers,
+		arg.TenantID,
+		arg.After,
+		arg.Attributes,
+		arg.PageSize,
+	)
 	if err != nil {
 		return nil, err
 	}

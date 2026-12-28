@@ -50,7 +50,9 @@ type Membership struct {
 	AccountID uuid.UUID
 	Status    MembershipStatus
 	AddedVia  AddedVia
-	CreatedAt time.Time
+	// Attributes are the Tenant Attribute values.
+	Attributes Attributes
+	CreatedAt  time.Time
 }
 
 // NewMembership describes a Membership to create.
@@ -60,19 +62,28 @@ type NewMembership struct {
 	Status    MembershipStatus // default pending
 	AddedVia  AddedVia
 	AddedBy   *uuid.UUID // the Account or Client that added it, if any
+	// Attributes are checked against the Tenant's definitions: a required
+	// one must be there, whatever adds the Membership.
+	Attributes Attributes
 }
 
 // AddMember creates a Membership in tx, which must be scoped to the Tenant
 // (InTenantTx) or the platform, and writes membership.created to the audit
 // log and the outbox. It returns ErrAlreadyMember, leaving tx usable, if
-// the Account is one already.
+// the Account is one already, and the errors of Attributes for its values.
 func AddMember(ctx context.Context, tx pgx.Tx, in NewMembership, by audit.Actor) (Membership, error) {
 	if in.Status == "" {
 		in.Status = MembershipPending
 	}
-	row, err := dbgen.New(tx).InsertMembership(ctx, dbgen.InsertMembershipParams{
+	q := dbgen.New(tx)
+	attributes, err := newAttributes(ctx, q, in.TenantID, in.Attributes)
+	if err != nil {
+		return Membership{}, err
+	}
+	row, err := q.InsertMembership(ctx, dbgen.InsertMembershipParams{
 		ID: uuid.Must(uuid.NewV7()), TenantID: in.TenantID, AccountID: in.AccountID,
 		Status: in.Status, AddedBy: nullUUID(in.AddedBy), AddedVia: string(in.AddedVia),
+		Attributes: attributes,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Membership{}, ErrAlreadyMember
@@ -80,7 +91,10 @@ func AddMember(ctx context.Context, tx pgx.Tx, in NewMembership, by audit.Actor)
 	if err != nil {
 		return Membership{}, fmt.Errorf("tenancy: insert membership: %w", err)
 	}
-	m := membershipFromRow(row)
+	m, err := membershipFromRow(row)
+	if err != nil {
+		return Membership{}, err
+	}
 	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
 		TenantID: &m.TenantID, Action: "membership.created", TargetType: "membership", TargetID: &m.ID,
 		SubjectAccountID: &m.AccountID, Result: audit.Success,
@@ -106,7 +120,7 @@ func GetMembership(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID
 	if err != nil {
 		return Membership{}, fmt.Errorf("tenancy: get membership: %w", err)
 	}
-	return membershipFromRow(row), nil
+	return membershipFromRow(row)
 }
 
 // Member is one row of a Tenant's user listing.
@@ -120,15 +134,30 @@ type Member struct {
 	Email            string // primary email, "" if none
 }
 
-// ListMembers returns a page of the Tenant's Members, after the given
-// Membership ID (uuid.Nil for the first page). The listing joins through
+// MemberQuery selects a page of a Tenant's Members.
+type MemberQuery struct {
+	After      uuid.UUID  // the last Membership ID of the page before; uuid.Nil for the first
+	PageSize   int32      // 1-200
+	Attributes Attributes // only Members that have all these values
+}
+
+// ListMembers returns a page of the Tenant's Members. A filter on an
+// attribute the Tenant does not define, or of the wrong type, is refused
+// with the errors of Attributes. The listing joins through
 // memberships (docs/05 §3) and filters by the Tenant itself; in tenant scope
 // (InTenantTx) row-level security also limits it to that Tenant.
-func ListMembers(ctx context.Context, tx pgx.Tx, tenantID, after uuid.UUID, pageSize int32) ([]Member, error) {
-	if pageSize < 1 || pageSize > 200 {
+func ListMembers(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, page MemberQuery) ([]Member, error) {
+	if page.PageSize < 1 || page.PageSize > 200 {
 		return nil, fmt.Errorf("tenancy: page size must be 1–200")
 	}
-	rows, err := dbgen.New(tx).ListTenantMembers(ctx, dbgen.ListTenantMembersParams{TenantID: tenantID, After: after, PageSize: pageSize})
+	q := dbgen.New(tx)
+	filter, err := attributeFilter(ctx, q, tenantID, page.Attributes)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.ListTenantMembers(ctx, dbgen.ListTenantMembersParams{
+		TenantID: tenantID, After: page.After, PageSize: page.PageSize, Attributes: filter,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("tenancy: list members: %w", err)
 	}
@@ -168,11 +197,15 @@ func AccountMemberships(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) ([]
 	return out, nil
 }
 
-func membershipFromRow(r dbgen.Membership) Membership {
+func membershipFromRow(r dbgen.Membership) (Membership, error) {
+	attributes, err := decodeAttributes(r.Attributes)
+	if err != nil {
+		return Membership{}, err
+	}
 	return Membership{
 		ID: r.ID, TenantID: r.TenantID, AccountID: r.AccountID, Status: r.Status,
-		AddedVia: AddedVia(r.AddedVia), CreatedAt: r.CreatedAt.Time,
-	}
+		AddedVia: AddedVia(r.AddedVia), Attributes: attributes, CreatedAt: r.CreatedAt.Time,
+	}, nil
 }
 
 func nullUUID(id *uuid.UUID) uuid.NullUUID {

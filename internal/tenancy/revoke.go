@@ -33,7 +33,10 @@ func SuspendMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID
 	if err != nil {
 		return Membership{}, fmt.Errorf("tenancy: suspend membership: %w", err)
 	}
-	m := membershipFromRow(row)
+	m, err := membershipFromRow(row)
+	if err != nil {
+		return Membership{}, err
+	}
 	return m, membershipEnded(ctx, tx, m, "membership.suspended", session.ReasonMembershipSuspended, by, map[string]any{})
 }
 
@@ -62,7 +65,10 @@ func RemoveMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID,
 	if err != nil {
 		return Membership{}, fmt.Errorf("tenancy: remove membership: %w", err)
 	}
-	m := membershipFromRow(row)
+	m, err := membershipFromRow(row)
+	if err != nil {
+		return Membership{}, err
+	}
 	return m, membershipEnded(ctx, tx, m, "membership.removed", session.ReasonMembershipRemoved, by, map[string]any{"roles_unassigned": roles})
 }
 
