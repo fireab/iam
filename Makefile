@@ -43,8 +43,8 @@ test-isolation: ## Run the cross-tenant isolation suite, the M2 exit criterion (
 	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" IAM_TEST_REQUIRE_SERVICES=1 \
 	go test -count=1 -run '$(ISOLATION_RUN)' ./internal/web/ ./internal/clients/ ./internal/platform/db/
 
-# The M4 exit criterion: every Client kind x Tenant x scope set gives exactly
-# the expected claims (internal/web/token_matrix_test.go). CI runs it too.
+# The M4 exit criterion: a Platform, a Tenant and a Third-party Client x two
+# Tenants x five scope sets give exactly the expected claims (internal/web/token_matrix_test.go). CI runs it too.
 test-token-matrix: ## Run the token contents test matrix, the M4 exit criterion (needs `make up`)
 	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" IAM_TEST_REQUIRE_SERVICES=1 \
 	go test -count=1 -run TokenMatrix ./internal/web/

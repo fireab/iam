@@ -18,10 +18,11 @@ import (
 	"github.com/fireab/iam/internal/token"
 )
 
-// The token contents matrix (123ru7v3cjj), the M4 exit criterion: every
-// kind of Client × two Tenants × the scope sets of matrixRows. It compares
-// the whole set of claims, so a claim nobody expected fails it too. A new
-// claim or scope belongs in matrixRows, with the value docs/03 §6-7 gives it.
+// The token contents matrix (123ru7v3cjj), the M4 exit criterion: a
+// Platform, a Tenant and a Third-party Client × two Tenants × the scope sets
+// of matrixRows. It compares the whole set of claims, so a claim nobody
+// expected fails it too. A new claim or scope belongs in matrixRows, with the
+// value docs/03 §6-7 gives it.
 
 // matrixClaims are what one sign-in must give, besides the claims every
 // token has (tokenMatrix.check).
@@ -32,6 +33,8 @@ type matrixClaims struct {
 
 type claimSet map[string]any
 
+const pictureURL = "https://cdn.example.com/ana.png"
+
 // matrixRow is one scope set and what it gives in each Tenant.
 type matrixRow struct {
 	scope       string
@@ -39,10 +42,13 @@ type matrixRow struct {
 }
 
 func (r matrixRow) in(tenant string) matrixClaims {
-	if tenant == "beta" {
+	switch tenant {
+	case "login":
+		return r.login
+	case "beta":
 		return r.beta
 	}
-	return r.login
+	panic("no such Tenant in the matrix: " + tenant)
 }
 
 const everyScope = "openid profile email roles tenant:attributes inventory:read inventory:write offline_access"
@@ -102,13 +108,13 @@ func matrixRows(kind string) []matrixRow {
 				scope:    "openid profile email roles tenant:attributes inventory:read offline_access",
 				access:   claimSet{"roles": viewer, "permissions": viewerMay, "staff_no": "A-107"},
 				idToken:  claimSet{"teams": viewer, "staff_no": "A-107"},
-				userinfo: claimSet{"teams": viewer, "staff_no": "A-107", "name": "Ana Bekele", "locale": "en", "email": userEmail, "email_verified": true},
+				userinfo: claimSet{"teams": viewer, "staff_no": "A-107", "name": "Ana Bekele", "given_name": "Ana", "family_name": "Bekele", "picture": pictureURL, "locale": "en", "email": userEmail, "email_verified": true},
 			},
 			beta: matrixClaims{
 				scope:    everyScope,
 				access:   claimSet{"roles": manager, "permissions": managerMay, "staff_no": "B-204", "region": "beta-south", "hectares": 22.0},
 				idToken:  claimSet{"teams": manager, "staff_no": "B-204"},
-				userinfo: claimSet{"teams": manager, "staff_no": "B-204", "region": "beta-south", "name": "Ana Bekele", "locale": "en", "email": userEmail, "email_verified": true},
+				userinfo: claimSet{"teams": manager, "staff_no": "B-204", "region": "beta-south", "name": "Ana Bekele", "given_name": "Ana", "family_name": "Bekele", "picture": pictureURL, "locale": "en", "email": userEmail, "email_verified": true},
 			},
 		},
 	}
@@ -130,7 +136,7 @@ type matrixTenant struct {
 type matrixClient struct {
 	kind     string
 	byTenant map[string]clients.Client
-	roles    map[string]uuid.UUID // by Client ID + Role name
+	roles    map[string]uuid.UUID // by Client ID + "/" + role
 }
 
 type tokenMatrix struct {
@@ -145,7 +151,7 @@ type tokenMatrix struct {
 func newTokenMatrix(t *testing.T) tokenMatrix {
 	t.Helper()
 	se := newStepUpEnv(t)
-	se.env.exec(t, `UPDATE accounts SET display_name = 'Ana Bekele' WHERE id = $1`, se.acct.ID)
+	se.env.exec(t, `UPDATE accounts SET display_name = 'Ana Bekele', given_name = 'Ana', family_name = 'Bekele', picture_url = $2 WHERE id = $1`, se.acct.ID, pictureURL)
 	m := tokenMatrix{stepUpEnv: se, tenants: map[string]*matrixTenant{
 		"login": {Tenant: se.login, b: se.browser(t), acr: token.ACRPassword, amr: []any{"pwd"}, only: []string{se.login.ID.String(), "A-107", "login-north", "-viewer"}},
 		"beta":  {Tenant: se.beta, b: se.browser(t), acr: token.ACRMFA, amr: []any{"pwd", "otp"}, only: []string{se.beta.ID.String(), "B-204", "beta-south", "-manager"}},
@@ -179,10 +185,19 @@ func newTokenMatrix(t *testing.T) tokenMatrix {
 
 func (m tokenMatrix) inTenantOf(t *testing.T, ten *matrixTenant, fn func(context.Context, pgx.Tx) error) {
 	t.Helper()
-	ctx := context.Background()
-	if err := m.d.Pool.InTenantTx(ctx, ten.ID, func(tx pgx.Tx) error { return fn(ctx, tx) }); err != nil {
-		t.Fatal(err)
+	m.inTenantID(t, ten.ID, fn)
+}
+
+// kind returns the matrix's Client of that kind.
+func (m tokenMatrix) kind(t *testing.T, name string) matrixClient {
+	t.Helper()
+	for _, k := range m.kinds {
+		if k.kind == name {
+			return k
+		}
 	}
+	t.Fatalf("no %s Client in the matrix", name)
+	return matrixClient{}
 }
 
 // newKind registers the Client (one in each Tenant if owned), its Roles and
@@ -223,7 +238,7 @@ func (m tokenMatrix) newKind(t *testing.T, kind string, owned, firstParty bool) 
 				if err != nil {
 					return err
 				}
-				k.roles[c.ClientID+name] = r.ID
+				k.roles[c.ClientID+"/"+name] = r.ID
 			}
 			if owner != nil {
 				return nil // mapped by the owner, below
@@ -280,7 +295,7 @@ func (m tokenMatrix) setRole(t *testing.T, k matrixClient, tenant, role string, 
 	}
 	ten := m.tenants[tenant]
 	m.inTenantOf(t, ten, func(ctx context.Context, tx pgx.Tx) error {
-		return change(ctx, tx, ten.ID, ten.membership, k.roles[k.byTenant[tenant].ClientID+role], system)
+		return change(ctx, tx, ten.ID, ten.membership, k.roles[k.byTenant[tenant].ClientID+"/"+role], system)
 	})
 }
 
@@ -296,9 +311,16 @@ func (m tokenMatrix) enrollTOTP(t *testing.T, b *browser) {
 	}
 }
 
-// signIn enters the Tenant with the kind's Client. Only the Third-party
+// issued is a token response with the code it was exchanged for, "" after a
+// refresh.
+type issued struct {
+	tokenResponse
+	code string
+}
+
+// enterWith enters the Tenant with the kind's Client. Only the Third-party
 // Client may be sent to Consent, which is given.
-func (m tokenMatrix) signIn(t *testing.T, k matrixClient, tenant, scope string) tokenResponse {
+func (m tokenMatrix) enterWith(t *testing.T, k matrixClient, tenant, scope string) issued {
 	t.Helper()
 	c := k.byTenant[tenant]
 	b := m.tenants[tenant].b.as(c.ClientID)
@@ -306,25 +328,26 @@ func (m tokenMatrix) signIn(t *testing.T, k matrixClient, tenant, scope string) 
 	if !c.FirstParty && strings.Contains(loc, "/login/consent?") {
 		loc = b.answer(t, id, b.do(t, "GET", loc, nil, nil), "allow").header.Get("Location")
 	}
-	tr := b.exchange(t, b.codeAt(t, loc))
+	code := b.codeAt(t, loc)
+	tr := b.exchange(t, code)
 	if tr.status != http.StatusOK {
 		t.Fatalf("sign in: %+v", tr)
 	}
-	return tr
+	return issued{tr, code}
 }
 
-func (m tokenMatrix) refresh(t *testing.T, k matrixClient, tenant string, tr tokenResponse) tokenResponse {
+func (m tokenMatrix) refresh(t *testing.T, k matrixClient, tenant string, tr issued) issued {
 	t.Helper()
 	next := m.tenants[tenant].b.as(k.byTenant[tenant].ClientID).refresh(t, tr.RefreshToken)
 	if next.status != http.StatusOK {
 		t.Fatalf("refresh in %s: %+v", tenant, next)
 	}
-	return next
+	return issued{tokenResponse: next}
 }
 
 // check compares every claim of the access token, the ID token and
-// userinfo with want. nonce is the ID token's, nil after a refresh.
-func (m tokenMatrix) check(t *testing.T, k matrixClient, tenant string, tr tokenResponse, nonce any, want matrixClaims) {
+// userinfo with want, and the scope of the token response.
+func (m tokenMatrix) check(t *testing.T, k matrixClient, tenant string, tr issued, want matrixClaims) {
 	t.Helper()
 	ten, clientID := m.tenants[tenant], k.byTenant[tenant].ClientID
 	typ, access := m.verify(t, tr.AccessToken)
@@ -337,20 +360,24 @@ func (m tokenMatrix) check(t *testing.T, k matrixClient, tenant string, tr token
 		t.Fatalf("userinfo = %d %v", status, userinfo)
 	}
 
+	if tr.Scope != want.scope {
+		t.Errorf("token response: scope = %q, want %q", tr.Scope, want.scope)
+	}
+
 	sub, sid := identity.Subject(m.acct.ID), access["sid"]
 	if s, _ := sid.(string); s == "" {
 		t.Error("access token has no sid")
 	}
 	common := claimSet{"sub": sub, "tenant_id": token.TenantClaim(ten.ID)}
 	session := claimSet{"iss": m.srv.URL, "aud": []any{clientID}, "sid": sid, "acr": ten.acr, "amr": ten.amr}
-	idOnly, idChanging := claimSet{"tenant": tenant, "azp": clientID}, []string{"exp", "iat", "auth_time", "at_hash"}
-	if nonce != nil { // a sign-in: the code's hash is there too
-		idOnly["nonce"] = nonce
-		idChanging = append(idChanging, "c_hash")
+	idOnly := claimSet{"tenant": tenant, "azp": clientID, "at_hash": token.AccessTokenHash(tr.AccessToken)}
+	if tr.code != "" {
+		idOnly["nonce"] = "n-1"
+		idOnly["c_hash"] = token.AccessTokenHash(tr.code) // the same hash, of the code
 	}
 	compare := func(what string, got map[string]any, changing []string, parts ...claimSet) {
 		t.Helper()
-		// Values that differ each time: present, not compared.
+		// Times and IDs the test cannot know: present, not compared.
 		for _, name := range changing {
 			if got[name] == nil {
 				t.Errorf("%s: no %s", what, name)
@@ -381,7 +408,7 @@ func (m tokenMatrix) check(t *testing.T, k matrixClient, tenant string, tr token
 	}
 	compare("access token", access, []string{"exp", "iat", "nbf", "jti", "auth_time"},
 		common, session, claimSet{"client_id": clientID, "scope": want.scope}, want.access)
-	compare("ID token", idToken, idChanging, common, session, idOnly, want.idToken)
+	compare("ID token", idToken, []string{"exp", "iat", "auth_time"}, common, session, idOnly, want.idToken)
 	var changing []string
 	if strings.Contains(" "+want.scope+" ", " profile ") {
 		changing = []string{"updated_at"}
@@ -397,15 +424,31 @@ func TestTokenMatrix(t *testing.T) {
 		for tenant := range m.tenants {
 			for _, row := range matrixRows(k.kind) {
 				t.Run(k.kind+"/"+tenant+"/"+strings.ReplaceAll(row.scope, " ", "+"), func(t *testing.T) {
-					m.check(t, k, tenant, m.signIn(t, k, tenant, row.scope), "n-1", row.in(tenant))
+					m.check(t, k, tenant, m.enterWith(t, k, tenant, row.scope), row.in(tenant))
 				})
 			}
 		}
 	}
 
+	// The same in one IAM Session that goes from Tenant to Tenant: Beta's
+	// browser enters Login, with the second factor it has, and Beta again.
+	login, beta := *m.tenants["login"], m.tenants["beta"]
+	login.b, login.acr, login.amr = beta.b, beta.acr, beta.amr
+	switching := m
+	switching.tenants = map[string]*matrixTenant{"login": &login, "beta": beta}
+	for _, k := range m.kinds {
+		t.Run("switch/"+k.kind, func(t *testing.T) {
+			rows := matrixRows(k.kind)
+			row := rows[len(rows)-1]
+			for _, tenant := range []string{"beta", "login", "beta"} {
+				switching.check(t, k, tenant, switching.enterWith(t, k, tenant, row.scope), row.in(tenant))
+			}
+		})
+	}
+
 	// A Tenant Client has no tokens in the other Tenant.
 	for tenant, other := range map[string]string{"login": "beta", "beta": "login"} {
-		b := m.tenants[tenant].b.as(m.kinds[1].byTenant[tenant].ClientID)
+		b := m.tenants[tenant].b.as(m.kind(t, "tenant").byTenant[tenant].ClientID)
 		_, loc := b.enterAt(t, url.Values{"tenant": {other}})
 		wantClientError(t, tenant+"'s Tenant Client in "+other, loc, "access_denied")
 	}
@@ -428,7 +471,7 @@ func TestTokenMatrixAfterChanges(t *testing.T) {
 			setStaffNo(t, "A-107")
 			rows := matrixRows(k.kind)
 			row := rows[len(rows)-1]
-			login, beta := m.signIn(t, k, "login", row.scope), m.signIn(t, k, "beta", row.scope)
+			login, beta := m.enterWith(t, k, "login", row.scope), m.enterWith(t, k, "beta", row.scope)
 
 			// Another Role, which holds the Permission that was missing.
 			m.setRole(t, k, "login", "viewer", false)
@@ -436,26 +479,26 @@ func TestTokenMatrixAfterChanges(t *testing.T) {
 			setStaffNo(t, "A-108")
 			login, beta = m.refresh(t, k, "login", login), m.refresh(t, k, "beta", beta)
 			auditor := []any{k.kind + "-auditor"}
-			profile := claimSet{"name": "Ana Bekele", "locale": "en", "email": userEmail, "email_verified": true}
+			profile := claimSet{"name": "Ana Bekele", "given_name": "Ana", "family_name": "Bekele", "picture": pictureURL, "locale": "en", "email": userEmail, "email_verified": true}
 			with := func(more claimSet) claimSet { out := maps.Clone(profile); maps.Copy(out, more); return out }
-			m.check(t, k, "login", login, nil, matrixClaims{
+			m.check(t, k, "login", login, matrixClaims{
 				scope:    "openid profile email roles tenant:attributes inventory:write offline_access",
 				access:   claimSet{"roles": auditor, "permissions": []any{"inventory:write"}, "staff_no": "A-108", "hectares": 11.0},
 				idToken:  claimSet{"teams": auditor, "staff_no": "A-108"},
 				userinfo: with(claimSet{"teams": auditor, "staff_no": "A-108"}),
 			})
-			m.check(t, k, "beta", beta, nil, row.beta)
+			m.check(t, k, "beta", beta, row.beta)
 
 			// No Role left: empty lists, and no custom scope.
 			m.setRole(t, k, "login", "auditor", false)
 			login, beta = m.refresh(t, k, "login", login), m.refresh(t, k, "beta", beta)
-			m.check(t, k, "login", login, nil, matrixClaims{
+			m.check(t, k, "login", login, matrixClaims{
 				scope:    "openid profile email roles tenant:attributes offline_access",
 				access:   claimSet{"roles": []any{}, "permissions": []any{}, "staff_no": "A-108"},
 				idToken:  claimSet{"teams": []any{}, "staff_no": "A-108"},
 				userinfo: with(claimSet{"teams": []any{}, "staff_no": "A-108"}),
 			})
-			m.check(t, k, "beta", beta, nil, row.beta)
+			m.check(t, k, "beta", beta, row.beta)
 		})
 	}
 }
