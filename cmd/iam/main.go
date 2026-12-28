@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -25,6 +26,7 @@ import (
 	"github.com/fireab/iam/internal/buildinfo"
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/contact"
+	"github.com/fireab/iam/internal/httpapi"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/notice"
@@ -180,8 +182,21 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		}
 		deps.OIDC = provider.Handler()
 		deps.Login = login.Handler()
+		if deps.API, err = newAPI(issuer, provider); err != nil {
+			return err
+		}
 		return server.Run(ctx, cfg, deps, args)
 	})
+}
+
+// newAPI builds the Management API. No operation is served yet
+// (api/openapi.yaml, x-status), so it has no Server.
+func newAPI(issuer string, provider *oidcprovider.Provider) (http.Handler, error) {
+	ops, err := httpapi.ContractOperations()
+	if err != nil {
+		return nil, err
+	}
+	return httpapi.NewHandler(httpapi.Config{Issuer: issuer, Verify: provider.VerifyServiceToken, Operations: ops})
 }
 
 // newPasskeys binds passkeys to the issuer's host and origin (docs/08 §2):

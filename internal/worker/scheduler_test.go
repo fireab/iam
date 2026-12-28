@@ -24,6 +24,13 @@ func TestDefaultJobsRunAsAppRole(t *testing.T) {
 			INSERT INTO outbox_events (id, type, payload, created_at, processed_at) VALUES
 			  (gen_random_uuid(), 'old', '{}', now() - interval '10 days', now() - interval '8 days'),
 			  (gen_random_uuid(), 'pending', '{}', now(), NULL)`)
+		if err != nil {
+			return err
+		}
+		// Client assertions: one long expired, one still usable.
+		_, err = tx.Exec(ctx, `
+			INSERT INTO used_client_assertions (client_id, jti, expires_at) VALUES
+			  ('svc', 'expired', now() - interval '1 hour'), ('svc', 'current', now() + interval '1 minute')`)
 		return err
 	})
 	if err != nil {
@@ -47,6 +54,13 @@ func TestDefaultJobsRunAsAppRole(t *testing.T) {
 		types, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
 			t.Fatal(err)
+		}
+		var jtis string
+		if err := tx.QueryRow(ctx, `SELECT string_agg(jti, ',') FROM used_client_assertions`).Scan(&jtis); err != nil {
+			t.Fatal(err)
+		}
+		if jtis != "current" {
+			t.Errorf("used assertions after purge = %s, want only the current one", jtis)
 		}
 		if len(types) != 1 || types[0] != "pending" {
 			t.Errorf("outbox after purge = %v, want only the pending event", types)

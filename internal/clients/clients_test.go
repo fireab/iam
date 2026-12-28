@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/db/dbtest"
 	"github.com/fireab/iam/internal/platform/redis"
@@ -91,7 +92,8 @@ func TestCreateValidates(t *testing.T) {
 	cases := map[string]func(*NewClient){
 		"public with secret":        func(c *NewClient) { c.AuthMethod = AuthClientSecretBasic },
 		"confidential without auth": func(c *NewClient) { c.Type = TypeConfidential },
-		"service client":            func(c *NewClient) { c.Type, c.AuthMethod = TypeService, AuthPrivateKeyJWT },
+		"looks like an Account":     func(c *NewClient) { c.ClientID = identity.Subject(uuid.New()) },
+		"service settings":          func(c *NewClient) { c.Service = &ServiceSettings{APIScopes: []string{"users:read"}} },
 		"no redirect URI":           func(c *NewClient) { c.RedirectURIs = nil },
 		"http redirect":             func(c *NewClient) { c.RedirectURIs = []string{"http://localhost/cb"} },
 		"bad post-logout URI":       func(c *NewClient) { c.PostLogoutRedirectURIs = []string{"https://x.example.com/#a"} },

@@ -5747,8 +5747,8 @@ components:
         An access token of the IAM (`typ: at+jwt`) with the scopes each operation
         lists.
 
-        - A Service Client gets one at `POST /oauth/token` with `grant_type=client_credentials` (`api/oidc.yaml`), `private_key_jwt` preferred. It carries the Service Client's `tenant_id`, and only tenant scopes.
-        - The consoles use internal tokens bound to the admin's IAM Session. Only those of a Platform Admin carry `platform:*` scopes.
+        - A Service Client gets one at `POST /oauth/token` with `grant_type=client_credentials` (`api/oidc.yaml`), `private_key_jwt` preferred. It carries the Service Client's `tenant_id`, the issuer as `aud`, and only tenant scopes. The Client, its scopes and its Tenant are read on every call: once the Client is disabled or the Tenant suspended the answer is `401`, and a scope taken away is `403`, also for tokens issued before.
+        - The consoles use internal tokens bound to the admin's IAM Session (M6; refused until then). Only those of a Platform Admin carry `platform:*` scopes.
     sessionCookie:
       type: apiKey
       in: cookie
@@ -6210,7 +6210,7 @@ components:
                 type: https://iam.example.com/errors/insufficient_scope
                 title: The token does not allow this
                 status: 403
-                detail: The scope users:read is required
+                detail: 'Required scope: users:read'
                 instance: urn:trace:4bf92f3577b34da6a3ce929d0e0e4736
             csrf:
               value:

@@ -30,7 +30,7 @@ import (
 // Type is a Client type (docs/03-protocols.md §4).
 type Type = dbgen.ClientType
 
-// The Client types. Service Clients arrive with the Management API (M5).
+// The Client types.
 const (
 	TypePublic       = dbgen.ClientTypePublic
 	TypeConfidential = dbgen.ClientTypeConfidential
@@ -89,6 +89,8 @@ type Client struct {
 	IntrospectionEnabled bool               `json:"introspection_enabled,omitempty"`
 	Enabled              bool               `json:"enabled"`
 	Keys                 jose.JSONWebKeySet `json:"keys"` // private_key_jwt public keys
+	// Service is set for a Service Client only.
+	Service *ServiceSettings `json:"service,omitempty"`
 }
 
 // NewClient describes a Client to register.
@@ -118,6 +120,8 @@ type NewClient struct {
 	IntrospectionEnabled bool
 	// Keys are public JWKs (JSON) for private_key_jwt.
 	Keys []json.RawMessage
+	// Service is required for a Service Client, and only for one.
+	Service *ServiceSettings
 }
 
 var (
@@ -158,6 +162,11 @@ func Create(ctx context.Context, tx pgx.Tx, in NewClient, by audit.Actor) (Clien
 	}
 	if err := insertRedirectURIs(ctx, q, row.ID, in.RedirectURIs); err != nil {
 		return Client{}, "", err
+	}
+	if in.Service != nil {
+		if err := insertServiceSettings(ctx, q, row.ID, *in.OwnerTenantID, *in.Service); err != nil {
+			return Client{}, "", err
+		}
 	}
 	for _, k := range keys {
 		raw, err := json.Marshal(k)
@@ -263,6 +272,9 @@ func addSecret(ctx context.Context, q *dbgen.Queries, id uuid.UUID) (string, err
 // client.updated audit and outbox events. The version bumps (trigger), so
 // cached copies are no longer used.
 func SetRedirectURIs(ctx context.Context, tx pgx.Tx, c Client, uris []string, by audit.Actor) (Client, error) {
+	if c.Type == TypeService {
+		return Client{}, fmt.Errorf("%w: a Service Client has none", ErrInvalidRedirectURI)
+	}
 	if len(uris) == 0 {
 		return Client{}, fmt.Errorf("%w: at least one redirect URI is required", ErrInvalidRedirectURI)
 	}
@@ -324,17 +336,27 @@ func load(ctx context.Context, q *dbgen.Queries, row dbgen.Client) (Client, erro
 		}
 		c.Keys.Keys = append(c.Keys.Keys, k)
 	}
+	if c.Type == TypeService {
+		if c.Service, err = loadServiceSettings(ctx, q, row.ID); err != nil {
+			return Client{}, err
+		}
+	}
 	return c, nil
 }
 
 // authMethods lists the methods each Client type may use (docs/03 §4). The
 // clients_auth_method CHECK in the migration enforces the same rule as a
-// second guard. Service Clients are registered through the Management API
-// (M5), so none are accepted here yet.
+// second guard (00026 for Service Clients).
 var authMethods = map[Type][]AuthMethod{
 	TypePublic:       {AuthNone},
 	TypeConfidential: {AuthPrivateKeyJWT, AuthClientSecretBasic, AuthClientSecretPost},
+	TypeService:      {AuthPrivateKeyJWT, AuthClientSecretBasic},
 }
+
+// accountSubjectPrefix starts the sub of an Account (identity.Subject). The
+// sub of a Service Client's token is its client_id, so no client_id may look
+// like an Account (RFC 9068 §5).
+const accountSubjectPrefix = "acc_"
 
 // normalizeAndValidate de-duplicates the URI lists, checks the NewClient
 // and parses its keys.
@@ -343,11 +365,14 @@ func (in *NewClient) normalizeAndValidate() ([]jose.JSONWebKey, error) {
 	if in.ClientID != "" && !clientIDPattern.MatchString(in.ClientID) {
 		errs = append(errs, fmt.Errorf("client_id must be 3–64 characters of A-Z, a-z, 0-9, '.', '_', '-'"))
 	}
+	if strings.HasPrefix(strings.ToLower(in.ClientID), accountSubjectPrefix) {
+		errs = append(errs, fmt.Errorf("client_id must not start with %q", accountSubjectPrefix))
+	}
 	if strings.TrimSpace(in.Name) == "" {
 		errs = append(errs, errors.New("name is required"))
 	}
 	if !slices.Contains(authMethods[in.Type], in.AuthMethod) {
-		errs = append(errs, fmt.Errorf("type %q cannot use auth method %q (docs/03 §4; service Clients come with the Management API)", in.Type, in.AuthMethod))
+		errs = append(errs, fmt.Errorf("type %q cannot use auth method %q (docs/03 §4)", in.Type, in.AuthMethod))
 	}
 	if in.PKCEOptional && in.Type != TypeConfidential {
 		errs = append(errs, errors.New("only confidential Clients may make PKCE optional (ADR 0007)"))
@@ -355,7 +380,12 @@ func (in *NewClient) normalizeAndValidate() ([]jose.JSONWebKey, error) {
 	if in.IntrospectionEnabled && in.Type == TypePublic {
 		errs = append(errs, errors.New("a public Client cannot use introspection: it cannot authenticate"))
 	}
-	if len(in.RedirectURIs) == 0 {
+	switch {
+	case in.Type == TypeService:
+		errs = append(errs, in.validateService()...)
+	case in.Service != nil:
+		errs = append(errs, errors.New("only a Service Client has service settings"))
+	case len(in.RedirectURIs) == 0:
 		errs = append(errs, errors.New("at least one redirect URI is required"))
 	}
 	in.RedirectURIs = dedupe(in.RedirectURIs)

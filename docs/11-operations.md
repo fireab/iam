@@ -97,7 +97,7 @@ Worker jobs take a PostgreSQL advisory lock, so running one worker per host is s
 **Sample relying party** (`examples/samplerp`): a server-rendered app that signs in with the authorization code flow (PKCE S256, `state`, `nonce`), verifies the ID token itself (ES256 signature against the JWKS, `iss`, `aud`/`azp`, `exp`/`iat`, `nonce`, `at_hash`, `tenant_id`), calls userinfo and logs out with `id_token_hint`. It uses no OIDC client library, so it also checks the provider as a black box; `TestSampleRelyingParty` runs it end to end in the integration tests. Against the dev stack:
 
 ```
-make up && make seed            # note sample-web's client_secret (or: iam seed --reset-secret); sample-spa is Third-party and shows Consent
+make up && make seed            # note sample-web's client_secret (or: iam seed --reset-secret); sample-spa is Third-party and shows Consent; sample-backend is a Service Client for the Management API
 SAMPLE_RP_CLIENT_SECRET=... make sample-rp
 # open http://localhost:4000, sign in as dev@example.com
 ```

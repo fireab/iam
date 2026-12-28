@@ -343,7 +343,7 @@ func TestDiscoveryAndJWKS(t *testing.T) {
 		if rt, _ := json.Marshal(d["response_types_supported"]); string(rt) != `["code"]` {
 			t.Errorf("%s response types %s", p, rt)
 		}
-		if gt, _ := json.Marshal(d["grant_types_supported"]); string(gt) != `["authorization_code","refresh_token"]` {
+		if gt, _ := json.Marshal(d["grant_types_supported"]); string(gt) != `["authorization_code","refresh_token","client_credentials"]` {
 			t.Errorf("%s grant types %s", p, gt)
 		}
 		if pk, _ := json.Marshal(d["code_challenge_methods_supported"]); string(pk) != `["S256"]` || d["request_uri_parameter_supported"] != false {

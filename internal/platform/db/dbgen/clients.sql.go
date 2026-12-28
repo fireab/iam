@@ -145,6 +145,22 @@ func (q *Queries) GetClientVersion(ctx context.Context, clientID string) (int64,
 	return version, err
 }
 
+const getServiceClientSettings = `-- name: GetServiceClientSettings :one
+SELECT client_id, tenant_id, api_scopes, onboarding_methods FROM service_client_settings WHERE client_id = $1
+`
+
+func (q *Queries) GetServiceClientSettings(ctx context.Context, clientID uuid.UUID) (ServiceClientSetting, error) {
+	row := q.db.QueryRow(ctx, getServiceClientSettings, clientID)
+	var i ServiceClientSetting
+	err := row.Scan(
+		&i.ClientID,
+		&i.TenantID,
+		&i.ApiScopes,
+		&i.OnboardingMethods,
+	)
+	return i, err
+}
+
 const getTenantBySlug = `-- name: GetTenantBySlug :one
 SELECT id, slug, name, status, suspended_at, purge_after, created_at, updated_at FROM tenants WHERE slug = $1
 `
@@ -284,6 +300,28 @@ type InsertClientSecretParams struct {
 
 func (q *Queries) InsertClientSecret(ctx context.Context, arg InsertClientSecretParams) error {
 	_, err := q.db.Exec(ctx, insertClientSecret, arg.ID, arg.ClientID, arg.SecretHash)
+	return err
+}
+
+const insertServiceClientSettings = `-- name: InsertServiceClientSettings :exec
+INSERT INTO service_client_settings (client_id, tenant_id, api_scopes, onboarding_methods)
+VALUES ($1, $2, $3, $4)
+`
+
+type InsertServiceClientSettingsParams struct {
+	ClientID          uuid.UUID
+	TenantID          uuid.UUID
+	ApiScopes         []string
+	OnboardingMethods []string
+}
+
+func (q *Queries) InsertServiceClientSettings(ctx context.Context, arg InsertServiceClientSettingsParams) error {
+	_, err := q.db.Exec(ctx, insertServiceClientSettings,
+		arg.ClientID,
+		arg.TenantID,
+		arg.ApiScopes,
+		arg.OnboardingMethods,
+	)
 	return err
 }
 

@@ -59,6 +59,18 @@ func CreateTenant(ctx context.Context, tx pgx.Tx, slug, name string, by audit.Ac
 	return Tenant{ID: row.ID, Slug: row.Slug, Name: row.Name}, nil
 }
 
+// IsActive reports whether the Tenant exists and is active (docs/04 F15).
+func IsActive(ctx context.Context, tx pgx.Tx, id uuid.UUID) (bool, error) {
+	row, err := dbgen.New(tx).GetTenant(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("tenancy: get: %w", err)
+	}
+	return row.Status == dbgen.TenantStatusActive, nil
+}
+
 // GetBySlug returns the Tenant with this slug.
 func GetBySlug(ctx context.Context, tx pgx.Tx, slug string) (Tenant, error) {
 	row, err := dbgen.New(tx).GetTenantBySlug(ctx, slug)

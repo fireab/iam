@@ -107,6 +107,7 @@ type Querier interface {
 	GetRefreshTokenForUpdate(ctx context.Context, tokenHash []byte) (GetRefreshTokenForUpdateRow, error)
 	// The verified phone an Account's SMS factor sends to.
 	GetSMSFactorPhone(ctx context.Context, accountID uuid.UUID) (AccountIdentifier, error)
+	GetServiceClientSettings(ctx context.Context, clientID uuid.UUID) (ServiceClientSetting, error)
 	GetSessionAccount(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	GetSessionStatus(ctx context.Context, id uuid.UUID) (SessionStatus, error)
 	GetTenant(ctx context.Context, id uuid.UUID) (Tenant, error)
@@ -156,6 +157,7 @@ type Querier interface {
 	// No row when the Client has a Role of that name.
 	InsertRole(ctx context.Context, arg InsertRoleParams) (Role, error)
 	InsertRolePermission(ctx context.Context, arg InsertRolePermissionParams) (int64, error)
+	InsertServiceClientSettings(ctx context.Context, arg InsertServiceClientSettingsParams) error
 	InsertSession(ctx context.Context, arg InsertSessionParams) (IamSession, error)
 	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) error
 	InsertTOTP(ctx context.Context, arg InsertTOTPParams) error

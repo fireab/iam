@@ -55,6 +55,8 @@ type Deps struct {
 	OIDC http.Handler
 	// Login serves the login UI (/login, /login/*); nil leaves it unmounted.
 	Login http.Handler
+	// API serves the Management API (/api/v1/); nil leaves it unmounted.
+	API http.Handler
 }
 
 // Run starts the public and internal (metrics) listeners and blocks until
@@ -172,6 +174,9 @@ func NewHandler(deps Deps) http.Handler {
 	if deps.Login != nil {
 		mux.Handle("/login", deps.Login)
 		mux.Handle("/login/", deps.Login)
+	}
+	if deps.API != nil {
+		mux.Handle("/api/v1/", deps.API)
 	}
 
 	var h http.Handler = mux

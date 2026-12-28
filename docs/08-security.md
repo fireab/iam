@@ -8,7 +8,7 @@
 4. Asymmetric signing (ES256 default), `kid` in the header, rotated every 90 days, `alg: none` and HS* rejected.
 5. Short access tokens (5–15 min), always with an `aud`.
 6. Refresh tokens rotate on every use; reuse revokes the token family.
-7. Confidential and service Clients use `private_key_jwt` (preferred) or a hashed secret, sent as `client_secret_basic` or `client_secret_post` (RFC 6749 §2.3.1). Each Client is held to the method it registered: a secret in the other place is refused. The assertion's `aud` is a single value, the token endpoint or the issuer; `exp` is at most 5 min ahead; `jti` replay is blocked per Client.
+7. Confidential and service Clients use `private_key_jwt` (preferred) or a hashed secret, sent as `client_secret_basic` or `client_secret_post` (RFC 6749 §2.3.1). Each Client is held to the method it registered: a secret in the other place is refused. The assertion's `aud` is a single value, the token endpoint or the issuer; `exp` is at most 5 min ahead; `jti` replay is blocked per Client. This holds at the token, revocation and introspection endpoints for every grant: assertions are checked by `clients.Authenticator`, never by zitadel/oidc, which would accept one again.
 8. Rate limiting and lockout on login, OTP, reset and token endpoints. Breached-password check.
 9. Append-only, hash-chained audit log of every authentication, token issuance, admin action and security event.
 10. Tenant isolation: `tenant_id` comes from the token or the session, is never trusted from input, and is enforced by row-level security as a second guard.

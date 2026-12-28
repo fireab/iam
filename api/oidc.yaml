@@ -49,7 +49,7 @@ paths:
         advertised (served from memory, `Cache-Control: public, max-age=3600`):
         `response_types_supported` is `["code"]`,
         `response_modes_supported` is `["query"]`, `grant_types_supported` is
-        `authorization_code` and `refresh_token`, PKCE method `S256` only,
+        `authorization_code`, `refresh_token` and `client_credentials`, PKCE method `S256` only,
         no request objects, `claims_supported` listing every claim we issue (not the names a
         Client's Claim Mapping adds),
         `acr_values_supported` the levels a login can reach
@@ -77,7 +77,7 @@ paths:
                 jwks_uri: http://localhost:8080/oauth/jwks
                 response_types_supported: [code]
                 response_modes_supported: [query]
-                grant_types_supported: [authorization_code, refresh_token]
+                grant_types_supported: [authorization_code, refresh_token, client_credentials]
                 code_challenge_methods_supported: [S256]
                 token_endpoint_auth_methods_supported: [none, client_secret_basic, client_secret_post, private_key_jwt]
                 id_token_signing_alg_values_supported: [ES256]
@@ -403,6 +403,18 @@ paths:
         authenticates with the method it is registered with; a secret in the
         other place (Basic header vs form body) is `invalid_client`.
         Responses carry `Cache-Control: no-store`.
+
+        **`client_credentials`** (docs/04 F6) is for Service Clients only, and
+        their only grant. The access token is for the Management API
+        (`api/openapi.yaml`): `sub` and `client_id` are the Client's
+        `client_id`, `aud` is the issuer, `tenant_id` always the Tenant that
+        owns the Client (no parameter changes it), and there is no `sid`,
+        `amr`, Role or mapped claim. `scope` is required, and every scope must
+        be among the Client's `api_scopes`; otherwise `invalid_scope` and no
+        token. There is no refresh token or ID token. Any other Client, and a
+        Service Client whose Tenant is not active, gets
+        `unauthorized_client`. The Client authenticates with
+        `private_key_jwt` (preferred) or `client_secret_basic`.
       x-status: implemented
       security:
         - clientSecretBasic: []
@@ -428,6 +440,13 @@ paths:
                   grant_type: refresh_token
                   refresh_token: rt1.AZoi3...Q.h1V0...
                   client_id: sample-spa
+              service:
+                summary: A Service Client with private_key_jwt
+                value:
+                  grant_type: client_credentials
+                  scope: users:create users:read
+                  client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+                  client_assertion: eyJhbGciOiJFUzI1NiIsImtpZCI6ImsxIn0...
       responses:
         "200":
           description: Tokens.
@@ -438,13 +457,22 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TokenResponse"
-              example:
-                access_token: eyJhbGciOiJFUzI1NiIsImtpZCI6Ii4uLiIsInR5cCI6ImF0K2p3dCJ9...
-                token_type: Bearer
-                expires_in: 599
-                scope: openid offline_access inventory:read
-                refresh_token: rt1.AZoi3...Q.h1V0...
-                id_token: eyJhbGciOiJFUzI1NiIsImtpZCI6Ii4uLiIsInR5cCI6IkpXVCJ9...
+              examples:
+                signIn:
+                  value:
+                    access_token: eyJhbGciOiJFUzI1NiIsImtpZCI6Ii4uLiIsInR5cCI6ImF0K2p3dCJ9...
+                    token_type: Bearer
+                    expires_in: 599
+                    scope: openid offline_access inventory:read
+                    refresh_token: rt1.AZoi3...Q.h1V0...
+                    id_token: eyJhbGciOiJFUzI1NiIsImtpZCI6Ii4uLiIsInR5cCI6IkpXVCJ9...
+                service:
+                  summary: To a Service Client
+                  value:
+                    access_token: eyJhbGciOiJFUzI1NiIsImtpZCI6Ii4uLiIsInR5cCI6ImF0K2p3dCJ9...
+                    token_type: Bearer
+                    expires_in: 600
+                    scope: users:create users:read
         "400":
           description: OAuth 2.0 error response (RFC 6749 §5.2).
           content:
@@ -470,10 +498,33 @@ paths:
                   value:
                     error: invalid_grant
                     error_description: the user withdrew consent; sign in again
+                scopeNotAllowed:
+                  summary: A scope outside the Service Client's api_scopes
+                  value:
+                    error: invalid_scope
+                    error_description: a requested scope is not allowed for this client
+                notAServiceClient:
+                  summary: client_credentials from any other Client
+                  value:
+                    error: unauthorized_client
+                    error_description: client_credentials is for Service Clients only
+                serviceTenant:
+                  summary: The Service Client's Tenant is suspended
+                  value:
+                    error: unauthorized_client
+                    error_description: the client's tenant is not active
         "401":
           $ref: "#/components/responses/OAuthError"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "500":
+          description: The IAM could not answer (`server_error`). No token was issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: server_error
   /oidc/userinfo:
     get:
       tags: [Session]
@@ -567,6 +618,12 @@ paths:
                 client_secret:
                   type: string
                   description: Only for a client_secret_post Client.
+                client_assertion:
+                  type: string
+                  description: Only for a private_key_jwt Client.
+                client_assertion_type:
+                  type: string
+                  const: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
             example:
               token: rt1.AZoi3...Q.h1V0...
               token_type_hint: refresh_token
@@ -2270,7 +2327,8 @@ components:
         private_key_jwt (RFC 7523), sent in the form body with
         `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`.
         `iss` = `sub` = client_id, `aud` exactly the token endpoint or the
-        issuer, `exp` at most 5 minutes ahead, `jti` single use per Client.
+        issuer, `exp` at most 5 minutes ahead, `jti` single use per Client, at
+        whichever endpoint it was used. Anything else is `invalid_client`.
     publicClient:
       type: apiKey
       in: query
@@ -2802,7 +2860,7 @@ components:
       properties:
         grant_type:
           type: string
-          enum: [authorization_code, refresh_token]
+          enum: [authorization_code, refresh_token, client_credentials]
         code:
           type: string
         redirect_uri:
@@ -2812,6 +2870,11 @@ components:
           type: string
         refresh_token:
           type: string
+        scope:
+          type: string
+          description: |
+            Space-separated. Required for `client_credentials`; on a refresh it may
+            narrow the Grant's scopes.
         client_id:
           type: string
         client_secret:
