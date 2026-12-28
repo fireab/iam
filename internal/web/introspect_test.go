@@ -81,8 +81,13 @@ func (a api) enable(t *testing.T, on bool) {
 
 func (e *env) inTenant(t *testing.T, fn func(context.Context, pgx.Tx) error) {
 	t.Helper()
+	e.inTenantID(t, e.tenantID, fn)
+}
+
+func (e *env) inTenantID(t *testing.T, id uuid.UUID, fn func(context.Context, pgx.Tx) error) {
+	t.Helper()
 	ctx := context.Background()
-	if err := e.d.Pool.InTenantTx(ctx, e.tenantID, func(tx pgx.Tx) error { return fn(ctx, tx) }); err != nil {
+	if err := e.d.Pool.InTenantTx(ctx, id, func(tx pgx.Tx) error { return fn(ctx, tx) }); err != nil {
 		t.Fatal(err)
 	}
 }
