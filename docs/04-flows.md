@@ -168,6 +168,8 @@ sequenceDiagram
   IAM-->>BE: 202 {invitation_id | account_id, status}
 ```
 
+Decided in 123ru7v3k7b: the Management API reads the Service Client and its Tenant on every call. Disabling the Client, suspending the Tenant or taking a scope away therefore counts at once, also for tokens already issued. The checks run before the request's parameters are read: operation served (`404`), token (`401`), scope (`403`).
+
 ---
 
 ## F7. Creating a user through the API (onboarding)

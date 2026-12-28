@@ -105,13 +105,17 @@ func (s *Storage) GetClientByClientID(ctx context.Context, clientID string) (op.
 	case !c.Enabled:
 		return nil, errors.New("oidcprovider: client disabled")
 	}
-	return client{c}, nil
+	return client{c: c, asserted: assertedClient(ctx) == clientID}, nil
 }
 
 // AuthorizeClientIDSecret checks client_secret_basic and client_secret_post
 // credentials; where the secret came from is in the context
-// (withRequestActor), and must match the Client's method.
+// (withRequestActor), and must match the Client's method. A Client whose
+// assertion was verified has nothing more to prove.
 func (s *Storage) AuthorizeClientIDSecret(ctx context.Context, clientID, secret string) error {
+	if clientID != "" && assertedClient(ctx) == clientID {
+		return nil
+	}
 	_, err := s.auth.Authenticate(ctx, clients.Credentials{ClientID: clientID, Secret: secret, SecretVia: secretTransport(ctx)})
 	if err != nil && !errors.Is(err, clients.ErrInvalidClient) {
 		return serverError(ctx, "authorize client", err)
@@ -119,20 +123,11 @@ func (s *Storage) AuthorizeClientIDSecret(ctx context.Context, clientID, secret 
 	return err
 }
 
-// GetKeyByIDAndClientID returns a private_key_jwt Client's public key.
-func (s *Storage) GetKeyByIDAndClientID(ctx context.Context, keyID, clientID string) (*jose.JSONWebKey, error) {
-	c, err := s.registry.Get(ctx, clientID)
-	if err != nil {
-		return nil, err
-	}
-	if !c.Enabled || c.AuthMethod != clients.AuthPrivateKeyJWT {
-		return nil, errors.New("oidcprovider: client has no keys")
-	}
-	keys := c.Keys.Key(keyID)
-	if len(keys) != 1 {
-		return nil, errors.New("oidcprovider: unknown key")
-	}
-	return &keys[0], nil
+// GetKeyByIDAndClientID always refuses: the library's own check of a client
+// assertion accepts a jti again and again. Provider.clientAssertion checks
+// assertions before the library sees the request.
+func (s *Storage) GetKeyByIDAndClientID(context.Context, string, string) (*jose.JSONWebKey, error) {
+	return nil, errors.New("oidcprovider: the library's client assertion check is not used")
 }
 
 // --- Authorization requests ---

@@ -83,3 +83,10 @@ FROM clients c
 LEFT JOIN tenant_client_enablements e ON e.client_id = c.id AND e.tenant_id = @tenant_id
 WHERE c.owner = 'platform' AND c.enabled
 ORDER BY c.client_id;
+
+-- name: InsertServiceClientSettings :exec
+INSERT INTO service_client_settings (client_id, tenant_id, api_scopes, onboarding_methods)
+VALUES (@client_id, @tenant_id, @api_scopes, @onboarding_methods);
+
+-- name: GetServiceClientSettings :one
+SELECT * FROM service_client_settings WHERE client_id = @client_id;

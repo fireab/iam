@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,7 +16,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/fireab/iam/internal/clients"
+	"github.com/fireab/iam/internal/httpapi"
 	"github.com/fireab/iam/internal/httpapi/apigen"
+	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/spectest"
 	"github.com/fireab/iam/internal/platform/telemetry"
 	"github.com/fireab/iam/internal/server"
@@ -212,6 +216,9 @@ func TestSpecScopes(t *testing.T) {
 	if !slices.Equal(enum, tenantScopes) {
 		t.Errorf("TenantScope = %v, want %v", enum, tenantScopes)
 	}
+	if !slices.Equal(clients.APIScopes, tenantScopes) {
+		t.Errorf("clients.APIScopes = %v, want %v", clients.APIScopes, tenantScopes)
+	}
 	for _, s := range slices.Concat(tenantScopes, platformScopes) {
 		if !used[s] {
 			t.Errorf("no operation needs %s", s)
@@ -368,7 +375,20 @@ func TestGeneratedRoutesMatchSpec(t *testing.T) {
 // the public handler, and what it calls planned is not.
 func TestSpecStatusMatchesServer(t *testing.T) {
 	_, ops := spectest.Load(t, specFile)
-	handler := server.NewHandler(server.Deps{Metrics: telemetry.NewMetrics(), Readiness: telemetry.NewReadiness(time.Second)})
+	contract, err := httpapi.ContractOperations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := httpapi.NewHandler(httpapi.Config{
+		Issuer: "https://iam.example.com", Operations: contract,
+		Verify: func(context.Context, string) (oidcprovider.ServiceCaller, error) {
+			return oidcprovider.ServiceCaller{}, oidcprovider.ErrTokenRefused
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.NewHandler(server.Deps{Metrics: telemetry.NewMetrics(), Readiness: telemetry.NewReadiness(time.Second), API: api})
 	for _, op := range ops {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), op.Method, pathParam.ReplaceAllString(op.Path, "x"), http.NoBody))

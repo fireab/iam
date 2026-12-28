@@ -102,52 +102,63 @@ func refused(cause error) error { return fmt.Errorf("%w: %w", errTokenRefused, c
 // parseAccessToken accepts only our own, current access tokens: typ at+jwt
 // (an ID token is refused), signed by a published key with our algorithm,
 // issued by us, within its lifetime (30 s leeway), with every claim we
-// put in. Anything else is errTokenRefused. It returns the claims and the
-// token's IAM Session; the caller checks the audience and whether the
-// session, Client and Grant still stand.
-func (s *Storage) parseAccessToken(ctx context.Context, raw, issuer string) (*accessClaims, uuid.UUID, error) {
+// put in. Anything else is errTokenRefused. The caller checks the audience,
+// whose token it is (an Account's has a sid, see parseSessionToken) and
+// whether what it stands for still does.
+func (s *Storage) parseAccessToken(ctx context.Context, raw, issuer string) (*accessClaims, error) {
 	tok, err := jwt.ParseSigned(raw, []jose.SignatureAlgorithm{s.signer.Algorithm()})
 	if err != nil {
-		return nil, uuid.Nil, refused(err)
+		return nil, refused(err)
 	}
 	h := tok.Headers[0]
 	if typ, _ := h.ExtraHeaders["typ"].(string); typ != token.TypeAccessToken {
-		return nil, uuid.Nil, refused(fmt.Errorf("typ %q is not an access token", typ))
+		return nil, refused(fmt.Errorf("typ %q is not an access token", typ))
 	}
 	set, err := s.keys(ctx)
 	if err != nil {
-		return nil, uuid.Nil, err
+		return nil, err
 	}
 	keys := set.Key(h.KeyID)
 	if len(keys) != 1 {
-		return nil, uuid.Nil, refused(errors.New("unknown kid"))
+		return nil, refused(errors.New("unknown kid"))
 	}
 	var c accessClaims
 	if err := tok.Claims(keys[0].Key, &c); err != nil {
-		return nil, uuid.Nil, refused(err)
+		return nil, refused(err)
 	}
 	if err := c.ValidateWithLeeway(jwt.Expected{Issuer: issuer, Time: time.Now()}, tokenLeeway); err != nil {
-		return nil, uuid.Nil, refused(err)
+		return nil, refused(err)
 	}
 	if c.Expiry == nil || c.Subject == "" || c.ClientID == "" || c.TenantID == "" {
-		return nil, uuid.Nil, refused(errors.New("missing exp, sub, client_id or tenant_id"))
+		return nil, refused(errors.New("missing exp, sub, client_id or tenant_id"))
+	}
+	return &c, nil
+}
+
+// parseSessionToken is parseAccessToken for an Account's token: it returns
+// the token's IAM Session too, and refuses a token without one, such as a
+// Service Client's.
+func (s *Storage) parseSessionToken(ctx context.Context, raw, issuer string) (*accessClaims, uuid.UUID, error) {
+	c, err := s.parseAccessToken(ctx, raw, issuer)
+	if err != nil {
+		return nil, uuid.Nil, err
 	}
 	sid, err := uuid.Parse(c.SID)
 	if err != nil {
 		return nil, uuid.Nil, refused(errors.New("token has no session"))
 	}
-	return &c, sid, nil
+	return c, sid, nil
 }
 
 // verifyAccessToken is the userinfo check, with rules zitadel/oidc does
 // not apply (docs/03 §6): one of our current access tokens
-// (parseAccessToken), and
+// (parseSessionToken), and
 //   - aud contains the token's own client_id, or the issuer (tokens minted
 //     for another API with resource are refused unless they name us);
 //   - its Client is still enabled and its IAM Session (sid, required) not
 //     revoked.
 func (s *Storage) verifyAccessToken(ctx context.Context, raw, issuer string) (*accessClaims, error) {
-	c, sid, err := s.parseAccessToken(ctx, raw, issuer)
+	c, sid, err := s.parseSessionToken(ctx, raw, issuer)
 	if err != nil {
 		return nil, err
 	}

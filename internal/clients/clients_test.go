@@ -91,7 +91,8 @@ func TestCreateValidates(t *testing.T) {
 	cases := map[string]func(*NewClient){
 		"public with secret":        func(c *NewClient) { c.AuthMethod = AuthClientSecretBasic },
 		"confidential without auth": func(c *NewClient) { c.Type = TypeConfidential },
-		"service client":            func(c *NewClient) { c.Type, c.AuthMethod = TypeService, AuthPrivateKeyJWT },
+		"looks like an Account":     func(c *NewClient) { c.ClientID = "ACC_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c09" },
+		"service settings":          func(c *NewClient) { c.Service = &ServiceSettings{APIScopes: []string{"users:read"}} },
 		"no redirect URI":           func(c *NewClient) { c.RedirectURIs = nil },
 		"http redirect":             func(c *NewClient) { c.RedirectURIs = []string{"http://localhost/cb"} },
 		"bad post-logout URI":       func(c *NewClient) { c.PostLogoutRedirectURIs = []string{"https://x.example.com/#a"} },

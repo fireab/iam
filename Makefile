@@ -84,7 +84,7 @@ run: build ## Run the server locally
 image: ## Build the iam container image (iam:dev)
 	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t iam:dev .
 
-seed: build ## Create the dev Tenant and sample Clients (prints the sample-web secret once)
+seed: build ## Create the dev Tenant and sample Clients (prints the sample-web and sample-backend secrets once)
 	IAM_ENV=dev IAM_LOG_FORMAT=text IAM_DB_URL="$(DEV_DB_URL)" ./bin/iam seed
 
 sample-rp: ## Run the sample relying party on http://localhost:4000 (SAMPLE_RP_CLIENT_SECRET = sample-web's secret)

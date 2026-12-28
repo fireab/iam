@@ -736,6 +736,13 @@ type RolePermission struct {
 	TenantID     uuid.NullUUID
 }
 
+type ServiceClientSetting struct {
+	ClientID          uuid.UUID
+	TenantID          uuid.UUID
+	ApiScopes         []string
+	OnboardingMethods []string
+}
+
 type SigningKey struct {
 	ID               uuid.UUID
 	Kid              string

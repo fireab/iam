@@ -118,9 +118,9 @@ func (p *Provider) Handler() http.Handler {
 	mux.Handle(AuthorizePath, p.perIP("authorize", rl.AuthorizeIP, tooManyText, authorizeParams(p.op)))
 	mux.Handle(callbackPath, p.ownCallback(p.op))
 	mux.Handle(TokenPath, p.perIP("token", rl.TokenIP, tooManyJSON,
-		p.perClient("token", rl.TokenClient, tooManyJSON, p.accessTokenType(p.op))))
+		p.perClient("token", rl.TokenClient, tooManyJSON, p.serviceTokens(p.accessTokenType(p.clientAssertion(p.op))))))
 	mux.Handle(UserinfoPath, p.userinfoAuth(p.op))
-	mux.Handle(RevokePath, p.perIP("revoke", rl.RevokeIP, tooManyJSON, withActor(p.op)))
+	mux.Handle(RevokePath, p.perIP("revoke", rl.RevokeIP, tooManyJSON, withActor(p.clientAssertion(p.op))))
 	mux.Handle(IntrospectPath, p.perIP("introspect", rl.IntrospectIP, tooManyJSON, http.HandlerFunc(p.introspect)))
 	mux.Handle(LogoutPath, p.logout(p.op))
 	mux.Handle(JWKSPath, cacheFor(jwksMaxAge, p.op))
@@ -189,7 +189,7 @@ func (p *Provider) discoveryConfig(ctx context.Context) *oidc.DiscoveryConfigura
 	d.ACRValuesSupported = []string{token.ACRPassword, token.ACRMFA, token.ACRPhishingResistant}
 	d.ResponseTypesSupported = []string{string(oidc.ResponseTypeCode)}
 	d.ResponseModesSupported = []string{string(oidc.ResponseModeQuery)}
-	d.GrantTypesSupported = []oidc.GrantType{oidc.GrantTypeCode, oidc.GrantTypeRefreshToken}
+	d.GrantTypesSupported = []oidc.GrantType{oidc.GrantTypeCode, oidc.GrantTypeRefreshToken, oidc.GrantTypeClientCredentials}
 	d.CodeChallengeMethodsSupported = []oidc.CodeChallengeMethod{oidc.CodeChallengeMethodS256}
 	d.RequestParameterSupported = false
 	d.RequestURIParameterSupported = false

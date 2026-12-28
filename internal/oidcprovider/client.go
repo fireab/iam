@@ -20,7 +20,12 @@ const idTokenLifetime = 5 * time.Minute
 
 // client presents a registered Client to zitadel/oidc. Redirect URIs were
 // validated at registration and are matched exactly (docs/08 §1.2).
-type client struct{ c clients.Client }
+type client struct {
+	c clients.Client
+	// asserted: this request's client assertion was verified
+	// (Provider.clientAssertion).
+	asserted bool
+}
 
 var _ op.Client = client{}
 
@@ -38,6 +43,10 @@ func (c client) ApplicationType() op.ApplicationType {
 }
 
 func (c client) AuthMethod() oidc.AuthMethod {
+	if c.asserted {
+		// The library then asks AuthorizeClientIDSecret, which knows.
+		return oidc.AuthMethodPost
+	}
 	switch c.c.AuthMethod {
 	case clients.AuthPrivateKeyJWT:
 		return oidc.AuthMethodPrivateKeyJWT
@@ -52,10 +61,18 @@ func (c client) AuthMethod() oidc.AuthMethod {
 
 // ResponseTypes is code only: no implicit or hybrid flows (docs/08 §1.1).
 func (c client) ResponseTypes() []oidc.ResponseType {
+	if c.c.Type == clients.TypeService {
+		return nil
+	}
 	return []oidc.ResponseType{oidc.ResponseTypeCode}
 }
 
+// GrantTypes: a Service Client has client_credentials only, and no other
+// Client has it (docs/03 §3).
 func (c client) GrantTypes() []oidc.GrantType {
+	if c.c.Type == clients.TypeService {
+		return []oidc.GrantType{oidc.GrantTypeClientCredentials}
+	}
 	return []oidc.GrantType{oidc.GrantTypeCode, oidc.GrantTypeRefreshToken}
 }
 

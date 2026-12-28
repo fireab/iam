@@ -60,6 +60,7 @@ type env struct {
 	rdb       *redis.Client
 	acct      identity.Account
 	tenantID  uuid.UUID // the Client's owner Tenant
+	provider  *oidcprovider.Provider
 }
 
 // newEnv runs the whole public handler (provider + login UI) over TLS, so
@@ -206,7 +207,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		Metrics: telemetry.NewMetrics(), Readiness: telemetry.NewReadiness(time.Second),
 		OIDC: provider.Handler(), Login: login.Handler(),
 	})
-	return &env{signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID, out: out, mfa: factors, resets: resets, contact: codes, passwords: passwords}
+	return &env{provider: provider, signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID, out: out, mfa: factors, resets: resets, contact: codes, passwords: passwords}
 }
 
 // browser is a client with cookies that does not follow redirects.

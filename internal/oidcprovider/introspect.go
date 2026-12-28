@@ -76,9 +76,7 @@ func (p *Provider) introspectAs(w http.ResponseWriter, r *http.Request, cr clien
 	caller, err := p.storage.auth.Authenticate(r.Context(), cr)
 	switch {
 	case errors.Is(err, clients.ErrInvalidClient), err == nil && caller.AuthMethod == clients.AuthNone:
-		slog.DebugContext(r.Context(), "introspection client refused", "err", err)
-		w.Header().Set("WWW-Authenticate", `Basic realm="iam"`)
-		oauthError(w, http.StatusUnauthorized, "invalid_client", "client authentication failed")
+		refuseClient(w, r, err)
 		return
 	case err != nil:
 		_ = serverError(r.Context(), "introspection client", err)
@@ -114,7 +112,7 @@ func (p *Provider) introspectAs(w http.ResponseWriter, r *http.Request, cr clien
 // The same goes for the Roles and Permissions it reports, and for scopes
 // that are Permissions: one the Member lost since is left out.
 func (s *Storage) introspectToken(ctx context.Context, raw, issuer string, caller clients.Client) (introspection, error) {
-	c, sid, err := s.parseAccessToken(ctx, raw, issuer)
+	c, sid, err := s.parseSessionToken(ctx, raw, issuer)
 	if errors.Is(err, errTokenRefused) {
 		return introspection{}, nil
 	}
@@ -220,6 +218,14 @@ func clientCredentials(r *http.Request) (clients.Credentials, error) {
 	}
 	cr.ClientID, cr.Secret, cr.SecretVia = id, secret, clients.SecretInBasicHeader
 	return cr, nil
+}
+
+// refuseClient answers a failed client authentication (RFC 6749 §5.2). The
+// reason is only logged.
+func refuseClient(w http.ResponseWriter, r *http.Request, err error) {
+	slog.DebugContext(r.Context(), "client refused", "path", r.URL.Path, "err", err)
+	w.Header().Set("WWW-Authenticate", `Basic realm="iam"`)
+	oauthError(w, http.StatusUnauthorized, "invalid_client", "client authentication failed")
 }
 
 // oauthError answers with an RFC 6749 §5.2 error body.

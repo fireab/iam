@@ -97,6 +97,14 @@ var cases = map[string]tableCase{
 		return `INSERT INTO consents (account_id, client_id, tenant_id, scopes) VALUES ($1, $2, $3, '{openid}')
 			ON CONFLICT ON CONSTRAINT consents_pkey DO UPDATE SET granted_at = now()`, []any{t.account, t.client, t.id}
 	}},
+	"service_client_settings": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		// A new Service Client of t (clients is not a tenant table).
+		id := uuid.New()
+		return `WITH c AS (INSERT INTO clients (id, client_id, owner, owner_tenant_id, type, name, token_endpoint_auth)
+				VALUES ($1, $2, 'tenant', $3, 'service', 'S', 'private_key_jwt') RETURNING id)
+			INSERT INTO service_client_settings (client_id, tenant_id, api_scopes) SELECT c.id, $3, '{users:read}' FROM c`,
+			[]any{id, "svc-" + id.String(), t.id}
+	}},
 	"grants": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
 		// A new IAM Session (sessions are per Account, not tenant data):
 		// Grants are unique per (session, Client, Tenant).

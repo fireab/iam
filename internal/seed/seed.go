@@ -25,7 +25,8 @@ import (
 const TenantSlug = "dev"
 
 // sampleClients are the seeded Clients, owned by the seeded Tenant. The SPA
-// is a Third-party Client, so its first login shows the Consent page.
+// is a Third-party Client, so its first login shows the Consent page. The
+// backend is a Service Client with every Management API scope.
 func sampleClients() []clients.NewClient {
 	scopes := []string{"openid", "profile", "email", "offline_access"}
 	return []clients.NewClient{
@@ -40,6 +41,11 @@ func sampleClients() []clients.NewClient {
 			Development: true, FirstParty: true, AllowedScopes: scopes,
 			RedirectURIs:           []string{"http://localhost:4000/callback"},
 			PostLogoutRedirectURIs: []string{"http://localhost:4000/"},
+		},
+		{
+			// For the Management API (docs/04 F6).
+			ClientID: "sample-backend", Name: "Sample backend", Type: clients.TypeService, AuthMethod: clients.AuthClientSecretBasic,
+			Service: &clients.ServiceSettings{APIScopes: clients.APIScopes},
 		},
 	}
 }

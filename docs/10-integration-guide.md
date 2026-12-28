@@ -14,6 +14,16 @@ How applications and APIs connect to the IAM.
 
 Required settings: exact redirect URIs, post-logout redirect URIs, `backchannel_logout_uri` (recommended), allowed scopes, Claim Mapping, and whether introspection is needed.
 
+**Calling the Management API** (backend job): register a `service` Client with the `api_scopes` it needs, then ask for a token with the scopes of the job at hand. Reuse it until it expires. A new assertion is needed for every token request, because each `jti` works once.
+
+```
+POST /oauth/token
+grant_type=client_credentials
+scope=users:create
+client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+client_assertion=<JWT: iss = sub = client_id, aud = the token endpoint or the issuer, exp at most 5 minutes ahead, a new jti>
+```
+
 ## 2. Resource-server contract (MUST)
 
 Every API that accepts IAM tokens must do all of the following:
