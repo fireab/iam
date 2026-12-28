@@ -62,7 +62,7 @@ func newTestOP(t *testing.T) *testOP {
 		}
 		_, _, err = clients.Create(ctx, tx, clients.NewClient{
 			ClientID: clientID, Name: "E2E SPA", Type: clients.TypePublic, AuthMethod: clients.AuthNone,
-			OwnerTenantID: &ten.ID, Development: true,
+			OwnerTenantID: &ten.ID, Development: true, FirstParty: true,
 			RedirectURIs:  []string{"http://localhost:3000/callback"},
 			AllowedScopes: []string{"openid", "email"},
 		}, system)

@@ -24,7 +24,8 @@ import (
 // TenantSlug is the seeded Tenant.
 const TenantSlug = "dev"
 
-// sampleClients are the seeded Clients, owned by the seeded Tenant.
+// sampleClients are the seeded Clients, owned by the seeded Tenant. The SPA
+// is a Third-party Client, so its first login shows the Consent page.
 func sampleClients() []clients.NewClient {
 	scopes := []string{"openid", "profile", "email", "offline_access"}
 	return []clients.NewClient{
@@ -36,7 +37,7 @@ func sampleClients() []clients.NewClient {
 		},
 		{
 			ClientID: "sample-web", Name: "Sample web app", Type: clients.TypeConfidential, AuthMethod: clients.AuthClientSecretBasic,
-			Development: true, AllowedScopes: scopes,
+			Development: true, FirstParty: true, AllowedScopes: scopes,
 			RedirectURIs:           []string{"http://localhost:4000/callback"},
 			PostLogoutRedirectURIs: []string{"http://localhost:4000/"},
 		},

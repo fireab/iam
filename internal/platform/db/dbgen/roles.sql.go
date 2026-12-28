@@ -278,7 +278,7 @@ func (q *Queries) ListMemberRoles(ctx context.Context, arg ListMemberRolesParams
 }
 
 const listPermissionsByName = `-- name: ListPermissionsByName :many
-SELECT id, name FROM permissions WHERE client_id = $1 AND name = ANY($2::text[])
+SELECT id, name, description FROM permissions WHERE client_id = $1 AND name = ANY($2::text[])
 `
 
 type ListPermissionsByNameParams struct {
@@ -287,8 +287,9 @@ type ListPermissionsByNameParams struct {
 }
 
 type ListPermissionsByNameRow struct {
-	ID   uuid.UUID
-	Name string
+	ID          uuid.UUID
+	Name        string
+	Description pgtype.Text
 }
 
 func (q *Queries) ListPermissionsByName(ctx context.Context, arg ListPermissionsByNameParams) ([]ListPermissionsByNameRow, error) {
@@ -300,7 +301,7 @@ func (q *Queries) ListPermissionsByName(ctx context.Context, arg ListPermissions
 	items := []ListPermissionsByNameRow{}
 	for rows.Next() {
 		var i ListPermissionsByNameRow
-		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+		if err := rows.Scan(&i.ID, &i.Name, &i.Description); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

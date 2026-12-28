@@ -85,7 +85,7 @@ A Client operated by the Platform or by its own Tenant, trusted to receive reque
 A Client operated by an outside party, which must obtain Consent before receiving scopes and claims.
 
 **Consent**:
-An Account's recorded agreement that a Third-party Client may receive specific scopes and claims.
+An Account's recorded agreement that a Third-party Client may receive specific scopes, and the claims they give, in one Tenant.
 _Avoid_: Approval, authorization (when the user's agreement is meant)
 
 **Service Client**:

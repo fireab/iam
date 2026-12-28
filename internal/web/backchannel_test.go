@@ -70,7 +70,7 @@ func (e *env) app(t *testing.T, logoutURI string) string {
 	err := e.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		_, _, err := clients.Create(ctx, tx, clients.NewClient{
 			ClientID: id, Name: id, Type: clients.TypePublic, AuthMethod: clients.AuthNone, OwnerTenantID: &e.tenantID,
-			Development: true, RedirectURIs: []string{redirectURI}, PostLogoutRedirectURIs: []string{postLogoutURI},
+			Development: true, FirstParty: true, RedirectURIs: []string{redirectURI}, PostLogoutRedirectURIs: []string{postLogoutURI},
 			AllowedScopes: []string{"openid", "email", "offline_access"}, BackchannelLogoutURI: logoutURI,
 		}, audit.Actor{Type: audit.ActorSystem})
 		return err

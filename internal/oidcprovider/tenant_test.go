@@ -51,7 +51,7 @@ func newPlatformWorld(t *testing.T) platformWorld {
 		}
 		if w.platform, _, err = clients.Create(ctx, tx, clients.NewClient{
 			ClientID: "platform-" + uuid.NewString()[:8], Name: "Platform app", Type: clients.TypePublic,
-			AuthMethod: clients.AuthNone, Development: true,
+			AuthMethod: clients.AuthNone, Development: true, FirstParty: true,
 			RedirectURIs: []string{"http://localhost:3000/callback"}, AllowedScopes: []string{"openid", "email"},
 		}, system); err != nil {
 			return err

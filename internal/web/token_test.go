@@ -411,7 +411,7 @@ func (e *env) newClient(t *testing.T, typ clients.Type, method clients.AuthMetho
 		}
 		_, secret, err = clients.Create(ctx, tx, clients.NewClient{
 			ClientID: id, Name: "Other", Type: typ, AuthMethod: method, OwnerTenantID: &ten.ID,
-			Development: true, RedirectURIs: []string{redirectURI}, AllowedScopes: []string{"openid", "offline_access"},
+			Development: true, FirstParty: true, RedirectURIs: []string{redirectURI}, AllowedScopes: []string{"openid", "offline_access"},
 		}, audit.Actor{Type: audit.ActorSystem})
 		return err
 	})

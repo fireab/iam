@@ -40,7 +40,8 @@ sequenceDiagram
     IAM-->>UA: MFA / enroll / verify phone / change password
   end
   opt Third-party Client and scopes not yet consented
-    IAM-->>UA: Consent screen
+    IAM-->>UA: Consent screen (only the new scopes)
+    UA->>IAM: allow (stored per Account, Client, Tenant) or decline (access_denied to the Client)
   end
   IAM->>DB: create/refresh IAM Session, create Grant, audit login.succeeded
   IAM->>R: store auth code (60 s, single use)

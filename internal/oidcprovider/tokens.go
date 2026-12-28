@@ -193,10 +193,13 @@ func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bo
 	refresh, err := s.sessions.Authorize(ctx, session.GrantInput{
 		SessionID: ar.SessionID, AccountID: accountID, ClientID: c.ID, ClientRef: c.ClientID,
 		TenantID: ar.TenantID, Scopes: requested, Actor: requestActor(ctx), Lifetimes: lifetimes(p), Limits: limits,
+		NeedsConsent: !c.FirstParty,
 	}, withRefresh)
 	switch {
 	case errors.Is(err, session.ErrGrantRevoked):
 		return "", 0, oidc.ErrInvalidGrant().WithDescription("the session was revoked; sign in again")
+	case errors.Is(err, session.ErrNoConsent):
+		return "", 0, oidc.ErrInvalidGrant().WithDescription("the user withdrew consent; sign in again")
 	case errors.Is(err, session.ErrSessionLimit):
 		// Another device signed in since the login checked (deny_new).
 		return "", 0, oidc.ErrInvalidGrant().WithDescription("too many active sessions; sign out a device and sign in again")

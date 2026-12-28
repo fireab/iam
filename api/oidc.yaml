@@ -195,7 +195,7 @@ paths:
             enum: [query]
         - name: prompt
           in: query
-          description: Space-separated `login`, `consent`, `select_account` or `none`. `login` always asks for credentials; `none` never shows a sign-in form (the IAM Session answers, or the browser goes back with `login_required`; an expired request still gets the error page).
+          description: Space-separated `login`, `consent`, `select_account` or `none`. `login` always asks for credentials; `consent` asks a Third-party Client's user to agree to every requested scope again (no effect for a First-party Client); `none` never shows a sign-in form (the IAM Session answers, or the browser goes back with `login_required`, or with `consent_required` when a Third-party Client asks for a scope the Account has not agreed to; an expired request still gets the error page).
           schema:
             type: string
           example: login
@@ -450,6 +450,11 @@ paths:
                   value:
                     error: invalid_grant
                     error_description: the account can no longer use this client in the tenant
+                consentWithdrawn:
+                  summary: The Account withdrew its Consent for the Third-party Client since the login
+                  value:
+                    error: invalid_grant
+                    error_description: the user withdrew consent; sign in again
         "401":
           $ref: "#/components/responses/OAuthError"
         "429":
@@ -829,12 +834,14 @@ paths:
           description: |
             Existing IAM Session reused: continue at the provider callback
             once the Active Tenant is resolved, or at the tenant chooser
-            (`/login/tenant`) when the user must pick one. Or back to the Client's
+            (`/login/tenant`) when the user must pick one, the Step-up
+            (`/login/stepup`) or the Consent page (`/login/consent`). Or back to the Client's
             redirect URI with `error` and `state`: `login_required` for
             `prompt=none` without a usable session, `access_denied` when the
             Account has no eligible Tenant for the Client (or not the
             requested one), `interaction_required` for `prompt=none` when
-            the tenant chooser would be needed.
+            the tenant chooser or a Step-up would be needed, and
+            `consent_required` when the Consent page would be.
           headers:
             Location:
               schema:
@@ -925,7 +932,7 @@ paths:
         "200":
           $ref: "#/components/responses/LoginPage"
         "303":
-          description: Signed in; continue at the provider callback, at the tenant chooser (`/login/tenant?authRequest=...`) when the user must pick a Tenant, or back to the Client with `error=access_denied` and `state` when the Account has no eligible Tenant for it.
+          description: Signed in; continue at the provider callback, at the tenant chooser (`/login/tenant?authRequest=...`) when the user must pick a Tenant, at the Step-up (`/login/stepup`) or the Consent page (`/login/consent`), or back to the Client with `error=access_denied` and `state` when the Account has no eligible Tenant for it.
           headers:
             Location:
               schema:
@@ -1124,7 +1131,8 @@ paths:
       responses:
         "303":
           description: |
-            Tenant chosen; continue at the provider callback. Or, when the
+            Tenant chosen; continue at the provider callback, or first at the
+            Step-up or the Consent page. Or, when the
             pick was refused and no Tenant is eligible any more: back to the
             Client with `error=access_denied` and `state` (audited).
           headers:
@@ -1143,6 +1151,120 @@ paths:
           $ref: "#/components/responses/LoginErrorPage"
         "422":
           $ref: "#/components/responses/LoginPage"
+        "429":
+          $ref: "#/components/responses/LoginTooManyRequests"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+  /login/consent:
+    get:
+      tags: [Login UI]
+      operationId: loginConsent
+      summary: Consent (F1)
+      description: |
+        Shown after the Step-up when a Third-party Client requests scopes the
+        Account has not agreed to in the Active Tenant, or with
+        `prompt=consent`. The login, the tenant chooser and the Step-up send
+        the browser here instead of to the provider callback; no code is
+        issued until the Account agrees. The page names the Client and the
+        Tenant and lists only the scopes not agreed to yet (all of them with
+        `prompt=consent`), in English or Amharic; a Permission is shown with
+        its own description. First-party Clients never get here. Only the
+        browser whose IAM Session recorded the login can open it; anything
+        else gets the "expired" page.
+      x-status: implemented
+      security: []
+      parameters:
+        - name: authRequest
+          in: query
+          required: true
+          schema:
+            type: string
+          example: WJb8EfQWlprUH_qo0ADD4w
+      responses:
+        "200":
+          $ref: "#/components/responses/LoginPage"
+        "303":
+          description: |
+            Nothing left to ask (agreed in another tab): continue at the
+            provider callback. Or the Account can no longer use the Client in
+            the Tenant: back to the Client with `error=access_denied` and
+            `state`, audited as `login.tenant_denied`.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+              examples:
+                agreed:
+                  value: https://iam.example.com/oauth/authorize/callback?id=WJb8EfQWlprUH_qo0ADD4w
+                accessDenied:
+                  value: http://localhost:3000/callback?error=access_denied&error_description=the+user+cannot+use+this+client+in+the+requested+tenant&state=xyz
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "500":
+          $ref: "#/components/responses/LoginErrorPage"
+    post:
+      tags: [Login UI]
+      operationId: loginConsentAnswer
+      summary: Consent submit
+      description: |
+        `decision=allow` adds the scopes to the Account's Consent for this
+        Client and Tenant, audits and publishes `consent.given` and continues
+        at the provider callback. Anything else declines: the request ends,
+        audited as `consent.declined`, and the Client gets `access_denied`;
+        a Consent given before stays. `scope` repeats what the page showed: if
+        more is asked by now, nothing is recorded and the page is shown again.
+        Requires the CSRF token, a same-origin request and the IAM Session
+        that recorded the login.
+      x-status: implemented
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [authRequest, csrf, decision]
+              properties:
+                authRequest:
+                  type: string
+                csrf:
+                  type: string
+                decision:
+                  type: string
+                  enum: [allow, decline]
+                scope:
+                  type: array
+                  description: The scopes the page listed, one field each.
+                  items:
+                    type: string
+            example:
+              authRequest: WJb8EfQWlprUH_qo0ADD4w
+              csrf: 9yQm3n0c...
+              decision: allow
+              scope: [openid, email]
+      responses:
+        "303":
+          description: |
+            Agreed: continue at the provider callback. Declined: back to the
+            Client with `error=access_denied` and `state`. Or the page again,
+            when what it asked has changed.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+              examples:
+                agreed:
+                  value: https://iam.example.com/oauth/authorize/callback?id=WJb8EfQWlprUH_qo0ADD4w
+                declined:
+                  value: http://localhost:3000/callback?error=access_denied&error_description=the+user+did+not+consent&state=xyz
+                changed:
+                  value: https://iam.example.com/login/consent?authRequest=WJb8EfQWlprUH_qo0ADD4w
+        "400":
+          $ref: "#/components/responses/LoginErrorPage"
+        "403":
+          $ref: "#/components/responses/LoginErrorPage"
         "429":
           $ref: "#/components/responses/LoginTooManyRequests"
         "500":
@@ -2303,7 +2425,8 @@ components:
     StepUpNext:
       description: |
         Where the browser goes after a Step-up page or form: the next step
-        (`/login/stepup`), the provider callback when nothing is left, or
+        (`/login/stepup`), the Consent page (`/login/consent`) or the
+        provider callback when nothing is left, or
         back to the Client with `error` and `state` when the step cannot be
         run (`access_denied`) or `prompt=none` forbids it
         (`interaction_required`).

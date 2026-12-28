@@ -132,6 +132,8 @@ func conformanceClient(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, clien
 	_, secret, err := clients.Create(ctx, tx, clients.NewClient{
 		ClientID: clientID, Name: "OpenID conformance " + clientID, Type: clients.TypeConfidential,
 		AuthMethod: method, OwnerTenantID: &tenantID, Development: true,
+		// The suite does not answer a Consent page.
+		FirstParty: true,
 		// The Basic OP plan sends no PKCE (ADR 0007 allows the opt-out
 		// for confidential Clients only).
 		PKCEOptional:  true,

@@ -51,7 +51,7 @@ func (e *env) newAPI(t *testing.T, optIn, platform bool) api {
 		var err error
 		a.client, a.secret, err = clients.Create(ctx, tx, clients.NewClient{
 			ClientID: a.id, Name: "API", Type: clients.TypeConfidential, AuthMethod: clients.AuthClientSecretPost,
-			OwnerTenantID: owner, Development: true, RedirectURIs: []string{redirectURI},
+			OwnerTenantID: owner, Development: true, FirstParty: true, RedirectURIs: []string{redirectURI},
 			PostLogoutRedirectURIs: []string{postLogoutURI},
 			AllowedScopes:          []string{"openid", "email", "offline_access"}, IntrospectionEnabled: optIn,
 		}, system)
@@ -308,7 +308,7 @@ func TestIntrospectionOfAnotherClientsToken(t *testing.T) {
 	e.inTenant(t, func(ctx context.Context, tx pgx.Tx) error {
 		_, _, err := clients.Create(ctx, tx, clients.NewClient{
 			ClientID: id, Name: "JWT API", Type: clients.TypeConfidential, AuthMethod: clients.AuthPrivateKeyJWT,
-			OwnerTenantID: &e.tenantID, Development: true, RedirectURIs: []string{redirectURI},
+			OwnerTenantID: &e.tenantID, Development: true, FirstParty: true, RedirectURIs: []string{redirectURI},
 			Keys: []json.RawMessage{pub}, IntrospectionEnabled: true,
 		}, system)
 		return err

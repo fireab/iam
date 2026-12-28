@@ -1,0 +1,14 @@
+{{define "content"}}
+<h1>{{.T.consent_title}}</h1>
+<p class="who">{{.Intro}}</p>
+<form method="post" action="/login/consent">
+  <input type="hidden" name="authRequest" value="{{.AuthRequest}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <ul class="scopes">
+    {{range .Scopes}}<li>{{.Text}}<input type="hidden" name="scope" value="{{.Name}}"></li>
+    {{end}}
+  </ul>
+  <button type="submit" name="decision" value="allow">{{.T.consent_allow}}</button>
+  <button type="submit" name="decision" value="decline" class="secondary">{{.T.consent_decline}}</button>
+</form>
+{{end}}

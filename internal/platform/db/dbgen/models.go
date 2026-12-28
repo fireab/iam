@@ -582,6 +582,14 @@ type ClientSecret struct {
 	CreatedAt  pgtype.Timestamptz
 }
 
+type Consent struct {
+	AccountID uuid.UUID
+	ClientID  uuid.UUID
+	TenantID  uuid.UUID
+	Scopes    []string
+	GrantedAt pgtype.Timestamptz
+}
+
 type Grant struct {
 	ID            uuid.UUID
 	SessionID     uuid.UUID
