@@ -6,8 +6,8 @@ SELECT * FROM tenants WHERE id = @id;
 
 -- name: InsertMembership :one
 -- No row when the Account is already a Member (the transaction stays usable).
-INSERT INTO memberships (id, tenant_id, account_id, status, added_by, added_via)
-VALUES (@id, @tenant_id, @account_id, @status, sqlc.narg(added_by), @added_via)
+INSERT INTO memberships (id, tenant_id, account_id, status, added_by, added_via, attributes)
+VALUES (@id, @tenant_id, @account_id, @status, sqlc.narg(added_by), @added_via, @attributes)
 ON CONFLICT ON CONSTRAINT memberships_tenant_account DO NOTHING
 RETURNING *;
 
@@ -19,13 +19,15 @@ SELECT * FROM memberships WHERE tenant_id = @tenant_id AND account_id = @account
 -- accounts, so a Tenant never sees Accounts that are not its Members
 -- (docs/05 §3). Filtered by tenant_id explicitly, and by RLS in tenant
 -- scope. Keyset pagination by membership id (uuid v7: creation order).
+-- attributes is a filter, {} for none. It is applied to the rows of the
+-- Tenant's index: row-level security keeps @> off the GIN index (docs/05 §3).
 SELECT m.id AS membership_id, m.status AS membership_status, m.created_at AS member_since,
        a.id AS account_id, a.status AS account_status, a.display_name,
        coalesce(e.value_norm, '')::text AS email
 FROM memberships m
 JOIN accounts a ON a.id = m.account_id
 LEFT JOIN account_identifiers e ON e.account_id = a.id AND e.kind = 'email' AND e.is_primary
-WHERE m.tenant_id = @tenant_id AND m.id > @after
+WHERE m.tenant_id = @tenant_id AND m.id > @after AND m.attributes @> @attributes::jsonb
 ORDER BY m.id
 LIMIT @page_size;
 

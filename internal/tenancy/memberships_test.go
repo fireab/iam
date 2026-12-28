@@ -76,7 +76,7 @@ func TestTenantSeesOnlyItsMembers(t *testing.T) {
 		var out []tenancy.Member
 		if err := w.d.Pool.InTenantTx(ctx, tenant.ID, func(tx pgx.Tx) error {
 			var err error
-			out, err = tenancy.ListMembers(ctx, tx, tenant.ID, uuid.Nil, 50)
+			out, err = tenancy.ListMembers(ctx, tx, tenant.ID, tenancy.MemberQuery{PageSize: 50})
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -89,11 +89,11 @@ func TestTenantSeesOnlyItsMembers(t *testing.T) {
 	}
 	// Keyset pagination.
 	if err := w.d.Pool.InTenantTx(ctx, w.a.ID, func(tx pgx.Tx) error {
-		first, err := tenancy.ListMembers(ctx, tx, w.a.ID, uuid.Nil, 1)
+		first, err := tenancy.ListMembers(ctx, tx, w.a.ID, tenancy.MemberQuery{PageSize: 1})
 		if err != nil || len(first) != 1 {
 			t.Fatalf("first page %v %v", first, err)
 		}
-		next, err := tenancy.ListMembers(ctx, tx, w.a.ID, first[0].MembershipID, 1)
+		next, err := tenancy.ListMembers(ctx, tx, w.a.ID, tenancy.MemberQuery{After: first[0].MembershipID, PageSize: 1})
 		if err != nil || len(next) != 1 || next[0].AccountID == first[0].AccountID {
 			t.Fatalf("second page %v %v", next, err)
 		}

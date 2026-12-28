@@ -57,6 +57,51 @@ func (ns NullAccountStatus) Value() (driver.Value, error) {
 	return string(ns.AccountStatus), nil
 }
 
+type AttrType string
+
+const (
+	AttrTypeString AttrType = "string"
+	AttrTypeNumber AttrType = "number"
+	AttrTypeBool   AttrType = "bool"
+	AttrTypeEnum   AttrType = "enum"
+	AttrTypeDate   AttrType = "date"
+)
+
+func (e *AttrType) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = AttrType(s)
+	case string:
+		*e = AttrType(s)
+	default:
+		return fmt.Errorf("unsupported scan type for AttrType: %T", src)
+	}
+	return nil
+}
+
+type NullAttrType struct {
+	AttrType AttrType
+	Valid    bool // Valid is true if AttrType is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullAttrType) Scan(value interface{}) error {
+	if value == nil {
+		ns.AttrType, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.AttrType.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullAttrType) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.AttrType), nil
+}
+
 type ClientOwner string
 
 const (
@@ -656,6 +701,18 @@ type Tenant struct {
 	PurgeAfter  pgtype.Timestamptz
 	CreatedAt   pgtype.Timestamptz
 	UpdatedAt   pgtype.Timestamptz
+}
+
+type TenantAttributeDef struct {
+	ID           uuid.UUID
+	TenantID     uuid.UUID
+	Key          string
+	Type         AttrType
+	EnumValues   []string
+	Required     bool
+	UserEditable bool
+	CreatedAt    pgtype.Timestamptz
+	UpdatedAt    pgtype.Timestamptz
 }
 
 type TenantClientEnablement struct {
