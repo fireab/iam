@@ -18,7 +18,7 @@ DEV_REDIS_URL    ?= redis://localhost:6379/0
 DEV_SMTP_URL     ?= smtp://localhost:1025
 DEV_MAILPIT_URL  ?= http://localhost:8025
 
-.PHONY: build test race test-integration test-isolation perf vet lint fmt tidy generate migrate seed run sample-rp conformance image up down logs clean
+.PHONY: build test race test-integration test-isolation test-token-matrix perf vet lint fmt tidy generate migrate seed run sample-rp conformance image up down logs clean
 
 build: ## Build bin/iam
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/iam ./cmd/iam
@@ -42,6 +42,12 @@ test-isolation: ## Run the cross-tenant isolation suite, the M2 exit criterion (
 	go test -count=1 ./internal/isolation/...
 	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" IAM_TEST_REQUIRE_SERVICES=1 \
 	go test -count=1 -run '$(ISOLATION_RUN)' ./internal/web/ ./internal/clients/ ./internal/platform/db/
+
+# The M4 exit criterion: every Client kind x Tenant x scope set gives exactly
+# the expected claims (internal/web/token_matrix_test.go). CI runs it too.
+test-token-matrix: ## Run the token contents test matrix, the M4 exit criterion (needs `make up`)
+	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" IAM_TEST_REQUIRE_SERVICES=1 \
+	go test -count=1 -run TokenMatrix ./internal/web/
 
 perf: ## Check the latency targets (docs/02 §4) without the race detector (needs `make up`)
 	IAM_TEST_DB_URL="$(DEV_ADMIN_DB_URL)" IAM_TEST_REDIS_URL="$(DEV_REDIS_URL)" go test -count=1 -run 'Fast|Latency|Flood' -v ./internal/web/ ./internal/identity/

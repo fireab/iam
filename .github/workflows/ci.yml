@@ -80,6 +80,9 @@ jobs:
       # IAM_TEST_REQUIRE_SERVICES).
       - name: Cross-tenant isolation suite
         run: make test-isolation DEV_ADMIN_DB_URL="$IAM_TEST_DB_URL" DEV_REDIS_URL="$IAM_TEST_REDIS_URL"
+      # The M4 exit criterion, for the same reasons.
+      - name: Token contents test matrix
+        run: make test-token-matrix DEV_ADMIN_DB_URL="$IAM_TEST_DB_URL" DEV_REDIS_URL="$IAM_TEST_REDIS_URL"
       - name: Unit and integration tests (race detector, coverage)
         run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
       - name: Coverage summary
