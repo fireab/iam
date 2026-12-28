@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -149,7 +150,7 @@ func (a memberAPI) GetMember(ctx context.Context, r apigen.GetMemberRequestObjec
 	err := httpapi.InTenant(ctx, a.pool, func(tx pgx.Tx) error {
 		// No tenant_id in the query on purpose: the transaction's scope is
 		// what keeps other Tenants out.
-		return tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM memberships WHERE 'mem_' || id = $1)`, string(r.Mem)).Scan(&found)
+		return tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM memberships WHERE 'mem_' || id = $1)`, r.Mem).Scan(&found)
 	})
 	if err != nil {
 		return nil, err
@@ -157,7 +158,7 @@ func (a memberAPI) GetMember(ctx context.Context, r apigen.GetMemberRequestObjec
 	if !found {
 		return nil, httpapi.ErrNotFound
 	}
-	return memberFound{string(r.Mem)}, nil
+	return memberFound{r.Mem}, nil
 }
 
 // api is the Management API with GET and DELETE /members/{mem} served.
@@ -172,7 +173,7 @@ func (e *env) api(t *testing.T) http.Handler {
 		op.Served = true
 		ops[name] = op
 	}
-	h, err := httpapi.NewHandler(httpapi.Config{Issuer: e.srv.URL, Verify: e.provider.ServiceCaller, Operations: ops, Server: memberAPI{pool: e.d.Pool}})
+	h, err := httpapi.NewHandler(httpapi.Config{Issuer: e.srv.URL, Verify: e.provider.VerifyServiceToken, Operations: ops, Server: memberAPI{pool: e.d.Pool}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,6 +328,14 @@ func TestClientCredentialsRefusals(t *testing.T) {
 	e.wantRefused(t, "two methods", withAssertion(form, svc.assertion(t, nil)), 400, "invalid_request",
 		func(r *http.Request) { r.SetBasicAuth(id, "x") })
 
+	unreadable := grantForm("users:read").Encode() + "&x=%zz"
+	e.wantRefused(t, "unreadable body", nil, 400, "invalid_request", func(r *http.Request) {
+		r.Body, r.ContentLength = io.NopCloser(strings.NewReader(unreadable)), int64(len(unreadable))
+	})
+	tooLarge := grantForm("users:read")
+	tooLarge.Set("x", strings.Repeat("x", 65<<10))
+	e.wantRefused(t, "too large", withAssertion(tooLarge, svc.assertion(t, nil)), 400, "invalid_request")
+
 	for _, scope := range []string{"", "users:read users:update", "platform:tenants", "openid", "nonsense"} {
 		e.wantRefused(t, "scope "+scope, withAssertion(grantForm(scope), svc.assertion(t, nil)), 400, "invalid_scope")
 	}
@@ -475,7 +484,7 @@ func TestAPIFailsClosed(t *testing.T) {
 	at := svc.token(t, "users:read")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := e.provider.ServiceCaller(ctx, at); err == nil || errors.Is(err, oidcprovider.ErrTokenRefused) {
+	if _, err := e.provider.VerifyServiceToken(ctx, at); err == nil || errors.Is(err, oidcprovider.ErrTokenRefused) {
 		t.Errorf("without a database: %v", err)
 	}
 }
@@ -520,6 +529,16 @@ func TestAssertionOnSignInGrants(t *testing.T) {
 	// In the query string it is no credential at all.
 	q := url.Values{"client_assertion": {web.assertion(t, nil)}, "client_assertion_type": {clients.AssertionType}}
 	e.wantTokenPathRefused(t, "?"+q.Encode(), refresh)
+
+	// Empty parameters are no assertion: they prove nothing, and do not get
+	// in the way of another method.
+	empty := withAssertion(refresh, "")
+	empty.Set("client_assertion_type", "")
+	empty.Set("client_id", web.client.ClientID)
+	e.wantRefused(t, "empty assertion", empty, 401, "invalid_client")
+	basicID, secret := e.newClient(t, clients.TypeConfidential, clients.AuthClientSecretBasic)
+	empty.Del("client_id")
+	e.wantRefused(t, "Basic beside an empty assertion", empty, 400, "invalid_grant", func(r *http.Request) { r.SetBasicAuth(basicID, secret) })
 
 	for _, aud := range []string{e.srv.URL, e.srv.URL + oidcprovider.TokenPath} {
 		status, body = post(oidcprovider.TokenPath, withAssertion(refresh, web.assertion(t, func(c *jwt.Claims) { c.Audience = jwt.Audience{aud} })))

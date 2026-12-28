@@ -196,7 +196,7 @@ func newAPI(issuer string, provider *oidcprovider.Provider) (http.Handler, error
 	if err != nil {
 		return nil, err
 	}
-	return httpapi.NewHandler(httpapi.Config{Issuer: issuer, Verify: provider.ServiceCaller, Operations: ops})
+	return httpapi.NewHandler(httpapi.Config{Issuer: issuer, Verify: provider.VerifyServiceToken, Operations: ops})
 }
 
 // newPasskeys binds passkeys to the issuer's host and origin (docs/08 §2):

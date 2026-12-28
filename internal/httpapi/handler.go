@@ -19,7 +19,7 @@ import (
 type Config struct {
 	// Issuer is IAM_ISSUER; problem types start with it.
 	Issuer string
-	// Verify checks a bearer token (oidcprovider.Provider.ServiceCaller):
+	// Verify checks a bearer token (oidcprovider.Provider.VerifyServiceToken):
 	// oidcprovider.ErrTokenRefused is a 401, any other error a 500.
 	Verify func(ctx context.Context, raw string) (oidcprovider.ServiceCaller, error)
 	// Operations of the contract (ContractOperations).

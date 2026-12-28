@@ -73,14 +73,13 @@ func (p *Provider) introspect(w http.ResponseWriter, r *http.Request) {
 
 // introspectAs authenticates the Client and answers for it.
 func (p *Provider) introspectAs(w http.ResponseWriter, r *http.Request, cr clients.Credentials) {
-	caller, err := p.storage.auth.Authenticate(r.Context(), cr)
-	switch {
-	case errors.Is(err, clients.ErrInvalidClient), err == nil && caller.AuthMethod == clients.AuthNone:
-		refuseClient(w, r, err)
+	caller, ok := p.authenticate(w, r, cr)
+	if !ok {
 		return
-	case err != nil:
-		_ = serverError(r.Context(), "introspection client", err)
-		oauthError(w, http.StatusInternalServerError, "server_error", "")
+	}
+	switch {
+	case caller.AuthMethod == clients.AuthNone:
+		refuseClient(w, r, errors.New("a public Client cannot introspect"))
 		return
 	case !caller.IntrospectionEnabled:
 		oauthError(w, http.StatusForbidden, "unauthorized_client", "introspection is not enabled for this client")

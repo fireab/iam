@@ -335,7 +335,7 @@ CREATE TABLE last_used_tenants (
 -- 123ru7v3k7b). CHECKs hold the known tenant scopes (never platform:*) and
 -- Onboarding Methods; a trigger holds it to a Service Client and that Client's
 -- own Tenant. A change bumps the Client's version. clients_service on clients:
--- a Service Client is a Tenant's, with no allowed_scopes and not first-party.
+-- a Service Client has nothing of a Client that signs Accounts in.
 CREATE TABLE service_client_settings (
   client_id          uuid PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE,
   tenant_id          uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,

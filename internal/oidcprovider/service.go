@@ -16,8 +16,8 @@ import (
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
-	"github.com/fireab/iam/internal/platform/db/dbgen"
 	"github.com/fireab/iam/internal/policy"
+	"github.com/fireab/iam/internal/tenancy"
 	"github.com/fireab/iam/internal/token"
 )
 
@@ -26,12 +26,9 @@ import (
 // reads no client assertion for this grant.
 func (p *Provider) serviceTokens(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
-			if r.ParseForm() == nil && r.PostForm.Get("grant_type") == string(oidc.GrantTypeClientCredentials) {
-				p.serviceToken(w, withRequestActor(r))
-				return
-			}
+		if r.Method == http.MethodPost && r.PostForm.Get("grant_type") == string(oidc.GrantTypeClientCredentials) {
+			p.serviceToken(w, withRequestActor(r))
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -114,7 +111,7 @@ func (s *Storage) issueServiceToken(ctx context.Context, issuer string, c client
 	by := requestActor(ctx)
 	by.Type, by.ID = audit.ActorServiceClient, &c.ID
 	err = s.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		if ok, err := tenantActive(ctx, tx, tenantID); err != nil {
+		if ok, err := tenancy.IsActive(ctx, tx, tenantID); err != nil {
 			return err
 		} else if !ok {
 			return errServiceTenant()
@@ -137,14 +134,6 @@ func errServiceTenant() error {
 	return oidc.ErrUnauthorizedClient().WithDescription("the client's tenant is not active")
 }
 
-func tenantActive(ctx context.Context, tx pgx.Tx, id uuid.UUID) (bool, error) {
-	t, err := dbgen.New(tx).GetTenant(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return t.Status == dbgen.TenantStatusActive, err
-}
-
 // ServiceCaller is the Service Client behind a Management API request.
 type ServiceCaller struct {
 	ID       uuid.UUID // the Client's row ID
@@ -153,16 +142,16 @@ type ServiceCaller struct {
 	Scopes   []string
 }
 
-// ErrTokenRefused: the bearer token is not one the Management API takes.
+// ErrTokenRefused means the bearer token is not one the Management API takes.
 var ErrTokenRefused = errTokenRefused
 
-// ServiceCaller verifies a Management API bearer token (docs/07 §1): one of
+// VerifyServiceToken verifies a Management API bearer token (docs/07 §1): one of
 // our current access tokens for the IAM itself, issued to a Service Client
 // that is still enabled, for the active Tenant that owns it. An Account's
 // token (it has a sid) is refused whatever its scopes say. The Client and
 // Tenant are read on every call, so disabling or suspending one, or taking a
 // scope away, counts at once. Any other error is a failure to check.
-func (p *Provider) ServiceCaller(ctx context.Context, raw string) (ServiceCaller, error) {
+func (p *Provider) VerifyServiceToken(ctx context.Context, raw string) (ServiceCaller, error) {
 	s := p.storage
 	t, err := s.parseAccessToken(ctx, raw, p.issuer)
 	if err != nil {
@@ -188,7 +177,7 @@ func (p *Provider) ServiceCaller(ctx context.Context, raw string) (ServiceCaller
 	active := false
 	if err := s.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var err error
-		active, err = tenantActive(ctx, tx, tenantID)
+		active, err = tenancy.IsActive(ctx, tx, tenantID)
 		return err
 	}); err != nil {
 		return ServiceCaller{}, err

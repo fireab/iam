@@ -117,10 +117,10 @@ func (p *Provider) Handler() http.Handler {
 	rl := p.limits
 	mux.Handle(AuthorizePath, p.perIP("authorize", rl.AuthorizeIP, tooManyText, authorizeParams(p.op)))
 	mux.Handle(callbackPath, p.ownCallback(p.op))
-	mux.Handle(TokenPath, p.perIP("token", rl.TokenIP, tooManyJSON,
-		p.perClient("token", rl.TokenClient, tooManyJSON, p.serviceTokens(p.accessTokenType(p.clientAssertion(p.op))))))
+	mux.Handle(TokenPath, p.perIP("token", rl.TokenIP, tooManyJSON, readForm(
+		p.perClient("token", rl.TokenClient, tooManyJSON, p.serviceTokens(p.accessTokenType(p.clientAssertion(p.op)))))))
 	mux.Handle(UserinfoPath, p.userinfoAuth(p.op))
-	mux.Handle(RevokePath, p.perIP("revoke", rl.RevokeIP, tooManyJSON, withActor(p.clientAssertion(p.op))))
+	mux.Handle(RevokePath, p.perIP("revoke", rl.RevokeIP, tooManyJSON, readForm(withActor(p.clientAssertion(p.op)))))
 	mux.Handle(IntrospectPath, p.perIP("introspect", rl.IntrospectIP, tooManyJSON, http.HandlerFunc(p.introspect)))
 	mux.Handle(LogoutPath, p.logout(p.op))
 	mux.Handle(JWKSPath, cacheFor(jwksMaxAge, p.op))

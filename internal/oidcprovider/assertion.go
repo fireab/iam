@@ -28,16 +28,10 @@ func assertedClient(ctx context.Context) string {
 // proves nothing.
 func (p *Provider) clientAssertion(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			next.ServeHTTP(w, r)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
-		if err := r.ParseForm(); err != nil {
-			oauthError(w, http.StatusBadRequest, "invalid_request", "unreadable form body")
-			return
-		}
-		if !r.PostForm.Has("client_assertion") && !r.PostForm.Has("client_assertion_type") {
+		// By value: an empty parameter proves nothing, so its Client must
+		// not be marked as asserted. With either value set, Authenticate
+		// succeeds only for a verified assertion.
+		if r.Method != http.MethodPost || r.PostForm.Get("client_assertion")+r.PostForm.Get("client_assertion_type") == "" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -56,6 +50,22 @@ func (p *Provider) clientAssertion(next http.Handler) http.Handler {
 	})
 }
 
+// readForm reads the form of a back-channel POST once, before anything looks
+// at it: a second ParseForm reports no error. An unreadable or too large body
+// is refused.
+func readForm(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+			if err := r.ParseForm(); err != nil {
+				oauthError(w, http.StatusBadRequest, "invalid_request", "unreadable form body")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // authenticateClient checks the client authentication of a parsed form
 // POST. When it fails the answer is written and ok is false.
 func (p *Provider) authenticateClient(w http.ResponseWriter, r *http.Request) (c clients.Client, ok bool) {
@@ -64,7 +74,12 @@ func (p *Provider) authenticateClient(w http.ResponseWriter, r *http.Request) (c
 		oauthError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return clients.Client{}, false
 	}
-	c, err = p.storage.auth.Authenticate(r.Context(), cr)
+	return p.authenticate(w, r, cr)
+}
+
+// authenticate is authenticateClient for credentials already read.
+func (p *Provider) authenticate(w http.ResponseWriter, r *http.Request, cr clients.Credentials) (c clients.Client, ok bool) {
+	c, err := p.storage.auth.Authenticate(r.Context(), cr)
 	switch {
 	case errors.Is(err, clients.ErrInvalidClient):
 		refuseClient(w, r, err)

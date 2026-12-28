@@ -48,9 +48,10 @@ CREATE TRIGGER service_client_settings_guard BEFORE INSERT OR UPDATE ON service_
   FOR EACH ROW EXECUTE FUNCTION service_client_settings_guard();
 
 -- A Service Client belongs to exactly one Tenant (GLOSSARY) and signs
--- nobody in (docs/03 §3, §4).
+-- nobody in (docs/03 §3, §4). clients_service_owner (00006) holds the first.
 ALTER TABLE clients ADD CONSTRAINT clients_service CHECK (type <> 'service' OR (
-  owner = 'tenant' AND NOT first_party AND allowed_scopes = '{}'
+  NOT first_party AND NOT development AND allowed_scopes = '{}'
+  AND post_logout_redirect_uris = '{}' AND backchannel_logout_uri IS NULL
   AND token_endpoint_auth IN ('private_key_jwt', 'client_secret_basic')));
 
 -- +goose Down
