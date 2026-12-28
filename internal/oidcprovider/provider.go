@@ -116,6 +116,7 @@ func (p *Provider) Handler() http.Handler {
 	mux.Handle("GET "+ASMetadataPath, discovery)
 	rl := p.limits
 	mux.Handle(AuthorizePath, p.perIP("authorize", rl.AuthorizeIP, tooManyText, authorizeParams(p.op)))
+	mux.Handle(callbackPath, p.ownCallback(p.op))
 	mux.Handle(TokenPath, p.perIP("token", rl.TokenIP, tooManyJSON,
 		p.perClient("token", rl.TokenClient, tooManyJSON, p.accessTokenType(p.op))))
 	mux.Handle(UserinfoPath, p.userinfoAuth(p.op))

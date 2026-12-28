@@ -14,7 +14,6 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
-	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
 )
 
@@ -25,7 +24,6 @@ type platformWorld struct {
 	*testOP
 	b, c     tenancy.Tenant
 	platform clients.Client
-	session  uuid.UUID // a real IAM Session of the Member: Grants need one
 }
 
 func newPlatformWorld(t *testing.T) platformWorld {
@@ -63,15 +61,6 @@ func newPlatformWorld(t *testing.T) platformWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := o.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		sess, _, err := o.storage.sessions.Create(ctx, tx, session.New{
-			AccountID: o.account, AuthTime: time.Now(), AMR: []string{"pwd"}, ACR: "urn:iam:acr:pwd",
-		})
-		w.session = sess.ID
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	return w
 }
 
@@ -105,7 +94,7 @@ func (w platformWorld) redeem(t *testing.T, next Next) *authRequest {
 	if next.Step != NextCallback {
 		t.Fatalf("next = %+v, want the callback", next)
 	}
-	_, loc := get(t, next.URL)
+	loc := w.callback(t, next.URL)
 	code := loc.Query().Get("code")
 	if code == "" {
 		t.Fatalf("callback = %v, want a code", loc)
@@ -245,7 +234,7 @@ func TestActiveTenantTenantClient(t *testing.T) {
 			}
 		}))
 		next, err := w.provider.CompleteLogin(ctx, loc.Query().Get("authRequest"), Login{
-			Subject: identity.Subject(w.account), SessionID: uuid.New(), AuthTime: time.Now(), NewSession: true,
+			Subject: identity.Subject(w.account), SessionID: w.session, AuthTime: time.Now(),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -285,7 +274,7 @@ func TestChooserRequestIsNotOfferedAgain(t *testing.T) {
 	if _, err := w.provider.LoginRequest(context.Background(), id); !errors.Is(err, ErrLoginRequestNotFound) {
 		t.Fatalf("login request while choosing = %v", err)
 	}
-	if _, loc := get(t, w.server.URL+AuthorizePath+"/callback?id="+url.QueryEscape(id)); loc == nil || loc.Query().Get("code") != "" {
+	if loc := w.callback(t, w.server.URL+callbackPath+"?id="+url.QueryEscape(id)); loc.Query().Get("code") != "" {
 		t.Fatalf("callback while choosing = %v, want no code", loc)
 	}
 }

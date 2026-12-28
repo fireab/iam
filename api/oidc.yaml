@@ -325,12 +325,25 @@ paths:
         request (`Provider.CompleteLogin`). If the request is authenticated
         and has no code yet, a code is issued (one per request, 60 s,
         stored as `code:{sha256}`) and the browser is redirected to the
-        Client. A request that is not authenticated, has no Active Tenant
-        yet, still waits for the Step-up or for Consent, already has a code,
-        or expired gets an error instead.
+        Client. A request that has no Active Tenant yet, still waits for the
+        Step-up or for Consent, or already has a code redirects with an error
+        instead. One that is unknown, expired or not authenticated gets the
+        400 page.
+
+        Only the browser whose IAM Session (`__Host-iam_session`) finished
+        the login is answered: whoever started the request knows its `id`,
+        and must not collect the code of someone they sent the sign-in link
+        to. Any other browser, or one whose session ended, gets the same 400
+        page as for an unknown request; the request itself is not touched.
       x-status: implemented
       security: []
       parameters:
+        - name: __Host-iam_session
+          in: cookie
+          required: true
+          description: The IAM Session the login created or reused.
+          schema:
+            type: string
         - name: id
           in: query
           required: true
@@ -349,7 +362,7 @@ paths:
               examples:
                 code:
                   value: http://localhost:3000/callback?code=2y8Z...&state=xyz
-                notAuthenticated:
+                interactionPending:
                   value: http://localhost:3000/callback?error=interaction_required&state=xyz
         "400":
           $ref: "#/components/responses/AuthorizationErrorPage"
@@ -2478,8 +2491,9 @@ components:
             type: string
     AuthorizationErrorPage:
       description: |
-        The Client, redirect URI or request is not valid, so the browser is
-        not redirected; a short plain-text error is shown.
+        The Client, redirect URI or request is not valid (or, at the
+        callback, belongs to another browser), so the browser is not
+        redirected; a short plain-text error is shown.
       content:
         text/plain:
           schema:

@@ -103,7 +103,8 @@ func (a *authRequest) GetResponseMode() oidc.ResponseMode { return a.ResponseMod
 // Done reports whether the callback may issue a code: the login finished,
 // the Active Tenant is resolved, the session met its Policy (Step-up) and
 // the Account consented where it must.
-// Until then the library's callback answers interaction_required.
+// Between the login and then, the library's callback answers
+// interaction_required; before it, ownCallback refuses.
 func (a *authRequest) Done() bool {
 	return a.authenticated() && a.TenantID != uuid.Nil && a.SteppedUp && a.Consented
 }

@@ -38,6 +38,8 @@ type testOP struct {
 	pool     *db.Pool
 	tenant   tenancy.Tenant // owns the Client
 	account  uuid.UUID      // an active Member of tenant
+	session  uuid.UUID      // a real IAM Session of account (Grants need one)
+	cookie   string         // its token
 }
 
 // newTestOP runs the provider on real PostgreSQL and Redis with one public
@@ -106,8 +108,34 @@ func newTestOP(t *testing.T) *testOP {
 		// for routing here, and web's own tests drive the real pages.
 		Login: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }),
 	})
-	return &testOP{server: srv, provider: provider, storage: storage, rdb: rdb, clientID: clientID, signer: signer,
+	o := &testOP{server: srv, provider: provider, storage: storage, rdb: rdb, clientID: clientID, signer: signer,
 		pool: d.Pool, tenant: ten, account: accountID}
+	if err := o.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		sess, cookie, err := storage.sessions.Create(ctx, tx, session.New{
+			AccountID: accountID, AuthTime: time.Now(), AMR: []string{"pwd"}, ACR: "urn:iam:acr:pwd",
+		})
+		o.session, o.cookie = sess.ID, cookie
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+// callback fetches the provider's callback as the browser that holds the
+// session, and returns the Location of its redirect.
+func (o *testOP) callback(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Cookie", session.CookieName+"="+o.cookie)
+	status, loc := send(t, req)
+	if status != http.StatusFound || loc == nil {
+		t.Fatalf("callback = %d %v, want a redirect", status, loc)
+	}
+	return loc
 }
 
 // newMember creates an active Account and, for each Tenant given, an
@@ -135,8 +163,17 @@ func newMember(ctx context.Context, tx pgx.Tx, email string, tenants ...uuid.UUI
 // get fetches a URL without following redirects and returns the Location.
 func get(t *testing.T, raw string) (int, *url.URL) {
 	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return send(t, req)
+}
+
+func send(t *testing.T, req *http.Request) (int, *url.URL) {
+	t.Helper()
 	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := c.Get(raw)
+	resp, err := c.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,26 +210,26 @@ func TestAuthorizeLoginCallbackCode(t *testing.T) {
 	}
 
 	// The callback issues nothing before the login is done.
-	early, _ := url.Parse(o.server.URL + AuthorizePath + "/callback?id=" + url.QueryEscape(id))
-	if _, l := get(t, early.String()); l == nil || l.Query().Get("code") != "" || !strings.Contains(l.RawQuery, "error=") {
-		t.Fatalf("callback before login = %v, want an error and no code", l)
+	early, _ := url.Parse(o.server.URL + callbackPath + "?id=" + url.QueryEscape(id))
+	if status, l := get(t, early.String()); status != http.StatusBadRequest || l != nil {
+		t.Fatalf("callback before login = %d %v, want an error page", status, l)
 	}
 
 	// 2. The login UI completes the request and redirects to the callback.
 	accountID := identity.Subject(o.account)
-	next, err := o.provider.CompleteLogin(ctx, id, Login{Subject: accountID, SessionID: uuid.New(), AuthTime: time.Now(), AMR: []string{"pwd"}, NewSession: true})
+	next, err := o.provider.CompleteLogin(ctx, id, Login{Subject: accountID, SessionID: o.session, AuthTime: time.Now(), AMR: []string{"pwd"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	callback := next.URL
-	if next.Step != NextCallback || !strings.HasPrefix(callback, o.server.URL+AuthorizePath+"/callback") {
+	if next.Step != NextCallback || !strings.HasPrefix(callback, o.server.URL+callbackPath) {
 		t.Fatalf("next = %+v", next)
 	}
 
 	// 3. The callback redirects to the Client with a code and the state.
-	status, loc = get(t, callback)
-	if status != http.StatusFound || loc.Host != "localhost:3000" || loc.Path != "/callback" {
-		t.Fatalf("callback = %d %v", status, loc)
+	loc = o.callback(t, callback)
+	if loc.Host != "localhost:3000" || loc.Path != "/callback" {
+		t.Fatalf("callback = %v", loc)
 	}
 	code, state := loc.Query().Get("code"), loc.Query().Get("state")
 	if code == "" || state != "xyz" {
@@ -203,7 +240,7 @@ func TestAuthorizeLoginCallbackCode(t *testing.T) {
 	}
 
 	// A replayed callback cannot mint a second code.
-	if _, l := get(t, callback); l == nil || l.Query().Get("code") != "" || l.Query().Get("error") == "" {
+	if l := o.callback(t, callback); l.Query().Get("code") != "" || l.Query().Get("error") == "" {
 		t.Fatalf("second callback = %v, want an error and no code", l)
 	}
 
@@ -276,7 +313,7 @@ func TestErrorsDoNotLeakInternals(t *testing.T) {
 	o := newTestOP(t)
 	// An unknown request ID on the callback: a fixed message, nothing from
 	// our code or Redis.
-	resp, err := http.Get(o.server.URL + AuthorizePath + "/callback?id=nope")
+	resp, err := http.Get(o.server.URL + callbackPath + "?id=nope")
 	if err != nil {
 		t.Fatal(err)
 	}

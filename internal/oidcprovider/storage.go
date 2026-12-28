@@ -34,7 +34,7 @@ func serverError(ctx context.Context, op string, err error) *oidc.Error {
 // client-facing errors, and anything else to serverError.
 func clientError(ctx context.Context, op string, err error) error {
 	switch {
-	case errors.Is(err, errAuthRequestNotFound):
+	case errors.Is(err, errAuthRequestNotFound), errors.Is(err, ErrLoginRequestNotFound):
 		return oidc.ErrInvalidRequest().WithDescription("the authorization request is unknown or expired")
 	case errors.Is(err, errCodeNotFound):
 		return oidc.ErrInvalidGrant().WithDescription("the authorization code is invalid, expired or already used")
