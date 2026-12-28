@@ -438,10 +438,12 @@ Rules for a mapping, checked when it is set:
 
 - Reserved claim names are rejected, in any letter case: `iss`, `sub`, `aud`, `exp`, `iat`, `nbf`, `jti`, `tenant_id`, `tenant`, `acr`, `amr`, `auth_time`, `sid`, `scope`, `client_id`, `azp`, `nonce`, `at_hash`, `c_hash`, `s_hash`, `act`, `may_act`, `cnf`, `events`, `active`, `token_type`, `typ`, `_claim_names`, `_claim_sources`. Building a token leaves them out as well, so no row can replace `tenant_id`.
 - The standard claims `name`, `given_name`, `family_name`, `locale`, `picture`, `updated_at`, `email`, `email_verified`, `phone_number`, `phone_number_verified`, `roles` and `permissions` can only come from their own source. Otherwise a Tenant could put its own text into an `email` or `permissions` claim that a Platform Client trusts.
-- A profile field keeps its standard scope (`profile`, `email` or `phone`) under any claim name: the profile belongs to the Account, not to the Tenant that sets the mapping.
-- A static value is JSON of at most 1024 bytes, not `null`.
+- A Global Profile field keeps its standard scope (`profile`, `email` or `phone`) under any claim name: the profile belongs to the Account, not to the Tenant that sets the mapping.
+- The other standard claims of OIDC Core §5.1 (`preferred_username`, `nickname`, `middle_name`, `profile`, `website`, `gender`, `birthdate`, `zoneinfo`, `address`) cannot be mapped: the IAM has no value for them.
+- `required_scope` is one of the IAM's own scopes or a Permission the Client declares.
+- A static value is JSON of at most 1024 bytes, not `null`, with numbers in plain decimals (at most 40 characters).
 
-A Tenant's own mapping of a claim replaces the one for every Tenant completely, scope and places included; one that is in no token hides the claim in that Tenant. An attribute the Tenant does not define, or the Member has no value for, gives no claim. A `user_editable` attribute is what the Member says about themselves: an application must not base access on it.
+A Tenant's own mapping of a claim replaces the one for every Tenant completely, scope and places included; one that goes nowhere takes the mapped claim away in that Tenant. Claims a standard scope gives by itself (`roles`, `permissions`, the Global Profile in userinfo) are not affected. An attribute the Tenant does not define, or the Member has no value for, gives no claim. A `user_editable` attribute is what the Member says about themselves: an application must not base access on it. A Platform Client must treat every mapped claim as that Tenant's word, valid for that `tenant_id` only.
 
 ### 2.4 Sessions, Grants, tokens, Consent
 

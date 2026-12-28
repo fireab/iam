@@ -170,6 +170,9 @@ func plainNumber(v any) (json.Number, bool) {
 	return json.Number(s), true
 }
 
+// PlainNumber reports whether n is a number an attribute could hold.
+func PlainNumber(n json.Number) bool { _, ok := plainNumber(n); return ok }
+
 // DefineAttribute adds a Tenant Attribute definition in tx, scoped to the
 // Tenant, and audits it. A required one is asked for when a Membership is
 // created; Members that already exist keep going without a value. Values

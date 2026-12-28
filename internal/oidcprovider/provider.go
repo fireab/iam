@@ -83,7 +83,7 @@ func NewProvider(cfg ProviderConfig, s *Storage) (*Provider, error) {
 		AuthMethodPrivateKeyJWT:  true,
 		GrantTypeRefreshToken:    true,
 		RequestObjectSupported:   false,
-		SupportedScopes:          supportedScopes,
+		SupportedScopes:          clients.StandardScopes,
 		// Back-channel logout tokens carry sid (docs/04 F9).
 		BackChannelLogoutSupported:        true,
 		BackChannelLogoutSessionSupported: true,

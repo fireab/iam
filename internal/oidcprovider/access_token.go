@@ -77,11 +77,13 @@ func (p *Provider) retype(r *http.Request, body []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		var claims map[string]any
+		var claims map[string]json.RawMessage // values stay as they are
 		if err := json.Unmarshal(idPayload, &claims); err != nil {
 			return nil, err
 		}
-		claims["at_hash"] = token.AccessTokenHash(retyped)
+		if claims["at_hash"], err = json.Marshal(token.AccessTokenHash(retyped)); err != nil {
+			return nil, err
+		}
 		// zitadel/oidc v3.53.0 puts client_id into ID tokens, where no
 		// specification defines it (azp names the Client); fixed upstream
 		// in later releases (zitadel/oidc#1020).

@@ -101,7 +101,7 @@ A named bundle of Permissions defined by a Client and assigned to Members per Me
 _Avoid_: Group, profile
 
 **Claim Mapping**:
-A Client's declaration of which Global Profile fields, Tenant Attributes and Roles appear in its tokens, under which names and behind which scopes.
+A Client's declaration of which Global Profile fields, Tenant Attributes, Roles, Permissions and fixed values appear in its tokens, under which names and behind which scopes.
 _Avoid_: Token customization, claim script
 
 ## Policy and sessions

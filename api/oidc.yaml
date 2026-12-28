@@ -50,7 +50,8 @@ paths:
         `response_types_supported` is `["code"]`,
         `response_modes_supported` is `["query"]`, `grant_types_supported` is
         `authorization_code` and `refresh_token`, PKCE method `S256` only,
-        no request objects, `claims_supported` listing every claim we issue,
+        no request objects, `claims_supported` listing every claim we issue (not the names a
+        Client's Claim Mapping adds),
         `acr_values_supported` the levels a login can reach
         (`urn:iam:acr:pwd`, `urn:iam:acr:mfa`, `urn:iam:acr:phr`).
         Revocation and end session are advertised, and back-channel logout
@@ -381,9 +382,9 @@ paths:
         Client's Claim Mapping whose scope is in effect (docs/05 §2.3),
         such as Tenant Attributes behind `tenant:attributes`; they never
         replace the claims above. `scope` in the response lists the scopes
-        in effect: a custom scope that is a Permission is left out unless
-        the Member holds it, and an unknown one always is (docs/03 §6). No
-        token is signed without a Tenant. A Client
+        in effect: one that is not the IAM's own is left out unless the
+        Member holds the Permission of that name (docs/03 §6), and `openid`
+        stays on every refresh. No token is signed without a Tenant. A Client
         authenticates with the method it is registered with; a secret in the
         other place (Basic header vs form body) is `invalid_client`.
         Responses carry `Cache-Control: no-store`.
@@ -426,6 +427,7 @@ paths:
                 access_token: eyJhbGciOiJFUzI1NiIsImtpZCI6Ii4uLiIsInR5cCI6ImF0K2p3dCJ9...
                 token_type: Bearer
                 expires_in: 599
+                scope: openid offline_access inventory:read
                 refresh_token: rt1.AZoi3...Q.h1V0...
                 id_token: eyJhbGciOiJFUzI1NiIsImtpZCI6Ii4uLiIsInR5cCI6IkpXVCJ9...
         "400":
@@ -2170,7 +2172,7 @@ components:
       name: scope
       in: query
       required: true
-      description: Space-separated; must include `openid`. Scopes the Client is not registered for are dropped. `roles` adds the Member's Roles and Permissions to the access token.
+      description: Space-separated; must include `openid`. Scopes the Client is not registered for are dropped. `roles` adds the Member's Roles and Permissions to the access token; `tenant:attributes` releases the Tenant Attributes in the Client's Claim Mapping. Any other scope is a Permission (`inventory:read`) and takes effect only if the Member holds it.
       schema:
         type: string
       example: openid email offline_access
@@ -2569,7 +2571,7 @@ components:
           type: boolean
         scope:
           type: string
-          description: Space-separated scopes of the token.
+          description: Space-separated scopes of the token, without Permissions the Member lost since.
         client_id:
           type: string
           description: The Client the token was issued to.
@@ -2700,3 +2702,4 @@ components:
           type: string
         scope:
           type: string
+          description: Space-separated scopes in effect, which may be fewer than were asked for.

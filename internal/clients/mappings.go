@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -53,7 +54,7 @@ type ClaimMapping struct {
 	InUserinfo    bool
 }
 
-// profileScopes are the profile fields, which are also standard claims, and
+// profileScopes are the Global Profile fields, which are also standard claims, and
 // the standard scope of each (docs/03 §6).
 var profileScopes = map[string]string{
 	"name": "profile", "given_name": "profile", "family_name": "profile", "locale": "profile",
@@ -62,16 +63,41 @@ var profileScopes = map[string]string{
 	"phone_number": "phone", "phone_number_verified": "phone",
 }
 
-// ProfileScope is the standard scope that releases a profile field, "" for
+// ProfileScope is the standard scope that releases a Global Profile field, "" for
 // anything else.
 func ProfileScope(field string) string { return profileScopes[field] }
 
+// StandardScopes are the IAM's own scopes for Clients that sign Accounts in
+// (docs/03 §6). Any other scope is a Permission.
+var StandardScopes = []string{
+	"openid", "profile", "email", "phone", "offline_access", ScopeRoles, ScopeTenantAttributes,
+}
+
+const (
+	// ScopeRoles puts the Member's roles and permissions for the audience
+	// in the access token.
+	ScopeRoles = "roles"
+	// ScopeTenantAttributes is the usual gate for mapped Tenant Attributes.
+	ScopeTenantAttributes = "tenant:attributes"
+)
+
+// IsStandardScope reports whether the scope is one of StandardScopes.
+func IsStandardScope(scope string) bool { return slices.Contains(StandardScopes, scope) }
+
+// unmappableClaims are the standard claims (OIDC Core §5.1) the IAM has no
+// value for.
+var unmappableClaims = []string{
+	"preferred_username", "nickname", "middle_name", "profile", "website", "gender", "birthdate", "zoneinfo", "address",
+}
+
 const maxStaticValue = 1024 // bytes: it goes into every token
 
+func invalidMapping(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrInvalidMapping, fmt.Sprintf(format, args...))
+}
+
 func (m ClaimMapping) validate() error {
-	invalid := func(format string, args ...any) error {
-		return fmt.Errorf("%w: %s", ErrInvalidMapping, fmt.Sprintf(format, args...))
-	}
+	invalid := invalidMapping
 	if !scopePattern.MatchString(m.Claim) {
 		return invalid("claim name must be 1-128 printable ASCII characters without spaces, quotes or backslashes")
 	}
@@ -91,7 +117,8 @@ func (m ClaimMapping) validate() error {
 	// email or permissions must not get a Tenant's own text there.
 	// Compared without case, as many JSON decoders do.
 	switch standard := strings.ToLower(m.Claim); {
-	case ProfileScope(standard) != "" && (m.Source != SourceProfile || m.SourceKey != m.Claim),
+	case slices.Contains(unmappableClaims, standard),
+		ProfileScope(standard) != "" && (m.Source != SourceProfile || m.SourceKey != m.Claim),
 		standard == "roles" && (m.Source != SourceRoles || m.Claim != standard),
 		standard == "permissions" && (m.Source != SourcePermissions || m.Claim != standard):
 		return invalid("%s: a standard claim can only come from its own source", m.Claim)
@@ -99,7 +126,7 @@ func (m ClaimMapping) validate() error {
 	switch m.Source {
 	case SourceProfile:
 		// The Account's profile is not the Tenant's: no mapping releases it
-		// behind another scope than the one the user was asked for.
+		// behind another scope than its own.
 		scope := ProfileScope(m.SourceKey)
 		if scope == "" {
 			return invalid("%s: unknown profile field %q", m.Claim, m.SourceKey)
@@ -112,8 +139,8 @@ func (m ClaimMapping) validate() error {
 			return invalid("%s: malformed attribute key", m.Claim)
 		}
 	case SourceStatic:
-		if len(m.StaticValue) > maxStaticValue || !json.Valid(m.StaticValue) || bytes.Equal(bytes.TrimSpace(m.StaticValue), []byte("null")) {
-			return invalid("%s: static value must be JSON, not null, of at most %d bytes", m.Claim, maxStaticValue)
+		if _, err := plainJSON(m.StaticValue); err != nil {
+			return invalid("%s: static value: %v", m.Claim, err)
 		}
 	case SourceRoles, SourcePermissions:
 	default:
@@ -122,10 +149,62 @@ func (m ClaimMapping) validate() error {
 	return nil
 }
 
+// plainJSON returns a static value in the form that is stored: JSON that
+// PostgreSQL and every token library take as it is.
+func plainJSON(raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) > maxStaticValue {
+		return nil, fmt.Errorf("longer than %d bytes", maxStaticValue)
+	}
+	if !json.Valid(raw) {
+		return nil, errors.New("not JSON")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, errors.New("not JSON")
+	}
+	if v == nil {
+		return nil, errors.New("null is no value")
+	}
+	if err := checkPlain(v); err != nil {
+		return nil, err
+	}
+	return json.Marshal(v)
+}
+
+// checkPlain refuses what jsonb cannot store (U+0000) or writes out in full
+// (1e400 becomes 401 digits, which no float64 holds).
+func checkPlain(v any) error {
+	switch v := v.(type) {
+	case string:
+		if strings.ContainsRune(v, 0) {
+			return errors.New("U+0000 is not allowed")
+		}
+	case json.Number:
+		if !tenancy.PlainNumber(v) {
+			return errors.New("numbers must be plain decimals of at most 40 characters")
+		}
+	case []any:
+		for _, e := range v {
+			if err := checkPlain(e); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		for k, e := range v {
+			if err := errors.Join(checkPlain(k), checkPlain(e)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // SetClaimMapping adds the Client's mapping of m.Claim or replaces it, and
 // audits the change; the same mapping changes nothing. tenantID nil means
 // every Tenant; a Tenant's own mapping replaces that one entirely in the
-// Tenant (one that is in no token hides the claim there). It returns
+// Tenant (one that goes nowhere takes the mapped claim away there). It returns
 // ErrInvalidMapping, ErrReservedClaim or ErrNotMappingOwner. Tokens follow
 // at the next refresh, userinfo at once.
 func SetClaimMapping(ctx context.Context, tx pgx.Tx, c Client, tenantID *uuid.UUID, m ClaimMapping, by audit.Actor) error {
@@ -135,6 +214,23 @@ func SetClaimMapping(ctx context.Context, tx pgx.Tx, c Client, tenantID *uuid.UU
 	q := dbgen.New(tx)
 	if err := ownsMapping(ctx, q, c, tenantID); err != nil {
 		return err
+	}
+	// The gate must be a scope whose meaning is known: a Tenant cannot bring
+	// a scope into its tokens that another API takes for a Permission.
+	if !IsStandardScope(m.RequiredScope) {
+		declared, err := DeclaredPermissions(ctx, tx, c.ID, []string{m.RequiredScope})
+		if err != nil {
+			return err
+		}
+		if len(declared) == 0 {
+			return invalidMapping("%s: scope %q is neither a standard scope nor a permission of the client", m.Claim, m.RequiredScope)
+		}
+	}
+	if m.StaticValue != nil {
+		var err error
+		if m.StaticValue, err = plainJSON(m.StaticValue); err != nil {
+			return invalidMapping("%s: static value: %v", m.Claim, err)
+		}
 	}
 	n, err := q.UpsertClaimMapping(ctx, dbgen.UpsertClaimMappingParams{
 		ID: newID(), ClientID: c.ID, TenantID: nullUUID(tenantID), ClaimName: m.Claim,
@@ -191,20 +287,6 @@ func EffectiveClaimMappings(ctx context.Context, tx pgx.Tx, clientID, tenantID u
 			Claim: r.ClaimName, Source: r.Source, SourceKey: r.SourceKey.String, StaticValue: r.StaticValue,
 			RequiredScope: r.RequiredScope, InIDToken: r.InIDToken, InAccessToken: r.InAccessToken, InUserinfo: r.InUserinfo,
 		}
-	}
-	return out, nil
-}
-
-// DeclaredPermissions returns which of names the Client declares as
-// Permissions.
-func DeclaredPermissions(ctx context.Context, tx pgx.Tx, clientID uuid.UUID, names []string) ([]string, error) {
-	rows, err := dbgen.New(tx).ListPermissionsByName(ctx, dbgen.ListPermissionsByNameParams{ClientID: clientID, Names: names})
-	if err != nil {
-		return nil, fmt.Errorf("clients: list permissions: %w", err)
-	}
-	out := make([]string, len(rows))
-	for i, r := range rows {
-		out[i] = r.Name
 	}
 	return out, nil
 }

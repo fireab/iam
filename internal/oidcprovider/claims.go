@@ -6,7 +6,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"golang.org/x/text/language"
 
 	"github.com/fireab/iam/internal/clients"
@@ -15,82 +14,39 @@ import (
 	"github.com/fireab/iam/internal/token"
 )
 
-const (
-	// scopeRoles puts the Member's roles and permissions for the audience
-	// in the access token (docs/03 §6).
-	scopeRoles = "roles"
-	// scopeTenantAttributes is the usual gate for mapped Tenant Attributes.
-	scopeTenantAttributes = "tenant:attributes"
-)
-
-// supportedScopes are the IAM's own scopes for login Clients. Any other is
-// a Client's custom scope (resolveAccess).
-var supportedScopes = []string{
-	oidc.ScopeOpenID, oidc.ScopeProfile, oidc.ScopeEmail, oidc.ScopePhone, oidc.ScopeOfflineAccess,
-	scopeRoles, scopeTenantAttributes,
-}
-
-// grantFor names whose tokens are made: the Member, the Client they are
-// issued to and the audience whose Roles count. The audience is the
-// requesting Client until resource arrives (docs/03 §7).
-type grantFor struct {
-	tenantID, accountID, clientID, audience uuid.UUID
-}
-
-// access is what the Member and Client have at one moment: the scopes in
-// effect, the Roles and Permissions, the Claim Mappings.
-type access struct {
-	scopes    []string
-	authority token.Authority // resolved only if something needs it
-	mappings  []clients.ClaimMapping
+// effectiveAccess is what the Member may do at the audience at one moment.
+type effectiveAccess struct {
+	scopes    []string         // of those granted, the ones in effect
+	authority *token.Authority // nil if no scope needed it
 }
 
 // roles returns the roles and permissions claims, nil without the scope.
-func (a access) roles() *token.Authority {
-	if !slices.Contains(a.scopes, scopeRoles) {
+func (a effectiveAccess) roles() *token.Authority {
+	if !slices.Contains(a.scopes, clients.ScopeRoles) {
 		return nil
 	}
-	return &a.authority
+	return a.authority
 }
 
 // resolveAccess reads what the Member holds now and drops the custom scopes
-// they may not have. A scope that is a Permission of the audience needs the
-// Member to hold it (docs/03 §6). Another custom scope means something only
-// as the gate of a Claim Mapping; without one it is dropped too, so no
-// resource server mistakes it for a Permission.
-func resolveAccess(ctx context.Context, tx pgx.Tx, g grantFor, scopes []string) (access, error) {
-	var a access
-	var err error
-	if a.mappings, err = clients.EffectiveClaimMappings(ctx, tx, g.clientID, g.tenantID); err != nil {
-		return access{}, err
+// they may not have: a scope that is not one of the IAM's own is in effect
+// only while the Member holds the Permission of that name at the audience
+// (docs/03 §6).
+func resolveAccess(ctx context.Context, tx pgx.Tx, tenantID, accountID, audience uuid.UUID, scopes []string) (effectiveAccess, error) {
+	a := effectiveAccess{scopes: scopes}
+	custom := func(sc string) bool { return !clients.IsStandardScope(sc) }
+	if !slices.Contains(scopes, clients.ScopeRoles) && !slices.ContainsFunc(scopes, custom) {
+		return a, nil
 	}
-	custom := slices.DeleteFunc(slices.Clone(scopes), func(sc string) bool { return slices.Contains(supportedScopes, sc) })
-	if len(custom) > 0 || slices.Contains(scopes, scopeRoles) || slices.ContainsFunc(a.mappings, needsAuthority) {
-		if a.authority, err = clients.ResolveAuthority(ctx, tx, g.tenantID, g.accountID, g.audience); err != nil {
-			return access{}, err
-		}
+	held, err := clients.ResolveAuthority(ctx, tx, tenantID, accountID, audience)
+	if err != nil {
+		return effectiveAccess{}, err
 	}
-	var declared []string
-	if len(custom) > 0 {
-		if declared, err = clients.DeclaredPermissions(ctx, tx, g.audience, custom); err != nil {
-			return access{}, err
-		}
-	}
+	a.authority = &held
 	a.scopes = slices.DeleteFunc(slices.Clone(scopes), func(sc string) bool {
-		switch {
-		case !slices.Contains(custom, sc):
-			return false
-		case slices.Contains(declared, sc):
-			return !slices.Contains(a.authority.Permissions, sc)
-		default:
-			return !slices.ContainsFunc(a.mappings, func(m clients.ClaimMapping) bool { return m.RequiredScope == sc })
-		}
+		return custom(sc) && !slices.Contains(held.Permissions, sc)
 	})
 	return a, nil
-}
-
-func needsAuthority(m clients.ClaimMapping) bool {
-	return m.Source == clients.SourceRoles || m.Source == clients.SourcePermissions
 }
 
 // mappedClaims are the claims of the Client's Claim Mapping, by where they
@@ -99,13 +55,19 @@ type mappedClaims struct {
 	idToken, accessToken, userinfo map[string]any
 }
 
-// mapClaims reads the values of the mappings whose scope is in effect. A
-// value the Member does not have gives no claim.
-func mapClaims(ctx context.Context, tx pgx.Tx, g grantFor, a access) (mappedClaims, error) {
+// mapClaims reads the values of the Client's mappings whose scope is in
+// effect. A value the Member does not have gives no claim.
+func mapClaims(ctx context.Context, tx pgx.Tx, tenantID, accountID, clientID uuid.UUID, a effectiveAccess) (mappedClaims, error) {
+	mappings, err := clients.EffectiveClaimMappings(ctx, tx, clientID, tenantID)
+	if err != nil {
+		return mappedClaims{}, err
+	}
 	out := mappedClaims{idToken: map[string]any{}, accessToken: map[string]any{}, userinfo: map[string]any{}}
+	// Each source is read once, when a mapping first needs it.
+	authority := a.authority
 	var profile map[string]any
 	var attributes tenancy.Attributes
-	for _, m := range a.mappings {
+	for _, m := range mappings {
 		if !slices.Contains(a.scopes, m.RequiredScope) {
 			continue
 		}
@@ -113,26 +75,32 @@ func mapClaims(ctx context.Context, tx pgx.Tx, g grantFor, a access) (mappedClai
 		switch m.Source {
 		case clients.SourceProfile:
 			if profile == nil {
-				_, p, err := readProfile(ctx, tx, g.accountID)
-				if err != nil {
+				if _, profile, err = readProfile(ctx, tx, accountID); err != nil {
 					return mappedClaims{}, err
 				}
-				profile = p
 			}
 			value = profile[m.SourceKey]
 		case clients.SourceAttribute:
 			if attributes == nil {
-				member, err := tenancy.GetMembership(ctx, tx, g.tenantID, g.accountID)
+				member, err := tenancy.GetMembership(ctx, tx, tenantID, accountID)
 				if err != nil {
 					return mappedClaims{}, err
 				}
 				attributes = member.Attributes
 			}
 			value = attributes[m.SourceKey]
-		case clients.SourceRoles:
-			value = a.authority.Roles
-		case clients.SourcePermissions:
-			value = a.authority.Permissions
+		case clients.SourceRoles, clients.SourcePermissions:
+			if authority == nil {
+				held, err := clients.ResolveAuthority(ctx, tx, tenantID, accountID, clientID)
+				if err != nil {
+					return mappedClaims{}, err
+				}
+				authority = &held
+			}
+			value = authority.Roles
+			if m.Source == clients.SourcePermissions {
+				value = authority.Permissions
+			}
 		case clients.SourceStatic:
 			value = m.StaticValue
 		}
@@ -151,7 +119,7 @@ func mapClaims(ctx context.Context, tx pgx.Tx, g grantFor, a access) (mappedClai
 	return out, nil
 }
 
-// readProfile returns the Account and its profile fields as claims
+// readProfile returns the Account and its Global Profile fields as claims
 // (clients.ProfileScope names the scope of each); a field without a value
 // is left out. Email and phone are the primary Identifiers.
 func readProfile(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) (identity.Account, map[string]any, error) {
@@ -201,12 +169,13 @@ func resolveMember(ctx context.Context, tx pgx.Tx, c clients.Client, tenantID, a
 	if err != nil {
 		return memberClaims{}, nil, err
 	}
-	g := grantFor{tenantID: tenantID, accountID: accountID, clientID: c.ID, audience: c.ID}
-	a, err := resolveAccess(ctx, tx, g, scopes)
+	// The audience is the requesting Client until resource arrives
+	// (docs/03 §7).
+	a, err := resolveAccess(ctx, tx, tenantID, accountID, c.ID, scopes)
 	if err != nil {
 		return memberClaims{}, nil, err
 	}
-	mapped, err := mapClaims(ctx, tx, g, a)
+	mapped, err := mapClaims(ctx, tx, tenantID, accountID, c.ID, a)
 	if err != nil {
 		return memberClaims{}, nil, err
 	}

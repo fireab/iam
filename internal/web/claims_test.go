@@ -2,6 +2,7 @@ package web_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -120,7 +121,7 @@ func TestClaimMapping(t *testing.T) {
 	everywhere.InIDToken, everywhere.InAccessToken, everywhere.InUserinfo = true, true, true
 	for _, m := range []clients.ClaimMapping{
 		inID, inAccess, inUserinfo, everywhere, attribute("nowhere", "employee_id"),
-		{Claim: "plan", Source: clients.SourceStatic, StaticValue: json.RawMessage(`{"tier": 2}`), RequiredScope: "openid", InIDToken: true, InAccessToken: true, InUserinfo: true},
+		{Claim: "plan", Source: clients.SourceStatic, StaticValue: json.RawMessage(`{"tier": 1152921504606846977}`), RequiredScope: "openid", InIDToken: true, InAccessToken: true, InUserinfo: true},
 		{Claim: "mail", Source: clients.SourceProfile, SourceKey: "email", RequiredScope: "email", InIDToken: true},
 		{Claim: "email", Source: clients.SourceProfile, SourceKey: "email", RequiredScope: "email", InIDToken: true},
 		{Claim: "groups", Source: clients.SourceRoles, RequiredScope: "roles", InIDToken: true, InUserinfo: true},
@@ -137,10 +138,16 @@ func TestClaimMapping(t *testing.T) {
 		for _, name := range all {
 			wantClaim(t, what, claims, name, nil)
 		}
-		wantClaim(t, what, claims, "plan", map[string]any{"tier": 2.0})
+		wantClaim(t, what, claims, "plan", map[string]any{"tier": 1152921504606846977.0})
 	}
 
 	tr := c.signIn(t, "openid email tenant:attributes roles offline_access")
+	for name, raw := range map[string]string{"ID token": tr.IDToken, "access token": tr.AccessToken} {
+		payload, err := base64.RawURLEncoding.DecodeString(strings.Split(raw, ".")[1])
+		if err != nil || !strings.Contains(string(payload), "1152921504606846977") {
+			t.Errorf("%s does not keep the number exact: %s (%v)", name, payload, err)
+		}
+	}
 	check := func(when string, tr tokenResponse, employee, hectares any) {
 		t.Helper()
 		id, at, ui := c.claims(t, tr)
@@ -207,14 +214,15 @@ func TestTenantOverridesClaimMapping(t *testing.T) {
 }
 
 // TestPermissionScopes: a custom scope that is a Permission is granted only
-// while the Member holds it; another one only as the gate of a mapping.
+// while the Member holds it at this Client; any other never.
 func TestPermissionScopes(t *testing.T) {
 	const asked = "openid offline_access inventory:read inventory:write hr elsewhere:read"
 	c := newClaimsEnv(t, false, asked)
-	gated := clients.ClaimMapping{Claim: "employee_id", Source: clients.SourceAttribute, SourceKey: "employee_id", RequiredScope: "hr", InAccessToken: true}
-	c.mapClaim(t, gated)
-	gated.Claim, gated.RequiredScope = "writer_id", "inventory:write"
-	c.mapClaim(t, gated)
+	gated := clients.ClaimMapping{Claim: "employee_id", Source: clients.SourceAttribute, SourceKey: "employee_id", RequiredScope: "inventory:read", InAccessToken: true}
+	// A gate that names another API's Permission, past the validation, still
+	// does not bring the scope into effect.
+	c.exec(t, `INSERT INTO claim_mappings (id, client_id, tenant_id, claim_name, source, static_value, required_scope)
+		VALUES ($1, $2, $3, 'x', 'static', '1', 'elsewhere:read')`, uuid.New(), c.a.client.ID, c.tenantID)
 	var writer uuid.UUID
 	c.inTenant(t, func(ctx context.Context, tx pgx.Tx) error {
 		for _, p := range []string{"inventory:read", "inventory:write"} {
@@ -231,6 +239,13 @@ func TestPermissionScopes(t *testing.T) {
 			return err
 		}
 		writer = w.ID
+		if err := clients.SetClaimMapping(ctx, tx, c.a.client, &c.tenantID, gated, system); err != nil {
+			return err
+		}
+		gated.Claim, gated.RequiredScope = "writer_id", "inventory:write"
+		if err := clients.SetClaimMapping(ctx, tx, c.a.client, &c.tenantID, gated, system); err != nil {
+			return err
+		}
 		return clients.AssignRole(ctx, tx, c.tenantID, c.membership(ctx, t, tx), reader.ID, system)
 	})
 	check := func(when string, tr tokenResponse, writerID any, want ...string) {
@@ -251,7 +266,7 @@ func TestPermissionScopes(t *testing.T) {
 		wantClaim(t, when, at, "permissions", nil) // needs the roles scope
 	}
 	tr := c.signIn(t, asked)
-	check("sign-in", tr, nil, "openid", "offline_access", "inventory:read", "hr")
+	check("sign-in", tr, nil, "openid", "offline_access", "inventory:read")
 	change := func(fn func(context.Context, pgx.Tx, uuid.UUID) error) {
 		t.Helper()
 		c.inTenant(t, func(ctx context.Context, tx pgx.Tx) error { return fn(ctx, tx, c.membership(ctx, t, tx)) })
@@ -260,12 +275,25 @@ func TestPermissionScopes(t *testing.T) {
 		return clients.AssignRole(ctx, tx, c.tenantID, m, writer, system)
 	})
 	tr = c.refresh(t, tr.RefreshToken)
-	check("refresh with the Permission", tr, "E-1", "openid", "offline_access", "inventory:read", "inventory:write", "hr")
+	check("refresh with the Permission", tr, "E-1", "openid", "offline_access", "inventory:read", "inventory:write")
 	change(func(ctx context.Context, tx pgx.Tx, m uuid.UUID) error {
 		return clients.UnassignRole(ctx, tx, c.tenantID, m, writer, system)
 	})
-	if _, body, _ := c.a.introspect(t, url.Values{"token": {tr.AccessToken}}); body["scope"] != "openid offline_access inventory:read hr" {
+	if _, body, _ := c.a.introspect(t, url.Values{"token": {tr.AccessToken}}); body["scope"] != "openid offline_access inventory:read" {
 		t.Errorf("introspection after the loss: scope = %v", body["scope"])
 	}
-	check("refresh after the loss", c.refresh(t, tr.RefreshToken), nil, "openid", "offline_access", "inventory:read", "hr")
+	tr = c.refresh(t, tr.RefreshToken)
+	check("refresh after the loss", tr, nil, "openid", "offline_access", "inventory:read")
+	// Narrowed to a scope that is not in effect: openid stays, so the ID
+	// token still names the Tenant (claims checks it) and the session.
+	tr = c.b.as(c.a.id).token(t, url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {tr.RefreshToken}, "client_secret": {c.a.secret}, "scope": {"inventory:write"},
+	})
+	if tr.status != http.StatusOK {
+		t.Fatalf("narrowed refresh: %+v", tr)
+	}
+	id, at, _ := c.claims(t, tr)
+	if at["scope"] != "openid" || id["sid"] == nil || id["tenant"] == nil {
+		t.Errorf("narrowed refresh: scope = %v, ID token = %v", at["scope"], id)
+	}
 }

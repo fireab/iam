@@ -144,7 +144,7 @@ func (s *Storage) introspectToken(ctx context.Context, raw, issuer string, calle
 		}
 	}
 	live := false
-	var now access
+	var now effectiveAccess
 	err = s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		var err error
 		live, err = session.GrantIsLive(ctx, tx, session.AccessGrant{
@@ -171,9 +171,7 @@ func (s *Storage) introspectToken(ctx context.Context, raw, issuer string, calle
 		if err != nil {
 			return err
 		}
-		now, err = resolveAccess(ctx, tx, grantFor{
-			tenantID: tenantID, accountID: accountID, clientID: issuedTo.ID, audience: caller.ID,
-		}, strings.Fields(c.Scope))
+		now, err = resolveAccess(ctx, tx, tenantID, accountID, caller.ID, strings.Fields(c.Scope))
 		return err
 	})
 	if err != nil || !live {

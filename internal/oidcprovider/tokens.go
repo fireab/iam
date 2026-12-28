@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,22 +29,32 @@ type refreshRequest struct {
 
 var _ op.RefreshTokenRequest = (*refreshRequest)(nil)
 
-func (r *refreshRequest) GetAMR() []string            { return r.info.AMR }
-func (r *refreshRequest) GetAudience() []string       { return []string{r.info.ClientID} }
-func (r *refreshRequest) GetAuthTime() time.Time      { return r.info.AuthTime }
-func (r *refreshRequest) GetClientID() string         { return r.info.ClientID }
-func (r *refreshRequest) GetScopes() []string         { return r.scopes }
-func (r *refreshRequest) GetSubject() string          { return identity.Subject(r.info.AccountID) }
-func (r *refreshRequest) SetCurrentScopes(s []string) { r.scopes = s }
+func (r *refreshRequest) GetAMR() []string       { return r.info.AMR }
+func (r *refreshRequest) GetAudience() []string  { return []string{r.info.ClientID} }
+func (r *refreshRequest) GetAuthTime() time.Time { return r.info.AuthTime }
+func (r *refreshRequest) GetClientID() string    { return r.info.ClientID }
+func (r *refreshRequest) GetScopes() []string    { return r.scopes }
+func (r *refreshRequest) GetSubject() string     { return identity.Subject(r.info.AccountID) }
+
+// SetCurrentScopes narrows the scopes to those the refresh asks for (the
+// library has checked them against the Grant's). openid always stays: the
+// response has an ID token, and without the scope the library would leave
+// tenant_id and sid out of it.
+func (r *refreshRequest) SetCurrentScopes(s []string) {
+	if !slices.Contains(s, oidc.ScopeOpenID) {
+		s = append([]string{oidc.ScopeOpenID}, s...)
+	}
+	r.scopes = s
+}
 
 // sessionBound is a token request that knows its login.
 type sessionBound interface {
 	sessionClaims() token.SessionClaims
-	memberClaims() memberClaims
+	aboutMember() memberClaims
 }
 
-func (r *refreshRequest) memberClaims() memberClaims { return r.member }
-func (a *authRequest) memberClaims() memberClaims    { return a.member }
+func (r *refreshRequest) aboutMember() memberClaims { return r.member }
+func (a *authRequest) aboutMember() memberClaims    { return a.member }
 
 func (r *refreshRequest) sessionClaims() token.SessionClaims {
 	return token.SessionClaims{TenantID: r.info.TenantID, TenantSlug: r.member.tenantSlug, SessionID: r.info.SessionID, AuthTime: r.info.AuthTime, AMR: r.info.AMR, ACR: r.info.ACR}
@@ -220,7 +231,7 @@ func (s *Storage) GetPrivateClaimsFromRequest(ctx context.Context, req op.TokenR
 	var sc token.SessionClaims
 	var member memberClaims
 	if sb, ok := req.(sessionBound); ok {
-		sc, member = sb.sessionClaims(), sb.memberClaims()
+		sc, member = sb.sessionClaims(), sb.aboutMember()
 	}
 	claims, err := token.AccessTokenClaims(sc, req.GetScopes(), member.authority, member.mapped.accessToken)
 	if err != nil {
@@ -253,7 +264,7 @@ func (s *Storage) SetUserinfoFromRequest(ctx context.Context, userinfo *oidc.Use
 		return serverError(ctx, "id token claims", token.ErrNoTenant)
 	}
 	_, fromRefresh := req.(*refreshRequest)
-	claims, err := token.IDTokenClaims(sb.sessionClaims(), fromRefresh, sb.memberClaims().mapped.idToken)
+	claims, err := token.IDTokenClaims(sb.sessionClaims(), fromRefresh, sb.aboutMember().mapped.idToken)
 	if err != nil {
 		return serverError(ctx, "id token claims", err)
 	}
