@@ -325,9 +325,10 @@ paths:
         request (`Provider.CompleteLogin`). If the request is authenticated
         and has no code yet, a code is issued (one per request, 60 s,
         stored as `code:{sha256}`) and the browser is redirected to the
-        Client. A request that is not authenticated, has no Active Tenant
-        yet, still waits for the Step-up or for Consent, already has a code,
-        or expired gets an error instead.
+        Client. A request that has no Active Tenant yet, still waits for the
+        Step-up or for Consent, or already has a code redirects with an error
+        instead. One that is unknown, expired or not authenticated gets the
+        400 page.
 
         Only the browser whose IAM Session (`__Host-iam_session`) finished
         the login is answered: whoever started the request knows its `id`,
@@ -361,7 +362,7 @@ paths:
               examples:
                 code:
                   value: http://localhost:3000/callback?code=2y8Z...&state=xyz
-                notAuthenticated:
+                interactionPending:
                   value: http://localhost:3000/callback?error=interaction_required&state=xyz
         "400":
           $ref: "#/components/responses/AuthorizationErrorPage"

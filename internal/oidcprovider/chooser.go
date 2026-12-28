@@ -41,8 +41,8 @@ func (p *Provider) waitingForTenant(ctx context.Context, id string, sessionID uu
 	return p.waiting(ctx, id, sessionID, func(ar *authRequest) bool { return ar.authenticated() && ar.TenantID == uuid.Nil })
 }
 
-// waiting returns the request and its Account if it waits for the page that
-// asks (is) and was authenticated with the browser's IAM Session.
+// waiting returns the request and its Account if it is in the state the
+// caller serves (is) and was authenticated with the browser's IAM Session.
 func (p *Provider) waiting(ctx context.Context, id string, sessionID uuid.UUID, is func(*authRequest) bool) (*authRequest, uuid.UUID, error) {
 	ar, err := p.storage.requests.get(ctx, id)
 	if err != nil {

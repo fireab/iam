@@ -35,19 +35,16 @@ func (p *Provider) ownCallback(next http.Handler) http.Handler {
 }
 
 // ownsRequest checks that the login on the request was finished with the
-// browser's IAM Session, still active: errAuthRequestNotFound if not.
+// browser's IAM Session, still active: ErrLoginRequestNotFound if not.
 func (p *Provider) ownsRequest(r *http.Request, id string) error {
 	sess, err := p.browserSession(r)
 	if errors.Is(err, session.ErrNotFound) {
-		return errAuthRequestNotFound
+		return ErrLoginRequestNotFound
 	}
 	if err != nil {
 		return err
 	}
 	_, _, err = p.waiting(r.Context(), id, sess.ID, (*authRequest).authenticated)
-	if errors.Is(err, ErrLoginRequestNotFound) {
-		return errAuthRequestNotFound
-	}
 	return err
 }
 

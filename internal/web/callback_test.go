@@ -29,6 +29,9 @@ func TestCallbackOnlyForTheBrowserThatSignedIn(t *testing.T) {
 	attacker, victim := e.browser(t), e.browser(t)
 	id := attacker.start(t, nil)
 	refused("before the login", attacker, id)
+	signedIn := e.browser(t)
+	signedIn.code(t, "openid email")
+	refused("another session, before the login", signedIn, id)
 
 	// The other person signs in with the link.
 	done := victim.submitPassword(t, id, victim.toPassword(t, id, userEmail), userEmail, userPassword)
@@ -52,8 +55,7 @@ func TestCallbackOnlyForTheBrowserThatSignedIn(t *testing.T) {
 	}
 
 	// Another IAM Session, even of the same Account, is another browser.
-	attacker.exchange(t, attacker.code(t, "openid email"))
-	refused("another session", attacker, id)
+	refused("another session", signedIn, id)
 
 	// The right browser still gets its code, once.
 	if tr := victim.exchange(t, victim.codeAt(t, callback)); tr.status != http.StatusOK {

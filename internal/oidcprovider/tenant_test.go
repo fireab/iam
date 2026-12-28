@@ -274,7 +274,7 @@ func TestChooserRequestIsNotOfferedAgain(t *testing.T) {
 	if _, err := w.provider.LoginRequest(context.Background(), id); !errors.Is(err, ErrLoginRequestNotFound) {
 		t.Fatalf("login request while choosing = %v", err)
 	}
-	if loc := w.callback(t, w.server.URL+callbackPath+"?id="+url.QueryEscape(id)); loc == nil || loc.Query().Get("code") != "" {
+	if loc := w.callback(t, w.server.URL+callbackPath+"?id="+url.QueryEscape(id)); loc.Query().Get("code") != "" {
 		t.Fatalf("callback while choosing = %v, want no code", loc)
 	}
 }
