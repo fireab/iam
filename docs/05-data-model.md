@@ -199,7 +199,8 @@ CREATE TABLE memberships (
               CHECK (added_via IN ('invitation','api','platform_admin','seed','migration')),
   created_at  timestamptz NOT NULL DEFAULT now(),
   updated_at  timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT memberships_tenant_account UNIQUE (tenant_id, account_id)
+  CONSTRAINT memberships_tenant_account UNIQUE (tenant_id, account_id),
+  CONSTRAINT memberships_id_tenant UNIQUE (id, tenant_id)   -- 00022, for membership_roles
 );
 CREATE INDEX memberships_account ON memberships (account_id);
 CREATE INDEX memberships_attr_gin ON memberships USING gin (attributes jsonb_path_ops);
@@ -363,15 +364,18 @@ CREATE TABLE membership_roles (               -- 00022
 );
 -- RLS: tenant_isolation on all four, plus the SELECT-only policy for the rows
 -- without a Tenant on the first three, as on client_policies below: a Tenant
--- reads and assigns a Platform Client's Roles, only the Platform writes them.
+-- reads and assigns a Platform Client's Roles but cannot write them.
 -- Trigger client_owned_guard (first three): tenant_id is the Client's owner,
--- so a Tenant cannot add a Role to a Platform Client under its own ID.
+-- so a Tenant cannot add a Role to a Platform Client under its own ID, and a
+-- row never moves to another Client.
 -- Trigger membership_roles_guard: the Role is the Membership's own Tenant's
 -- or a Platform Client's.
 -- Code: internal/clients/roles.go. Permission names are resource:action, Role
 -- names have no colon. Audited: permission.declared, role.defined,
 -- role.permissions_changed; role.assigned and role.unassigned also go to the
--- outbox (webhooks). Assigning or unassigning twice changes nothing.
+-- outbox (webhooks). Assigning or unassigning twice changes nothing. Removing
+-- a Member drops the assignments: membership.removed lists them in the audit
+-- log (roles_unassigned).
 
 -- Client Policy: per client, optionally per tenant (for Platform Clients)
 CREATE TABLE client_policies (                -- 00015, 123ru7v3chh

@@ -2,7 +2,7 @@
 -- Permissions and Roles per Client, Role assignment on Memberships
 -- (docs/05 §2.3, ADR 0004, 123ru7v3cje). A Client declares Permissions and
 -- bundles them in Roles. tenant_id is the Client's owner Tenant, NULL for a
--- Platform Client, so row-level security alone decides who may write: a
+-- Platform Client (client_owned_guard). With row-level security on it, a
 -- Tenant defines Roles of its own Tenant Clients only, the Platform those of
 -- Platform Clients.
 CREATE TABLE permissions (
@@ -76,7 +76,7 @@ CREATE POLICY tenant_isolation ON membership_roles
   USING (public.tenant_visible(tenant_id)) WITH CHECK (public.tenant_visible(tenant_id));
 
 -- Platform Clients' Roles and Permissions are readable in every Tenant's
--- scope (Tenants assign those Roles), written in platform scope only.
+-- scope (Tenants assign those Roles), but not writable there.
 CREATE POLICY platform_rows_readable ON permissions FOR SELECT
   USING (tenant_id IS NULL AND public.app_scope() = 'tenant' AND public.app_tenant_id() IS NOT NULL);
 CREATE POLICY platform_rows_readable ON roles FOR SELECT
@@ -86,13 +86,18 @@ CREATE POLICY platform_rows_readable ON role_permissions FOR SELECT
 
 -- client_owned_guard: tenant_id names the Client's owner. Without it a
 -- Tenant could write a Role under its own tenant_id for a Platform Client
--- or for another Tenant's Client.
+-- or for another Tenant's Client. A row never moves to another Client: its
+-- assignments would silently mean something else.
 -- +goose StatementBegin
 CREATE FUNCTION client_owned_guard() RETURNS trigger
   LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 DECLARE
   owner uuid;
 BEGIN
+  IF TG_OP = 'UPDATE' AND NEW.client_id <> OLD.client_id THEN
+    RAISE EXCEPTION '% cannot move to another client', TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   SELECT owner_tenant_id INTO owner FROM clients WHERE id = NEW.client_id;
   IF NOT FOUND THEN
     RETURN NEW; -- the foreign key refuses the row

@@ -77,7 +77,6 @@ type Querier interface {
 	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
-	GetMembershipAccount(ctx context.Context, arg GetMembershipAccountParams) (uuid.UUID, error)
 	GetNotificationTemplate(ctx context.Context, arg GetNotificationTemplateParams) (GetNotificationTemplateRow, error)
 	GetPasswordCredential(ctx context.Context, accountID uuid.UUID) (PasswordCredential, error)
 	GetPendingTOTP(ctx context.Context, arg GetPendingTOTPParams) (TotpCredential, error)
@@ -158,7 +157,8 @@ type Querier interface {
 	// when the Tenant Policy changes.
 	ListClientPoliciesInTenant(ctx context.Context, tenantID uuid.NullUUID) ([]ListClientPoliciesInTenantRow, error)
 	ListClientRedirectURIs(ctx context.Context, clientID uuid.UUID) ([]string, error)
-	ListClientRoles(ctx context.Context, clientID uuid.UUID) ([]ListClientRolesRow, error)
+	// A Client's Roles as seen from the Tenant.
+	ListClientRoles(ctx context.Context, arg ListClientRolesParams) ([]ListClientRolesRow, error)
 	ListConfirmedTOTP(ctx context.Context, accountID uuid.UUID) ([]TotpCredential, error)
 	// The Tenants an Account may sign in to with a Client (Active Tenant
 	// resolution, docs/03 §5): active Membership in an active Tenant, and the
@@ -168,6 +168,8 @@ type Querier interface {
 	// The Roles an active Member holds in the Tenant for one audience Client,
 	// with each Role's Permissions (the roles and permissions claims).
 	ListMemberRoles(ctx context.Context, arg ListMemberRolesParams) ([]ListMemberRolesRow, error)
+	// Every Role a Membership holds, as client_id/role.
+	ListMembershipRoleNames(ctx context.Context, arg ListMembershipRoleNamesParams) ([]string, error)
 	ListPasskeys(ctx context.Context, accountID uuid.UUID) ([]WebauthnCredential, error)
 	ListPermissionsByName(ctx context.Context, arg ListPermissionsByNameParams) ([]ListPermissionsByNameRow, error)
 	// Every Platform Client that is enabled globally, with its enablement in
@@ -199,6 +201,11 @@ type Querier interface {
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
+	// Holds off Role assignments (they lock the row FOR KEY SHARE) until the
+	// Membership is gone.
+	LockMembership(ctx context.Context, arg LockMembershipParams) (uuid.UUID, error)
+	// Locked against removal until the assignment is written.
+	LockMembershipAccount(ctx context.Context, arg LockMembershipAccountParams) (uuid.UUID, error)
 	// By the authenticator's ID; locked, so parallel uses compare their
 	// counters one after the other.
 	LockPasskey(ctx context.Context, credentialID []byte) (WebauthnCredential, error)

@@ -24,12 +24,13 @@ FROM roles r JOIN clients c ON c.id = r.client_id
 WHERE r.id = @id AND (r.tenant_id IS NULL OR r.tenant_id = @tenant_id::uuid);
 
 -- name: ListClientRoles :many
+-- A Client's Roles as seen from the Tenant.
 SELECT r.id, r.name, r.description,
        coalesce(array_agg(p.name ORDER BY p.name) FILTER (WHERE p.name IS NOT NULL), '{}')::text[] AS permissions
 FROM roles r
 LEFT JOIN role_permissions rp ON rp.role_id = r.id
 LEFT JOIN permissions p ON p.id = rp.permission_id
-WHERE r.client_id = @client_id
+WHERE r.client_id = @client_id AND (r.tenant_id IS NULL OR r.tenant_id = @tenant_id::uuid)
 GROUP BY r.id
 ORDER BY r.name;
 
@@ -46,8 +47,9 @@ INSERT INTO role_permissions (role_id, permission_id, client_id, tenant_id)
 VALUES (@role_id, @permission_id, @client_id, @tenant_id)
 ON CONFLICT DO NOTHING;
 
--- name: GetMembershipAccount :one
-SELECT account_id FROM memberships WHERE id = @id AND tenant_id = @tenant_id;
+-- name: LockMembershipAccount :one
+-- Locked against removal until the assignment is written.
+SELECT account_id FROM memberships WHERE id = @id AND tenant_id = @tenant_id FOR KEY SHARE;
 
 -- name: AssignRole :execrows
 -- No row when the Membership holds the Role already.

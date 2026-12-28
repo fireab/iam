@@ -68,6 +68,20 @@ UPDATE memberships SET status = @status, updated_at = now()
 WHERE tenant_id = @tenant_id AND account_id = @account_id AND status <> @status
 RETURNING *;
 
+-- name: LockMembership :one
+-- Holds off Role assignments (they lock the row FOR KEY SHARE) until the
+-- Membership is gone.
+SELECT id FROM memberships WHERE tenant_id = @tenant_id AND account_id = @account_id FOR UPDATE;
+
+-- name: ListMembershipRoleNames :many
+-- Every Role a Membership holds, as client_id/role.
+SELECT (c.client_id || '/' || r.name)::text AS role
+FROM membership_roles mr
+JOIN roles r ON r.id = mr.role_id
+JOIN clients c ON c.id = r.client_id
+WHERE mr.membership_id = @membership_id AND mr.tenant_id = @tenant_id
+ORDER BY 1;
+
 -- name: DeleteMembership :one
 DELETE FROM memberships WHERE tenant_id = @tenant_id AND account_id = @account_id
 RETURNING *;

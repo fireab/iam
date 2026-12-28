@@ -224,7 +224,7 @@ const notEligibleText = "the account can no longer use this client in the tenant
 // findEligible returns the Tenant among the Account's eligible ones for the
 // Client, or errNotEligible: a Membership suspended or a Client disabled
 // for the Tenant since the login. The code exchange, a refresh (inside its
-// rotation) and introspection all check it. tx is account-scoped.
+// rotation) and introspection all check it. tx is account-scoped, or scoped to tenantID.
 func findEligible(ctx context.Context, tx pgx.Tx, accountID, clientID, tenantID uuid.UUID, ownerTenantID *uuid.UUID) (tenancy.Tenant, error) {
 	eligible, err := tenancy.EligibleTenants(ctx, tx, accountID, clientID, ownerTenantID)
 	if err != nil {

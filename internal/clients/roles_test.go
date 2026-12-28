@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -159,6 +160,12 @@ func TestTenantDefinesOnlyItsOwnRoles(t *testing.T) {
 			}
 		}
 	}
+	if err := w.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE roles SET client_id = $1, tenant_id = NULL WHERE id = $2`, w.platform.ID, w.betaRole.ID)
+		return err
+	}); !isCode(err, "42501") {
+		t.Errorf("moving a role to another client: err = %v, want insufficient_privilege", err)
+	}
 	// A Role holds its own Client's Permissions only.
 	if err := w.tenantErr(w.acme, func(tx pgx.Tx) error {
 		return SetRolePermissions(ctx, tx, w.acme.client, w.acmeRole.ID, []string{"report:read"}, system)
@@ -189,7 +196,7 @@ func TestTenantCannotSeeOrAssignForeignRoles(t *testing.T) {
 			c    Client
 			want int
 		}{{w.beta.client, 0}, {w.platform, 1}, {w.acme.client, 2}} {
-			roles, err := ListRoles(ctx, tx, tc.c)
+			roles, err := ListRoles(ctx, tx, w.acme.id, tc.c)
 			if err != nil {
 				return err
 			}
@@ -305,10 +312,55 @@ func TestAssignedRolesResolvePerAudience(t *testing.T) {
 	}
 }
 
+// TestRemovedMemberRoles: removing a Member records the Roles lost with the
+// Membership, and an assignment racing with it finds no Membership.
+func TestRemovedMemberRoles(t *testing.T) {
+	w := newRolesWorld(t)
+	ctx := context.Background()
+	w.inTenant(t, w.acme, func(tx pgx.Tx) error {
+		if err := AssignRole(ctx, tx, w.acme.id, w.acme.membership, w.platformRole.ID, system); err != nil {
+			return err
+		}
+		return AssignRole(ctx, tx, w.acme.id, w.acme.membership, w.acmeRole.ID, system)
+	})
+	raced := make(chan error, 1)
+	w.inTenant(t, w.acme, func(tx pgx.Tx) error {
+		if _, err := tenancy.RemoveMember(ctx, tx, w.acme.id, w.acme.account, system); err != nil {
+			return err
+		}
+		go func() {
+			raced <- w.tenantErr(w.acme, func(tx pgx.Tx) error {
+				return AssignRole(ctx, tx, w.acme.id, w.acme.membership, w.acmeSecondRole.ID, system)
+			})
+		}()
+		// Commit only once the assignment waits for this transaction.
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			var waiting bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
+				AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&waiting); err != nil {
+				return err
+			}
+			if waiting {
+				return nil
+			}
+		}
+		return errors.New("the assignment never waited for the removal")
+	})
+	if err := <-raced; !errors.Is(err, tenancy.ErrMembershipNotFound) {
+		t.Errorf("assignment racing with the removal: err = %v, want ErrMembershipNotFound", err)
+	}
+	if n := w.count(t, `SELECT count(*) FROM audit_events WHERE action = 'membership.removed' AND target_id = $1
+		AND details->'roles_unassigned' @> to_jsonb($2::text) AND details->'roles_unassigned' @> to_jsonb($3::text)
+		AND jsonb_array_length(details->'roles_unassigned') = 2`,
+		w.acme.membership, w.acme.client.ClientID+"/manager", w.platform.ClientID+"/viewer"); n != 1 {
+		t.Errorf("%d membership.removed events with both roles, want 1", n)
+	}
+}
+
 func TestRoleAndPermissionNames(t *testing.T) {
 	w := newRolesWorld(t)
 	ctx := context.Background()
-	long := strings.Repeat("a", maxRoleName)
+	long := strings.Repeat("a", maxNameLength)
 	for _, name := range []string{"", "openid", "Inventory:read", "inventory:", ":read", "a b:read", long + ":x"} {
 		if err := w.tenantErr(w.acme, func(tx pgx.Tx) error { return DeclarePermission(ctx, tx, w.acme.client, name, "", system) }); err == nil {
 			t.Errorf("permission %q accepted", name)

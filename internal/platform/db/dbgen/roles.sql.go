@@ -84,22 +84,6 @@ func (q *Queries) GetAssignableRole(ctx context.Context, arg GetAssignableRolePa
 	return i, err
 }
 
-const getMembershipAccount = `-- name: GetMembershipAccount :one
-SELECT account_id FROM memberships WHERE id = $1 AND tenant_id = $2
-`
-
-type GetMembershipAccountParams struct {
-	ID       uuid.UUID
-	TenantID uuid.UUID
-}
-
-func (q *Queries) GetMembershipAccount(ctx context.Context, arg GetMembershipAccountParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, getMembershipAccount, arg.ID, arg.TenantID)
-	var account_id uuid.UUID
-	err := row.Scan(&account_id)
-	return account_id, err
-}
-
 const insertPermission = `-- name: InsertPermission :one
 INSERT INTO permissions (id, client_id, tenant_id, name, description)
 VALUES ($1, $2, $3, $4, $5)
@@ -204,10 +188,15 @@ SELECT r.id, r.name, r.description,
 FROM roles r
 LEFT JOIN role_permissions rp ON rp.role_id = r.id
 LEFT JOIN permissions p ON p.id = rp.permission_id
-WHERE r.client_id = $1
+WHERE r.client_id = $1 AND (r.tenant_id IS NULL OR r.tenant_id = $2::uuid)
 GROUP BY r.id
 ORDER BY r.name
 `
+
+type ListClientRolesParams struct {
+	ClientID uuid.UUID
+	TenantID uuid.UUID
+}
 
 type ListClientRolesRow struct {
 	ID          uuid.UUID
@@ -216,8 +205,9 @@ type ListClientRolesRow struct {
 	Permissions []string
 }
 
-func (q *Queries) ListClientRoles(ctx context.Context, clientID uuid.UUID) ([]ListClientRolesRow, error) {
-	rows, err := q.db.Query(ctx, listClientRoles, clientID)
+// A Client's Roles as seen from the Tenant.
+func (q *Queries) ListClientRoles(ctx context.Context, arg ListClientRolesParams) ([]ListClientRolesRow, error) {
+	rows, err := q.db.Query(ctx, listClientRoles, arg.ClientID, arg.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -319,6 +309,23 @@ func (q *Queries) ListPermissionsByName(ctx context.Context, arg ListPermissions
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockMembershipAccount = `-- name: LockMembershipAccount :one
+SELECT account_id FROM memberships WHERE id = $1 AND tenant_id = $2 FOR KEY SHARE
+`
+
+type LockMembershipAccountParams struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+}
+
+// Locked against removal until the assignment is written.
+func (q *Queries) LockMembershipAccount(ctx context.Context, arg LockMembershipAccountParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockMembershipAccount, arg.ID, arg.TenantID)
+	var account_id uuid.UUID
+	err := row.Scan(&account_id)
+	return account_id, err
 }
 
 const lockRole = `-- name: LockRole :one

@@ -31,14 +31,17 @@ var (
 	ErrUnknownPermission = errors.New("clients: the client does not declare that permission")
 )
 
-// Permission names are "resource:action" (inventory:write), so none can be
-// mistaken for an OIDC scope; Role names are plain (inventory-manager).
+// Permission names are "resource:action" (inventory:write), Role names are
+// plain (inventory-manager). Some IAM scopes have the same shape
+// (tenant:attributes, users:read): a Permission is only ever a permissions
+// claim for its own audience, so sharing a name grants nothing.
 var (
 	permissionPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*(:[a-z0-9._-]+)+$`)
 	rolePattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 )
 
-const maxRoleName = 128 // Roles and Permissions, in every token
+// maxNameLength bounds both: the names are in every token.
+const maxNameLength = 128
 
 // Role is a named bundle of one Client's Permissions.
 type Role struct {
@@ -55,10 +58,11 @@ type NewRole struct {
 	Permissions []string // names the Client declares
 }
 
-// DeclarePermission adds a Permission to the Client, in tx scoped to the
-// Client's owner (ErrNotRoleOwner otherwise), and audits it.
+// DeclarePermission adds a Permission to the Client and audits it. tx is
+// scoped to the Client's owner Tenant or the platform (ErrNotRoleOwner
+// otherwise).
 func DeclarePermission(ctx context.Context, tx pgx.Tx, c Client, name, description string, by audit.Actor) error {
-	if len(name) > maxRoleName || !permissionPattern.MatchString(name) {
+	if len(name) > maxNameLength || !permissionPattern.MatchString(name) {
 		return fmt.Errorf("clients: invalid permission name %q", name)
 	}
 	q := dbgen.New(tx)
@@ -66,7 +70,7 @@ func DeclarePermission(ctx context.Context, tx pgx.Tx, c Client, name, descripti
 		return err
 	}
 	_, err := q.InsertPermission(ctx, dbgen.InsertPermissionParams{
-		ID: newID(), ClientID: c.ID, TenantID: ownerOf(c), Name: name, Description: nullText(description),
+		ID: newID(), ClientID: c.ID, TenantID: nullUUID(c.OwnerTenantID), Name: name, Description: nullText(description),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrPermissionExists
@@ -77,11 +81,11 @@ func DeclarePermission(ctx context.Context, tx pgx.Tx, c Client, name, descripti
 	return recordIn(ctx, tx, by, c.OwnerTenantID, c, "permission.declared", map[string]any{"permission": name}, false)
 }
 
-// DefineRole adds a Role to the Client, in tx scoped to the Client's owner
-// (ErrNotRoleOwner otherwise), and audits it. A failure can leave the Role
+// DefineRole adds a Role to the Client and audits it, in the scopes of
+// DeclarePermission. A failure can leave the Role
 // without its Permissions in tx, which must then be rolled back.
 func DefineRole(ctx context.Context, tx pgx.Tx, c Client, in NewRole, by audit.Actor) (Role, error) {
-	if len(in.Name) > maxRoleName || !rolePattern.MatchString(in.Name) {
+	if len(in.Name) > maxNameLength || !rolePattern.MatchString(in.Name) {
 		return Role{}, fmt.Errorf("clients: invalid role name %q", in.Name)
 	}
 	q := dbgen.New(tx)
@@ -89,7 +93,7 @@ func DefineRole(ctx context.Context, tx pgx.Tx, c Client, in NewRole, by audit.A
 		return Role{}, err
 	}
 	row, err := q.InsertRole(ctx, dbgen.InsertRoleParams{
-		ID: newID(), ClientID: c.ID, TenantID: ownerOf(c), Name: in.Name, Description: nullText(in.Description),
+		ID: newID(), ClientID: c.ID, TenantID: nullUUID(c.OwnerTenantID), Name: in.Name, Description: nullText(in.Description),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Role{}, ErrRoleExists
@@ -109,8 +113,8 @@ func DefineRole(ctx context.Context, tx pgx.Tx, c Client, in NewRole, by audit.A
 	return Role{ID: row.ID, Name: row.Name, Description: row.Description.String, Permissions: names}, nil
 }
 
-// SetRolePermissions replaces a Role's Permissions, in tx scoped to the
-// Client's owner, and audits the change; the same Permissions change
+// SetRolePermissions replaces a Role's Permissions, in the scopes of
+// DeclarePermission, and audits the change; the same Permissions change
 // nothing. Members' tokens follow at their next refresh.
 func SetRolePermissions(ctx context.Context, tx pgx.Tx, c Client, roleID uuid.UUID, permissions []string, by audit.Actor) error {
 	q := dbgen.New(tx)
@@ -157,7 +161,7 @@ func replacePermissions(ctx context.Context, q *dbgen.Queries, c Client, roleID 
 	}
 	for _, id := range ids {
 		n, err := q.InsertRolePermission(ctx, dbgen.InsertRolePermissionParams{
-			RoleID: roleID, PermissionID: id, ClientID: c.ID, TenantID: ownerOf(c),
+			RoleID: roleID, PermissionID: id, ClientID: c.ID, TenantID: nullUUID(c.OwnerTenantID),
 		})
 		if err != nil {
 			return nil, false, fmt.Errorf("clients: add role permission: %w", err)
@@ -167,10 +171,15 @@ func replacePermissions(ctx context.Context, q *dbgen.Queries, c Client, roleID 
 	return names, changes > 0, nil
 }
 
-// ListRoles lists the Client's Roles by name with their Permissions. In
-// tenant scope, row-level security hides another Tenant's.
-func ListRoles(ctx context.Context, tx pgx.Tx, c Client) ([]Role, error) {
-	rows, err := dbgen.New(tx).ListClientRoles(ctx, c.ID)
+// ListRoles lists the Client's Roles by name with their Permissions, as
+// seen from the Tenant: none for another Tenant's Client. tx must be scoped
+// to tenantID (ErrWrongScope otherwise).
+func ListRoles(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, c Client) ([]Role, error) {
+	q := dbgen.New(tx)
+	if err := inTenantScope(ctx, q, tenantID); err != nil {
+		return nil, err
+	}
+	rows, err := q.ListClientRoles(ctx, dbgen.ListClientRolesParams{ClientID: c.ID, TenantID: tenantID})
 	if err != nil {
 		return nil, fmt.Errorf("clients: list roles: %w", err)
 	}
@@ -194,12 +203,8 @@ const (
 // Member's tokens follow at the next refresh.
 func AssignRole(ctx context.Context, tx pgx.Tx, tenantID, membershipID, roleID uuid.UUID, by audit.Actor) error {
 	return changeAssignment(ctx, tx, tenantID, membershipID, roleID, by, actionRoleAssigned, func(q *dbgen.Queries) (int64, error) {
-		assignedBy := uuid.NullUUID{}
-		if by.ID != nil {
-			assignedBy = uuid.NullUUID{UUID: *by.ID, Valid: true}
-		}
 		return q.AssignRole(ctx, dbgen.AssignRoleParams{
-			MembershipID: membershipID, RoleID: roleID, TenantID: tenantID, AssignedBy: assignedBy,
+			MembershipID: membershipID, RoleID: roleID, TenantID: tenantID, AssignedBy: nullUUID(by.ID),
 		})
 	})
 }
@@ -218,7 +223,7 @@ func changeAssignment(ctx context.Context, tx pgx.Tx, tenantID, membershipID, ro
 	if err := inTenantScope(ctx, q, tenantID); err != nil {
 		return err
 	}
-	account, err := q.GetMembershipAccount(ctx, dbgen.GetMembershipAccountParams{ID: membershipID, TenantID: tenantID})
+	account, err := q.LockMembershipAccount(ctx, dbgen.LockMembershipAccountParams{ID: membershipID, TenantID: tenantID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return tenancy.ErrMembershipNotFound
 	}
@@ -287,11 +292,11 @@ func ownsRoles(ctx context.Context, q *dbgen.Queries, c Client) error {
 	return ErrNotRoleOwner
 }
 
-func ownerOf(c Client) uuid.NullUUID {
-	if c.OwnerTenantID == nil {
+func nullUUID(id *uuid.UUID) uuid.NullUUID {
+	if id == nil {
 		return uuid.NullUUID{}
 	}
-	return uuid.NullUUID{UUID: *c.OwnerTenantID, Valid: true}
+	return uuid.NullUUID{UUID: *id, Valid: true}
 }
 
 func nullText(s string) pgtype.Text { return pgtype.Text{String: s, Valid: s != ""} }
