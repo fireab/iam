@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"strings"
@@ -90,8 +91,8 @@ func TestAttributeValuesAreChecked(t *testing.T) {
 	w := newAttributeWorld(t)
 	id := w.membership(t, w.a, w.ana).ID
 	for key, values := range map[string][]any{
-		"employee_id":   {1, true, strings.Repeat("a", 257), "nul\x00", "\xff", []string{"a"}, map[string]any{}},
-		"hectares":      {"2", true, math.NaN(), math.Inf(1), 1e300, json.Number("1e5"), json.Number("x"), json.Number(strings.Repeat("9", 41))},
+		"employee_id":   {"", 1, true, strings.Repeat("a", 257), "nul\x00", "\xff", []string{"a"}, map[string]any{}},
+		"hectares":      {"2", true, math.NaN(), math.Inf(1), 1e300, json.Number("1e5"), json.Number("x"), json.Number(""), json.Number("true"), json.Number(strings.Repeat("9", 41))},
 		"active_farmer": {"true", 1},
 		"joined_on":     {"28-12-2026", "2026-02-30", "2026-12-28T00:00:00Z", 20261228},
 		"region":        {"Tigray", "", 1},
@@ -145,6 +146,7 @@ func TestNewMemberNeedsRequiredAttributes(t *testing.T) {
 		"none":       {nil, tenancy.ErrMissingAttribute},
 		"others":     {tenancy.Attributes{"region": "Oromia"}, tenancy.ErrMissingAttribute},
 		"null":       {tenancy.Attributes{"employee_id": nil}, tenancy.ErrMissingAttribute},
+		"empty":      {tenancy.Attributes{"employee_id": ""}, tenancy.ErrInvalidAttribute},
 		"wrong type": {tenancy.Attributes{"employee_id": 1}, tenancy.ErrInvalidAttribute},
 		"unknown":    {tenancy.Attributes{"employee_id": "E-1", "x": 1}, tenancy.ErrUnknownAttribute},
 	} {
@@ -159,6 +161,17 @@ func TestNewMemberNeedsRequiredAttributes(t *testing.T) {
 	want := tenancy.Attributes{"employee_id": "E-1", "hectares": json.Number("2.5"), "active_farmer": true, "joined_on": "2026-12-28"}
 	if !reflect.DeepEqual(m.Attributes, want) {
 		t.Errorf("attributes = %#v, want %#v", m.Attributes, want)
+	}
+	// For an Account that is a Member already, that is the answer.
+	if err := w.in(w.a, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tenancy.AddMember(ctx, tx, tenancy.NewMembership{TenantID: w.a.ID, AccountID: w.ana, AddedVia: tenancy.AddedViaAPI}, system)
+		return err
+	}); !errors.Is(err, tenancy.ErrAlreadyMember) {
+		t.Errorf("adding a member again: err = %v, want ErrAlreadyMember", err)
+	}
+	if n := w.countRows(t, `SELECT count(*) FROM audit_events WHERE action = 'membership.created' AND target_id = $1
+		AND details->'attributes' = '["active_farmer", "employee_id", "hectares", "joined_on"]'`, m.ID); n != 1 {
+		t.Errorf("%d membership.created events with the attribute keys, want 1", n)
 	}
 	if err := w.update(w.a, m.ID, tenancy.Attributes{"employee_id": nil}); !errors.Is(err, tenancy.ErrMissingAttribute) {
 		t.Errorf("removing a required attribute: err = %v", err)
@@ -205,6 +218,32 @@ func TestAttributeChangesAreRecorded(t *testing.T) {
 	}
 }
 
+// TestNumbersAreStoredPlainly: the same number, however written, is one
+// value, so writing it again records nothing.
+func TestNumbersAreStoredPlainly(t *testing.T) {
+	w := newAttributeWorld(t)
+	id := w.membership(t, w.a, w.ana).ID
+	for i, tc := range []struct {
+		in   any
+		want json.Number
+	}{
+		{math.Copysign(0, -1), "0"}, {1e-7, "0.0000001"}, {json.Number("-12.50"), "-12.50"}, {int64(1) << 60, "1152921504606846976"},
+		{json.Number("-0.0"), "0.0"},
+	} {
+		for range 2 {
+			if err := w.update(w.a, id, tenancy.Attributes{"hectares": tc.in}); err != nil {
+				t.Fatalf("%v: %v", tc.in, err)
+			}
+		}
+		if got := w.membership(t, w.a, w.ana).Attributes["hectares"]; got != tc.want {
+			t.Errorf("%v is stored as %v, want %v", tc.in, got, tc.want)
+		}
+		if n := w.countRows(t, `SELECT count(*) FROM audit_events WHERE action = 'membership.updated'`); n != i+1 {
+			t.Errorf("%v: %d audit events, want %d", tc.in, n, i+1)
+		}
+	}
+}
+
 // TestMembersEditOnlyEditableAttributes: the Member's own changes.
 func TestMembersEditOnlyEditableAttributes(t *testing.T) {
 	w := newAttributeWorld(t)
@@ -226,6 +265,15 @@ func TestMembersEditOnlyEditableAttributes(t *testing.T) {
 	}
 	if err := own(w.a, w.bekele, tenancy.Attributes{"region": "Oromia"}); !errors.Is(err, tenancy.ErrMembershipNotFound) {
 		t.Errorf("pending membership: err = %v", err)
+	}
+	if err := w.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE tenants SET status = 'suspended' WHERE id = $1`, w.a.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := own(w.a, w.ana, tenancy.Attributes{"region": "Oromia"}); !errors.Is(err, tenancy.ErrMembershipNotFound) {
+		t.Errorf("suspended tenant: err = %v", err)
 	}
 	if err := own(w.b, w.bekele, tenancy.Attributes{"region": "Oromia"}); !errors.Is(err, tenancy.ErrMembershipNotFound) {
 		t.Errorf("no membership: err = %v", err)
@@ -275,19 +323,42 @@ func TestDefinitionsKeepToValues(t *testing.T) {
 	if err := remove("region"); err != nil {
 		t.Errorf("delete without values: %v", err)
 	}
+	// Values without a definition are not adopted by a new one.
+	if err := w.in(w.a, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE memberships SET attributes = '{"region": "Oromia"}' WHERE id = $1`, id); err != nil {
+			return err
+		}
+		return tenancy.DefineAttribute(ctx, tx, w.a.ID, tenancy.AttributeDef{Key: "region", Type: tenancy.AttributeBool}, system)
+	}); !errors.Is(err, tenancy.ErrAttributeInUse) {
+		t.Errorf("defining over stray values: err = %v, want ErrAttributeInUse", err)
+	}
 	for name, err := range map[string]error{"change": change(asString), "delete": remove("region")} {
 		if !errors.Is(err, tenancy.ErrAttributeNotFound) {
 			t.Errorf("%s after the delete: err = %v", name, err)
 		}
 	}
-	// A value written at the same time as a type change: the change waits
-	// for it and then sees it.
+	// A value written at the same time as a definition change: the change
+	// waits for it and then sees it.
+	for name, other := range map[string]func() error{
+		"type change": func() error { return change(tenancy.AttributeDef{Key: "hectares", Type: tenancy.AttributeString}) },
+		"delete":      func() error { return remove("hectares") },
+	} {
+		w.race(t, id, name, other)
+	}
+}
+
+// race runs other while a value of hectares is written but not committed.
+func (w world) race(t *testing.T, membership uuid.UUID, name string, other func() error) {
+	t.Helper()
+	if err := w.update(w.a, membership, tenancy.Attributes{"hectares": nil}); err != nil {
+		t.Fatal(err)
+	}
 	raced := make(chan error, 1)
 	w.must(t, w.a, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tenancy.UpdateAttributes(ctx, tx, w.a.ID, id, tenancy.Attributes{"hectares": 1}, system); err != nil {
+		if _, err := tenancy.UpdateAttributes(ctx, tx, w.a.ID, membership, tenancy.Attributes{"hectares": 1}, system); err != nil {
 			return err
 		}
-		go func() { raced <- change(tenancy.AttributeDef{Key: "hectares", Type: tenancy.AttributeString}) }()
+		go func() { raced <- other() }()
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 			var waiting bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
@@ -295,10 +366,10 @@ func TestDefinitionsKeepToValues(t *testing.T) {
 				return err
 			}
 		}
-		return errors.New("the type change never waited for the value")
+		return fmt.Errorf("the %s never waited for the value", name)
 	})
 	if err := <-raced; !errors.Is(err, tenancy.ErrAttributeInUse) {
-		t.Errorf("type change racing with a value: err = %v, want ErrAttributeInUse", err)
+		t.Errorf("%s racing with a value: err = %v, want ErrAttributeInUse", name, err)
 	}
 }
 

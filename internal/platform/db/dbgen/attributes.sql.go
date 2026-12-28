@@ -47,12 +47,54 @@ func (q *Queries) AttributeValueInUse(ctx context.Context, arg AttributeValueInU
 }
 
 const deleteAttributeDef = `-- name: DeleteAttributeDef :exec
-DELETE FROM tenant_attribute_defs WHERE id = $1
+DELETE FROM tenant_attribute_defs WHERE id = $1 AND tenant_id = $2
 `
 
-func (q *Queries) DeleteAttributeDef(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteAttributeDef, id)
+type DeleteAttributeDefParams struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+}
+
+func (q *Queries) DeleteAttributeDef(ctx context.Context, arg DeleteAttributeDefParams) error {
+	_, err := q.db.Exec(ctx, deleteAttributeDef, arg.ID, arg.TenantID)
 	return err
+}
+
+const holdAttributeDefs = `-- name: HoldAttributeDefs :many
+SELECT id, tenant_id, key, type, enum_values, required, user_editable, created_at, updated_at FROM tenant_attribute_defs WHERE tenant_id = $1 ORDER BY key FOR SHARE
+`
+
+// For writing values: until they are committed, no definition they were
+// checked against can change or go away. Take it before the Tenant's audit
+// chain (any audited step): definition changes lock in that order.
+func (q *Queries) HoldAttributeDefs(ctx context.Context, tenantID uuid.UUID) ([]TenantAttributeDef, error) {
+	rows, err := q.db.Query(ctx, holdAttributeDefs, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TenantAttributeDef{}
+	for rows.Next() {
+		var i TenantAttributeDef
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.Key,
+			&i.Type,
+			&i.EnumValues,
+			&i.Required,
+			&i.UserEditable,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const insertAttributeDef = `-- name: InsertAttributeDef :execrows
@@ -122,17 +164,21 @@ func (q *Queries) ListAttributeDefs(ctx context.Context, tenantID uuid.UUID) ([]
 	return items, nil
 }
 
-const lockAccountMembership = `-- name: LockAccountMembership :one
-SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at FROM memberships WHERE tenant_id = $1 AND account_id = $2 FOR UPDATE
+const lockActiveMembership = `-- name: LockActiveMembership :one
+SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at FROM memberships m
+WHERE m.tenant_id = $1 AND m.account_id = $2 AND m.status = 'active'
+  AND EXISTS (SELECT 1 FROM tenants t WHERE t.id = m.tenant_id AND t.status = 'active')
+FOR UPDATE
 `
 
-type LockAccountMembershipParams struct {
+type LockActiveMembershipParams struct {
 	TenantID  uuid.UUID
 	AccountID uuid.UUID
 }
 
-func (q *Queries) LockAccountMembership(ctx context.Context, arg LockAccountMembershipParams) (Membership, error) {
-	row := q.db.QueryRow(ctx, lockAccountMembership, arg.TenantID, arg.AccountID)
+// The Account's active Membership in an active Tenant.
+func (q *Queries) LockActiveMembership(ctx context.Context, arg LockActiveMembershipParams) (Membership, error) {
+	row := q.db.QueryRow(ctx, lockActiveMembership, arg.TenantID, arg.AccountID)
 	var i Membership
 	err := row.Scan(
 		&i.ID,
@@ -202,17 +248,19 @@ func (q *Queries) LockMembershipByID(ctx context.Context, arg LockMembershipByID
 }
 
 const setMembershipAttributes = `-- name: SetMembershipAttributes :one
-UPDATE memberships SET attributes = $1, updated_at = now() WHERE id = $2
+UPDATE memberships SET attributes = $1, updated_at = now()
+WHERE id = $2 AND tenant_id = $3
 RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at
 `
 
 type SetMembershipAttributesParams struct {
 	Attributes []byte
 	ID         uuid.UUID
+	TenantID   uuid.UUID
 }
 
 func (q *Queries) SetMembershipAttributes(ctx context.Context, arg SetMembershipAttributesParams) (Membership, error) {
-	row := q.db.QueryRow(ctx, setMembershipAttributes, arg.Attributes, arg.ID)
+	row := q.db.QueryRow(ctx, setMembershipAttributes, arg.Attributes, arg.ID, arg.TenantID)
 	var i Membership
 	err := row.Scan(
 		&i.ID,
@@ -228,46 +276,10 @@ func (q *Queries) SetMembershipAttributes(ctx context.Context, arg SetMembership
 	return i, err
 }
 
-const shareAttributeDefs = `-- name: ShareAttributeDefs :many
-SELECT id, tenant_id, key, type, enum_values, required, user_editable, created_at, updated_at FROM tenant_attribute_defs WHERE tenant_id = $1 ORDER BY key FOR SHARE
-`
-
-// For writing values: until they are committed, no definition they were
-// checked against can change or go away.
-func (q *Queries) ShareAttributeDefs(ctx context.Context, tenantID uuid.UUID) ([]TenantAttributeDef, error) {
-	rows, err := q.db.Query(ctx, shareAttributeDefs, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []TenantAttributeDef{}
-	for rows.Next() {
-		var i TenantAttributeDef
-		if err := rows.Scan(
-			&i.ID,
-			&i.TenantID,
-			&i.Key,
-			&i.Type,
-			&i.EnumValues,
-			&i.Required,
-			&i.UserEditable,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const updateAttributeDef = `-- name: UpdateAttributeDef :exec
 UPDATE tenant_attribute_defs
 SET type = $1, enum_values = $2::text[], required = $3, user_editable = $4, updated_at = now()
-WHERE id = $5
+WHERE id = $5 AND tenant_id = $6
 `
 
 type UpdateAttributeDefParams struct {
@@ -276,6 +288,7 @@ type UpdateAttributeDefParams struct {
 	Required     bool
 	UserEditable bool
 	ID           uuid.UUID
+	TenantID     uuid.UUID
 }
 
 func (q *Queries) UpdateAttributeDef(ctx context.Context, arg UpdateAttributeDefParams) error {
@@ -285,6 +298,7 @@ func (q *Queries) UpdateAttributeDef(ctx context.Context, arg UpdateAttributeDef
 		arg.Required,
 		arg.UserEditable,
 		arg.ID,
+		arg.TenantID,
 	)
 	return err
 }

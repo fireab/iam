@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -76,6 +78,13 @@ func AddMember(ctx context.Context, tx pgx.Tx, in NewMembership, by audit.Actor)
 		in.Status = MembershipPending
 	}
 	q := dbgen.New(tx)
+	// Before the values are checked: for a Member they do not matter.
+	switch _, err := q.GetMembership(ctx, dbgen.GetMembershipParams{TenantID: in.TenantID, AccountID: in.AccountID}); {
+	case err == nil:
+		return Membership{}, ErrAlreadyMember
+	case !errors.Is(err, pgx.ErrNoRows):
+		return Membership{}, fmt.Errorf("tenancy: get membership: %w", err)
+	}
 	attributes, err := newAttributes(ctx, q, in.TenantID, in.Attributes)
 	if err != nil {
 		return Membership{}, err
@@ -98,7 +107,10 @@ func AddMember(ctx context.Context, tx pgx.Tx, in NewMembership, by audit.Actor)
 	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
 		TenantID: &m.TenantID, Action: "membership.created", TargetType: "membership", TargetID: &m.ID,
 		SubjectAccountID: &m.AccountID, Result: audit.Success,
-		Details: map[string]any{"status": string(m.Status), "added_via": string(m.AddedVia)},
+		Details: map[string]any{
+			"status": string(m.Status), "added_via": string(m.AddedVia),
+			"attributes": slices.Sorted(maps.Keys(m.Attributes)), // the keys only
+		},
 	}); err != nil {
 		return Membership{}, fmt.Errorf("tenancy: %w", err)
 	}

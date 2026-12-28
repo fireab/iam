@@ -39,7 +39,7 @@ type Querier interface {
 	DeleteAllPasskeys(ctx context.Context, accountID uuid.UUID) (int64, error)
 	// Every TOTP credential of an Account, confirmed or not (MFA reset, F12).
 	DeleteAllTOTP(ctx context.Context, accountID uuid.UUID) (int64, error)
-	DeleteAttributeDef(ctx context.Context, id uuid.UUID) error
+	DeleteAttributeDef(ctx context.Context, arg DeleteAttributeDefParams) error
 	DeleteClientRedirectURIs(ctx context.Context, clientID uuid.UUID) error
 	DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) error
 	DeleteMembership(ctx context.Context, arg DeleteMembershipParams) (Membership, error)
@@ -118,6 +118,10 @@ type Querier interface {
 	// The status stays as it is until the transaction ends. Lock order: the
 	// Account, then its Credentials, then its IAM Sessions.
 	HoldAccountStatus(ctx context.Context, id uuid.UUID) (AccountStatus, error)
+	// For writing values: until they are committed, no definition they were
+	// checked against can change or go away. Take it before the Tenant's audit
+	// chain (any audited step): definition changes lock in that order.
+	HoldAttributeDefs(ctx context.Context, tenantID uuid.UUID) ([]TenantAttributeDef, error)
 	// Keeps a passkey from being removed until the transaction ends.
 	HoldPasskey(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
@@ -203,9 +207,10 @@ type Querier interface {
 	ListTenantPoliciesForClient(ctx context.Context, clientID uuid.UUID) ([]ListTenantPoliciesForClientRow, error)
 	// At most 10 rows: each is compared under its own key version.
 	ListUnusedRecoveryCodes(ctx context.Context, accountID uuid.UUID) ([]ListUnusedRecoveryCodesRow, error)
-	LockAccountMembership(ctx context.Context, arg LockAccountMembershipParams) (Membership, error)
 	// As HoldAccountStatus, one transaction at a time.
 	LockAccountStatus(ctx context.Context, id uuid.UUID) (AccountStatus, error)
+	// The Account's active Membership in an active Tenant.
+	LockActiveMembership(ctx context.Context, arg LockActiveMembershipParams) (Membership, error)
 	// The active session of a token, locked so concurrent factor updates
 	// apply one after the other, each on the other's amr.
 	LockActiveSessionOfAccount(ctx context.Context, arg LockActiveSessionOfAccountParams) (IamSession, error)
@@ -292,9 +297,6 @@ type Querier interface {
 	// Records the session's factors (Step-up, docs/06 section 4). auth_time is the
 	// primary authentication's and stays. A use: the idle window starts over.
 	SetSessionFactors(ctx context.Context, arg SetSessionFactorsParams) (IamSession, error)
-	// For writing values: until they are committed, no definition they were
-	// checked against can change or go away.
-	ShareAttributeDefs(ctx context.Context, tenantID uuid.UUID) ([]TenantAttributeDef, error)
 	TouchGrant(ctx context.Context, id uuid.UUID) error
 	// The session entered a Tenant (the Step-up passed): it was used now, so
 	// its idle window starts over. The window and the absolute end grow to the

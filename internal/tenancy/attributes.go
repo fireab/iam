@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -103,15 +104,17 @@ func (d AttributeDef) validate() error {
 	return nil
 }
 
-// check reports whether v is a value of the attribute's type.
-func (d AttributeDef) check(v any) error {
+// accept returns v as it is stored (numbers in plain decimals), or
+// ErrInvalidAttribute if it is not a value of the attribute's type.
+func (d AttributeDef) accept(v any) (any, error) {
 	ok, want := false, string(d.Type)
 	switch d.Type {
 	case AttributeString:
 		s, isString := v.(string)
-		ok, want = isString && validText(s), fmt.Sprintf("a string of at most %d characters", maxAttributeLength)
+		ok, want = isString && s != "" && validText(s), fmt.Sprintf("a string of 1–%d characters", maxAttributeLength)
 	case AttributeNumber:
-		ok, want = isNumber(v), "a number"
+		v, ok = plainNumber(v)
+		want = "a number"
 	case AttributeBool:
 		_, ok = v.(bool)
 		want = "true or false"
@@ -124,9 +127,9 @@ func (d AttributeDef) check(v any) error {
 		ok, want = isString && err == nil, "a date (YYYY-MM-DD)"
 	}
 	if !ok {
-		return fmt.Errorf("%w: %s must be %s", ErrInvalidAttribute, d.Key, want)
+		return nil, fmt.Errorf("%w: %s must be %s", ErrInvalidAttribute, d.Key, want)
 	}
-	return nil
+	return v, nil
 }
 
 // validText: jsonb cannot store U+0000.
@@ -134,28 +137,49 @@ func validText(s string) bool {
 	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= maxAttributeLength && !strings.ContainsRune(s, 0)
 }
 
-// isNumber accepts numbers that JSON writes in plain decimals: jsonb would
-// write 1e300 out in full.
-func isNumber(v any) bool {
-	switch v.(type) {
-	case int, int32, int64, float64, json.Number:
-		raw, err := json.Marshal(v) // refuses NaN, infinities and malformed Numbers
-		return err == nil && len(raw) <= maxNumberLength && !bytes.ContainsAny(raw, "eE")
+// plainNumber returns a number in plain decimals, as jsonb stores it.
+// Exponents are refused in a json.Number: jsonb would write 1e300 out in
+// full.
+func plainNumber(v any) (json.Number, bool) {
+	var s string
+	switch n := v.(type) {
+	case int:
+		s = strconv.Itoa(n)
+	case int64:
+		s = strconv.FormatInt(n, 10)
+	case float64:
+		s = strconv.FormatFloat(n, 'f', -1, 64)
+	case json.Number:
+		s = string(n)
 	default:
-		return false
+		return "", false
 	}
+	if len(s) > maxNumberLength || strings.ContainsAny(s, "eE") || !json.Valid([]byte(s)) {
+		return "", false
+	}
+	f, err := strconv.ParseFloat(s, 64) // also refuses what is JSON but no number
+	if err != nil {
+		return "", false
+	}
+	if f == 0 && strings.Trim(s, "-0.") == "" {
+		s = strings.TrimPrefix(s, "-") // jsonb has no negative zero
+	}
+	return json.Number(s), true
 }
 
 // DefineAttribute adds a Tenant Attribute definition in tx, scoped to the
 // Tenant, and audits it. A required one is asked for when a Membership is
-// created; Members that already exist keep going without a value.
+// created; Members that already exist keep going without a value. Values
+// left without a definition (a migration rolled back) are never adopted:
+// ErrAttributeInUse.
 func DefineAttribute(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, def AttributeDef, by audit.Actor) error {
 	def, err := def.validated()
 	if err != nil {
 		return err
 	}
+	q := dbgen.New(tx)
 	id := uuid.Must(uuid.NewV7())
-	n, err := dbgen.New(tx).InsertAttributeDef(ctx, dbgen.InsertAttributeDefParams{
+	n, err := q.InsertAttributeDef(ctx, dbgen.InsertAttributeDefParams{
 		ID: id, TenantID: tenantID, Key: def.Key, Type: def.Type, EnumValues: def.EnumValues,
 		Required: def.Required, UserEditable: def.UserEditable,
 	})
@@ -165,7 +189,14 @@ func DefineAttribute(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, def Att
 	if n == 0 {
 		return ErrAttributeExists
 	}
-	return recordDefinition(ctx, tx, tenantID, id, "attribute.defined", def, by)
+	inUse, err := q.AttributeInUse(ctx, dbgen.AttributeInUseParams{TenantID: tenantID, Key: def.Key})
+	if err != nil {
+		return fmt.Errorf("tenancy: look for attribute values: %w", err)
+	}
+	if inUse {
+		return fmt.Errorf("%w: %s", ErrAttributeInUse, def.Key)
+	}
+	return recordDefinition(ctx, tx, tenantID, id, "attribute.defined", definitionDetails(def), by)
 }
 
 // ChangeAttribute replaces the definition with def.Key and audits it; the
@@ -199,11 +230,13 @@ func ChangeAttribute(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, def Att
 		return fmt.Errorf("%w: %s", ErrAttributeInUse, def.Key)
 	}
 	if err := q.UpdateAttributeDef(ctx, dbgen.UpdateAttributeDefParams{
-		ID: row.ID, Type: def.Type, EnumValues: def.EnumValues, Required: def.Required, UserEditable: def.UserEditable,
+		ID: row.ID, TenantID: tenantID, Type: def.Type, EnumValues: def.EnumValues, Required: def.Required, UserEditable: def.UserEditable,
 	}); err != nil {
 		return fmt.Errorf("tenancy: update attribute definition: %w", err)
 	}
-	return recordDefinition(ctx, tx, tenantID, row.ID, "attribute.changed", def, by)
+	details := definitionDetails(def)
+	details["before"] = definitionDetails(old)
+	return recordDefinition(ctx, tx, tenantID, row.ID, "attribute.changed", details, by)
 }
 
 // DeleteAttribute removes a definition and audits it. While a Member has a
@@ -222,10 +255,10 @@ func DeleteAttribute(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, key str
 	if inUse {
 		return fmt.Errorf("%w: %s", ErrAttributeInUse, key)
 	}
-	if err := q.DeleteAttributeDef(ctx, row.ID); err != nil {
+	if err := q.DeleteAttributeDef(ctx, dbgen.DeleteAttributeDefParams{ID: row.ID, TenantID: tenantID}); err != nil {
 		return fmt.Errorf("tenancy: delete attribute definition: %w", err)
 	}
-	return recordDefinition(ctx, tx, tenantID, row.ID, "attribute.deleted", definitionFromRow(row), by)
+	return recordDefinition(ctx, tx, tenantID, row.ID, "attribute.deleted", definitionDetails(definitionFromRow(row)), by)
 }
 
 // ListAttributes lists the Tenant's definitions by key.
@@ -256,13 +289,19 @@ func definitionFromRow(r dbgen.TenantAttributeDef) AttributeDef {
 	return AttributeDef{Key: r.Key, Type: r.Type, EnumValues: r.EnumValues, Required: r.Required, UserEditable: r.UserEditable}
 }
 
-func recordDefinition(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, action string, def AttributeDef, by audit.Actor) error {
+func definitionDetails(d AttributeDef) map[string]any {
+	return map[string]any{
+		"key": d.Key, "type": string(d.Type), "enum_values": append([]string{}, d.EnumValues...),
+		"required": d.Required, "user_editable": d.UserEditable,
+	}
+}
+
+// recordDefinition audits a definition change. It is configuration, not a
+// webhook event (docs/03 §9 lists those).
+func recordDefinition(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, action string, details map[string]any, by audit.Actor) error {
 	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
 		TenantID: &tenantID, Action: action, TargetType: "attribute_definition", TargetID: &id, Result: audit.Success,
-		Details: map[string]any{
-			"key": def.Key, "type": string(def.Type), "enum_values": append([]string{}, def.EnumValues...),
-			"required": def.Required, "user_editable": def.UserEditable,
-		},
+		Details: details,
 	}); err != nil {
 		return fmt.Errorf("tenancy: %w", err)
 	}
@@ -270,11 +309,14 @@ func recordDefinition(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, ac
 }
 
 // UpdateAttributes changes a Member's Tenant Attributes in tx, scoped to
-// the Tenant, for an administrator: changes holds the new values, nil to
-// remove one; the others stay. A required attribute cannot be removed.
-// Nothing is written if a change is refused, or if there is none; otherwise
-// membership.updated is audited and published with the changed keys (not
-// the values: they are personal data, and the audit log cannot forget).
+// the Tenant, for a Tenant Admin or Service Client: changes holds the new
+// values, nil to remove one; the others stay. A required attribute cannot
+// be removed. Nothing is written if a change is refused, or if there is
+// none; otherwise membership.updated is audited and published with the
+// changed keys (not the values: they are personal data, and the audit log
+// cannot forget). In a transaction with other audited steps, call it first:
+// it takes the definitions' locks before the audit chain's, as definition
+// changes do.
 func UpdateAttributes(ctx context.Context, tx pgx.Tx, tenantID, membershipID uuid.UUID, changes Attributes, by audit.Actor) (Membership, error) {
 	q := dbgen.New(tx)
 	m, err := lockedMembership(q.LockMembershipByID(ctx, dbgen.LockMembershipByIDParams{ID: membershipID, TenantID: tenantID}))
@@ -285,16 +327,13 @@ func UpdateAttributes(ctx context.Context, tx pgx.Tx, tenantID, membershipID uui
 }
 
 // UpdateOwnAttributes is UpdateAttributes for the Member's own changes in
-// the account portal: only on an active Membership, and only attributes
-// that are user_editable (ErrAttributeNotEditable).
+// the account portal: only in an active Tenant, on an active Membership,
+// and only attributes that are user_editable (ErrAttributeNotEditable).
 func UpdateOwnAttributes(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID, changes Attributes, by audit.Actor) (Membership, error) {
 	q := dbgen.New(tx)
-	m, err := lockedMembership(q.LockAccountMembership(ctx, dbgen.LockAccountMembershipParams{TenantID: tenantID, AccountID: accountID}))
+	m, err := lockedMembership(q.LockActiveMembership(ctx, dbgen.LockActiveMembershipParams{TenantID: tenantID, AccountID: accountID}))
 	if err != nil {
 		return Membership{}, err
-	}
-	if m.Status != MembershipActive {
-		return Membership{}, ErrMembershipNotFound
 	}
 	return updateAttributes(ctx, tx, m, changes, true, by)
 }
@@ -313,7 +352,7 @@ func lockedMembership(row dbgen.Membership, err error) (Membership, error) {
 // they are the Member's.
 func updateAttributes(ctx context.Context, tx pgx.Tx, m Membership, changes Attributes, own bool, by audit.Actor) (Membership, error) {
 	q := dbgen.New(tx)
-	defs, err := sharedDefinitions(ctx, q, m.TenantID)
+	defs, err := heldDefinitions(ctx, q, m.TenantID)
 	if err != nil {
 		return Membership{}, err
 	}
@@ -330,12 +369,12 @@ func updateAttributes(ctx context.Context, tx pgx.Tx, m Membership, changes Attr
 		case v == nil && def.Required:
 			return Membership{}, fmt.Errorf("%w: %s", ErrMissingAttribute, key)
 		case v != nil:
-			if err := def.check(v); err != nil {
+			if v, err = def.accept(v); err != nil {
 				return Membership{}, err
 			}
 		}
 		before, had := values[key]
-		if had == (v != nil) && (!had || sameValue(before, v)) {
+		if had == (v != nil) && (!had || before == v) {
 			continue
 		}
 		changed = append(changed, key)
@@ -352,7 +391,7 @@ func updateAttributes(ctx context.Context, tx pgx.Tx, m Membership, changes Attr
 	if err != nil {
 		return Membership{}, fmt.Errorf("tenancy: encode attributes: %w", err)
 	}
-	row, err := q.SetMembershipAttributes(ctx, dbgen.SetMembershipAttributesParams{ID: m.ID, Attributes: raw})
+	row, err := q.SetMembershipAttributes(ctx, dbgen.SetMembershipAttributesParams{ID: m.ID, TenantID: m.TenantID, Attributes: raw})
 	if err != nil {
 		return Membership{}, fmt.Errorf("tenancy: update attributes: %w", err)
 	}
@@ -373,17 +412,10 @@ func updateAttributes(ctx context.Context, tx pgx.Tx, m Membership, changes Attr
 	return m, nil
 }
 
-// sameValue compares two checked values of one attribute as JSON.
-func sameValue(a, b any) bool {
-	x, errX := json.Marshal(a)
-	y, errY := json.Marshal(b)
-	return errX == nil && errY == nil && bytes.Equal(x, y)
-}
-
 // newAttributes checks the values of a Membership to create and returns
 // them as JSON.
 func newAttributes(ctx context.Context, q *dbgen.Queries, tenantID uuid.UUID, values Attributes) ([]byte, error) {
-	defs, err := sharedDefinitions(ctx, q, tenantID)
+	defs, err := heldDefinitions(ctx, q, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -409,29 +441,29 @@ func attributeFilter(ctx context.Context, q *dbgen.Queries, tenantID uuid.UUID, 
 
 // encodeChecked returns values as JSON if each is of its definition's type.
 func encodeChecked(defs map[string]AttributeDef, values Attributes) ([]byte, error) {
+	accepted := Attributes{}
 	for _, key := range slices.Sorted(maps.Keys(values)) {
 		def, ok := defs[key]
 		if !ok {
 			return nil, fmt.Errorf("%w: %q", ErrUnknownAttribute, key)
 		}
-		if err := def.check(values[key]); err != nil {
+		v, err := def.accept(values[key])
+		if err != nil {
 			return nil, err
 		}
+		accepted[key] = v
 	}
-	if values == nil {
-		return []byte("{}"), nil
-	}
-	raw, err := json.Marshal(values)
+	raw, err := json.Marshal(accepted)
 	if err != nil {
 		return nil, fmt.Errorf("tenancy: encode attributes: %w", err)
 	}
 	return raw, nil
 }
 
-// sharedDefinitions are the Tenant's definitions, held as they are until
+// heldDefinitions are the Tenant's definitions, held as they are until
 // tx ends: values checked against them stay valid.
-func sharedDefinitions(ctx context.Context, q *dbgen.Queries, tenantID uuid.UUID) (map[string]AttributeDef, error) {
-	rows, err := q.ShareAttributeDefs(ctx, tenantID)
+func heldDefinitions(ctx context.Context, q *dbgen.Queries, tenantID uuid.UUID) (map[string]AttributeDef, error) {
+	rows, err := q.HoldAttributeDefs(ctx, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("tenancy: read attribute definitions: %w", err)
 	}

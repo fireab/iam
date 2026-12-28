@@ -221,18 +221,21 @@ CREATE TABLE tenant_attribute_defs (            -- 00023, 123ru7v3cjf
 );
 -- RLS: tenant_isolation. Code: internal/tenancy/attributes.go.
 -- Values (memberships.attributes) are checked on every write: a defined key,
--- the definition's type; strings at most 256 characters, numbers in plain
--- decimals (at most 40 characters), dates YYYY-MM-DD. A write holds the
+-- the definition's type; strings of 1-256 characters (no value is no key, not
+-- an empty string), numbers in plain decimals (at most 40 characters), dates
+-- YYYY-MM-DD, enums of at most 100 values. A write holds the
 -- definitions (FOR SHARE) until it commits, so a definition never changes
 -- under a value.
 -- required: when a Membership is created, and the value cannot be removed
 -- later. Members from before the definition keep going without one.
--- user_editable: the Member may change it, on an active Membership.
+-- user_editable: the Member may change it, on an active Membership in an
+-- active Tenant.
 -- Changing a definition while Members have values: refused if a stored value
 -- would no longer fit (another type, a removed enum value in use), and so is
 -- deleting one. Remove or change the values first.
--- Audited: attribute.defined, attribute.changed, attribute.deleted;
--- membership.updated (also a webhook) lists the changed keys, not the values.
+-- Audited: attribute.defined, attribute.changed, attribute.deleted (not
+-- webhooks); membership.created lists the keys set, membership.updated (also a
+-- webhook) the changed keys: never the values, which are personal data.
 
 CREATE TYPE invitation_status AS ENUM ('pending','accepted','declined','expired','revoked');
 
