@@ -226,7 +226,7 @@ func changeAssignment(ctx context.Context, tx pgx.Tx, tenantID, membershipID, ro
 	if err := inTenantScope(ctx, q, tenantID); err != nil {
 		return err
 	}
-	account, err := q.LockMembershipAccount(ctx, dbgen.LockMembershipAccountParams{ID: membershipID, TenantID: tenantID})
+	member, err := q.LockMembershipAccount(ctx, dbgen.LockMembershipAccountParams{ID: membershipID, TenantID: tenantID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return tenancy.ErrMembershipNotFound
 	}
@@ -249,17 +249,40 @@ func changeAssignment(ctx context.Context, tx pgx.Tx, tenantID, membershipID, ro
 	}
 	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
 		TenantID: &tenantID, Action: action, TargetType: "membership", TargetID: &membershipID,
-		SubjectAccountID: &account, Result: audit.Success,
+		SubjectAccountID: &member.AccountID, Result: audit.Success,
 		Details: map[string]any{"role_id": roleID.String(), "role": role.Name, "client_id": role.ClientID},
 	}); err != nil {
 		return fmt.Errorf("clients: %w", err)
 	}
-	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &tenantID, Type: action, Payload: map[string]any{
-		"membership_id": membershipID, "account_id": account, "role_id": roleID, "role": role.Name, "client_id": role.ClientID,
-	}}); err != nil {
+	payload := map[string]any{"membership_id": membershipID, "role_id": roleID, "role": role.Name, "client_id": role.ClientID}
+	if member.Status != tenancy.MembershipPending { // as for membership.invited
+		payload["account_id"] = member.AccountID
+	}
+	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &tenantID, Type: action, Payload: payload}); err != nil {
 		return fmt.Errorf("clients: %w", err)
 	}
 	return nil
+}
+
+// ErrRoleAmbiguous: several Clients define a Role of that name.
+var ErrRoleAmbiguous = errors.New("clients: several clients define a role of that name")
+
+// FindRole returns the ID of a Role the Tenant can give a Member, by its ID
+// or by its name if one Client only defines it. ErrRoleNotFound also stands
+// for a Role of a Client the Tenant cannot use. tx is scoped to tenantID.
+func FindRole(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, id uuid.UUID, name string) (uuid.UUID, error) {
+	rows, err := dbgen.New(tx).FindTenantRoles(ctx, dbgen.FindTenantRolesParams{
+		TenantID: tenantID, ID: uuid.NullUUID{UUID: id, Valid: id != uuid.Nil}, Name: nullText(name),
+	})
+	switch {
+	case err != nil:
+		return uuid.Nil, fmt.Errorf("clients: find role: %w", err)
+	case len(rows) == 0:
+		return uuid.Nil, ErrRoleNotFound
+	case len(rows) > 1:
+		return uuid.Nil, ErrRoleAmbiguous
+	}
+	return rows[0].ID, nil
 }
 
 // ResolveAuthority returns the Roles the Account holds in the Tenant for

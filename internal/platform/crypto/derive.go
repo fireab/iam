@@ -33,6 +33,9 @@ const (
 	// long, so each stores the master key version it was hashed under
 	// (DeriveKeyAt).
 	PurposeRecoveryCode KeyPurpose = "recovery-code"
+	// PurposeIdempotency keys the MAC of a request made with an
+	// Idempotency-Key. It lives a day and stores its master key version.
+	PurposeIdempotency KeyPurpose = "idempotency-request"
 )
 
 // DeriveKey returns a 32-byte key for purpose, derived with HKDF-SHA256 from

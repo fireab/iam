@@ -28,7 +28,7 @@ It also runs in every `make test-integration`, and in CI as its own step in the 
 - **CI:** CI runs the suite against GitHub Actions service containers (PostgreSQL 16, Redis 7), the same images as the dev stack, not testcontainers. `IAM_TEST_REQUIRE_SERVICES=1` makes a missing database fail the step instead of skipping it.
 - **Required for merge:** this has to be set in the repository's branch protection, by requiring the CI `test` job. The code can't set it.
 - **Roles:** the suite runs as the application role. The worker role (`iam_worker`, docs/05 §3) gets its own case when the worker gets a database role in tests.
-- **Not done yet:** a route coverage guard, which would fail when a Management API route has no `ExpectNotFound` case, comes with the first served endpoint (123ru7v3k7d). The router and its token check exist (`internal/httpapi`); `TestEveryOperationIsGuarded` proves that no operation answers without a token and its scope.
+- **Route coverage guard:** `TestIsolationEveryRouteHasACase` (`internal/web/create_user_test.go`) fails when a served Management API operation is not in `isolationCases`. `TestEveryOperationIsGuarded` (`internal/httpapi`) proves that no operation answers without a token and its scope.
 
 The `clients` table is the one recorded exception to row-level security (docs/05 §3, ticket 123ru7v3k74). Its rules are tested in `internal/clients` (`TestTenantClientsStayInTheirTenant`).
 
@@ -52,4 +52,4 @@ For each route that takes a resource ID, a list filter or a body that refers to 
 2. Call `isolationtest.ExpectNotFound(t, handler, leak, requests...)`. Pass B's identifiers, names and emails in `leak`.
 3. Lists must not return B's items at all. Assert on the list response directly.
 
-Keep the case next to the endpoint's other tests, and name it `TestIsolation…` so `make test-isolation` picks it up.
+Keep the case next to the endpoint's other tests, name it `TestIsolation…` so `make test-isolation` picks it up, and add it to `isolationCases`. A body that names another Tenant's Role gets `422 role_not_assignable`, the same as a Role that does not exist.

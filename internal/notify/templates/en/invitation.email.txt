@@ -1,0 +1,11 @@
+Subject: You are invited to {{.Tenant}}
+
+{{.Tenant}} invites you to join as a member.
+
+Open this link to see the invitation and to accept or decline it:
+
+    {{.URL}}
+
+It works until {{.Expires}} and can be used once.
+
+If you do not know {{.Tenant}}, ignore this email: nothing happens unless you accept. Do not forward the link to anyone.

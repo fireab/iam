@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -20,6 +21,8 @@ type Operation struct {
 	// of them. None when the operation takes no token (the /me endpoints,
 	// which use the IAM Session cookie): no token opens those.
 	Scopes [][]string
+	// Accepts are the content types of its body; none when it takes no body.
+	Accepts []string
 }
 
 // Operations are the operations under /api/v1, by method and path pattern
@@ -56,6 +59,9 @@ func parseOperations(spec []byte) (Operations, error) {
 			var op struct {
 				Status   string                `yaml:"x-status"`
 				Security []map[string][]string `yaml:"security"`
+				Body     struct {
+					Content map[string]yaml.Node `yaml:"content"`
+				} `yaml:"requestBody"`
 			}
 			if err := node.Decode(&op); err != nil {
 				return nil, fmt.Errorf("httpapi: %s: %w", key, err)
@@ -64,7 +70,7 @@ func parseOperations(spec []byte) (Operations, error) {
 			if err != nil {
 				return nil, fmt.Errorf("httpapi: %s: %w", key, err)
 			}
-			ops[key] = Operation{Served: op.Status == "implemented", Scopes: scopes}
+			ops[key] = Operation{Served: op.Status == "implemented", Scopes: scopes, Accepts: slices.Sorted(maps.Keys(op.Body.Content))}
 		}
 	}
 	if len(ops) == 0 {

@@ -26,6 +26,8 @@ type Config struct {
 	Operations Operations
 	// Server implements the operations that are served.
 	Server apigen.StrictServerInterface
+	// Idempotency keeps the answers of POSTs; required once one is served.
+	Idempotency *Idempotency
 }
 
 type handler struct {
@@ -41,25 +43,29 @@ func NewHandler(c Config) (http.Handler, error) {
 	if c.Issuer == "" || c.Verify == nil || len(c.Operations) == 0 {
 		return nil, errors.New("httpapi: issuer, token check and operations are required")
 	}
-	if c.Server == nil {
-		for name, op := range c.Operations {
-			if op.Served {
-				return nil, errors.New("httpapi: nothing implements " + name)
-			}
+	for name, op := range c.Operations {
+		if op.Served && c.Server == nil {
+			return nil, errors.New("httpapi: nothing implements " + name)
+		}
+		if op.Served && c.Idempotency == nil && strings.HasPrefix(name, http.MethodPost) {
+			return nil, errors.New("httpapi: no idempotency key store for " + name)
 		}
 	}
 	h := &handler{Config: c, issuer: strings.TrimSuffix(c.Issuer, "/"), router: chi.NewRouter()}
 	h.router.NotFound(h.notFound)
 	h.router.MethodNotAllowed(h.notFound)
-	badRequest := func(w http.ResponseWriter, r *http.Request, err error) {
-		h.writeError(w, r, &Error{Status: http.StatusBadRequest, Code: "invalid_request", Title: "The request is not valid", Detail: err.Error()})
+	badBody := func(w http.ResponseWriter, r *http.Request, err error) {
+		h.writeError(w, r, badRequest(jsonDetail(err)))
 	}
-	strict := apigen.NewStrictHandlerWithOptions(c.Server, nil, apigen.StrictHTTPServerOptions{
-		RequestErrorHandlerFunc: badRequest, ResponseErrorHandlerFunc: h.writeError,
+	badParameter := func(w http.ResponseWriter, r *http.Request, err error) { h.writeError(w, r, badRequest(err.Error())) }
+	strict := apigen.NewStrictHandlerWithOptions(c.Server, []apigen.StrictMiddlewareFunc{strictBody}, apigen.StrictHTTPServerOptions{
+		RequestErrorHandlerFunc: badBody, ResponseErrorHandlerFunc: h.writeError,
 	})
-	// With: the check runs once chi has matched the route, and before the
+	// With: these run once chi has matched the route, and before the
 	// generated code reads its parameters.
-	apigen.HandlerWithOptions(strict, apigen.ChiServerOptions{BaseRouter: h.router.With(h.authorize), ErrorHandlerFunc: badRequest})
+	apigen.HandlerWithOptions(strict, apigen.ChiServerOptions{
+		BaseRouter: h.router.With(h.authorize, h.readBody, h.idempotent), ErrorHandlerFunc: badParameter,
+	})
 	return h, nil
 }
 
@@ -77,6 +83,8 @@ func (h *handler) notFound(w http.ResponseWriter, r *http.Request) { h.writeErro
 
 type callerKey struct{}
 
+var errNoCaller = errors.New("httpapi: no caller in the context")
+
 // CallerFrom is the caller of an authorized request.
 func CallerFrom(ctx context.Context) (oidcprovider.ServiceCaller, bool) {
 	c, ok := ctx.Value(callerKey{}).(oidcprovider.ServiceCaller)
@@ -90,16 +98,21 @@ func CallerFrom(ctx context.Context) (oidcprovider.ServiceCaller, bool) {
 func InTenant(ctx context.Context, pool *db.Pool, fn func(pgx.Tx) error) error {
 	c, ok := CallerFrom(ctx)
 	if !ok {
-		return errors.New("httpapi: no caller in the context")
+		return errNoCaller
 	}
 	return pool.InTenantTx(ctx, c.TenantID, fn)
+}
+
+// operation is the matched route's.
+func (h *handler) operation(r *http.Request) Operation {
+	return h.Operations[r.Method+" "+chi.RouteContext(r.Context()).RoutePattern()]
 }
 
 // authorize guards one matched route. A route the contract does not know is
 // not served.
 func (h *handler) authorize(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		op := h.Operations[r.Method+" "+chi.RouteContext(r.Context()).RoutePattern()]
+		op := h.operation(r)
 		if !op.Served {
 			h.notFound(w, r)
 			return

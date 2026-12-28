@@ -85,6 +85,46 @@ func (p *Passwords) Reset(ctx context.Context, proof ResetProof, password string
 	})
 }
 
+// Temporary is a checked and hashed temporary password (docs/04 F7).
+type Temporary struct {
+	hash   string
+	length int
+}
+
+// PrepareTemporary checks a temporary password like Set and hashes it. It
+// takes as long whether or not the password is used afterwards.
+func (p *Passwords) PrepareTemporary(ctx context.Context, password string, minLength int) (Temporary, error) {
+	if err := CheckPasswordLength(password, minLength); err != nil {
+		return Temporary{}, err
+	}
+	password = NormalizePassword(password)
+	if p.breach.Breached(ctx, password) {
+		return Temporary{}, ErrPasswordBreached
+	}
+	hash, err := p.hasher.Hash(ctx, password)
+	return Temporary{hash: hash, length: PasswordLength(password)}, err
+}
+
+// SetTemporary gives an Account that tx creates its temporary password,
+// which must be changed at the first sign-in.
+func (p *Passwords) SetTemporary(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, t Temporary, by audit.Actor) error {
+	if err := dbgen.New(tx).UpsertPasswordCredential(ctx, dbgen.UpsertPasswordCredentialParams{
+		AccountID: accountID, Hash: t.hash, LengthAtSet: int32(t.length), MustChange: true, // #nosec G115 -- at most maxPasswordLength
+	}); err != nil {
+		return dbErr("store temporary password", err)
+	}
+	if err := record(ctx, tx, by, "credential.changed", "account", accountID, accountID,
+		map[string]any{"credential": credentialPassword, "temporary": true}); err != nil {
+		return err
+	}
+	if _, err := events.Publish(ctx, tx, events.Event{Type: "credential.changed", Payload: credentialChanged{
+		AccountID: accountID, Credential: credentialPassword,
+	}}); err != nil {
+		return fmt.Errorf("identity: %w", err)
+	}
+	return nil
+}
+
 // ResetProof is what a Reset stands on.
 type ResetProof struct {
 	AccountID uuid.UUID

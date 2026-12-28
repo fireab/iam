@@ -181,7 +181,8 @@
           "items": {
             "enum": [
               "email_link",
-              "sms_code"
+              "sms_code",
+              "temp_password"
             ]
           },
           "uniqueItems": true,
@@ -191,7 +192,8 @@
         "default_method": {
           "enum": [
             "email_link",
-            "sms_code"
+            "sms_code",
+            "temp_password"
           ],
           "description": "Must be one of allowed_methods."
         },

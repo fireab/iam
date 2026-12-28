@@ -16,11 +16,13 @@ import (
 	"github.com/fireab/iam/internal/backchannel"
 	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/notice"
+	"github.com/fireab/iam/internal/onboarding"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/crypto"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/session"
+	"github.com/fireab/iam/internal/tenancy"
 	"github.com/fireab/iam/internal/token"
 )
 
@@ -28,14 +30,14 @@ import (
 // listener (/metrics, /health/*) until ctx is cancelled. It then lets the
 // dispatcher finish its current batch and waits for running jobs, so the
 // database pool is not closed under them.
-func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool, keyring *crypto.Keyring, notices *notice.Sender, args []string) error {
+func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool, keyring *crypto.Keyring, notices *notice.Sender, invitations *onboarding.Sender, args []string) error {
 	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
 	metricsAddr := fs.String("metrics-addr", cfg.MetricsAddr, "internal metrics listen address (overrides IAM_METRICS_ADDR)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	dispatcher := newDispatcher(pool, backchannel.New(pool, token.NewKeyStore(pool, keyring), cfg.Issuer), notices)
+	dispatcher := newDispatcher(pool, backchannel.New(pool, token.NewKeyStore(pool, keyring), cfg.Issuer), notices, invitations)
 	deps.Metrics.Registry.MustRegister(dispatcher.Collectors()...)
 
 	slog.InfoContext(ctx, "worker started")
@@ -59,13 +61,14 @@ func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool
 // land. Until webhook fan-out exists (M5), events with no consumer yet are
 // acknowledged, so they do not retry for a day and dead-letter; an
 // unlisted type still fails loudly ("no handler").
-func newDispatcher(pool *db.Pool, logout *backchannel.Sender, notices *notice.Sender) *events.Dispatcher {
+func newDispatcher(pool *db.Pool, logout *backchannel.Sender, notices *notice.Sender, invitations *onboarding.Sender) *events.Dispatcher {
 	dispatcher := events.NewDispatcher(pool)
 	for _, t := range unconsumedEventTypes {
 		dispatcher.Handle(t, acknowledge)
 	}
 	dispatcher.Handle(session.EventBackchannelLogout, logout.Handle)
 	dispatcher.Handle(session.EventSecurityNotice, notices.Handle)
+	dispatcher.Handle(tenancy.EventInvitationSend, invitations.Handle)
 	return dispatcher
 }
 
@@ -73,7 +76,7 @@ func newDispatcher(pool *db.Pool, logout *backchannel.Sender, notices *notice.Se
 // webhook fan-out (M5) replaces acknowledge for them.
 var unconsumedEventTypes = []string{
 	"account.created",
-	"tenant.created", "membership.created", "membership.suspended", "membership.removed",
+	"tenant.created", "membership.invited", "membership.created", "membership.suspended", "membership.removed",
 	"client.created", "client.updated", "client.secret_reset",
 	"credential.changed", "mfa.enrolled", "mfa.removed",
 	"login.succeeded", "login.failed",

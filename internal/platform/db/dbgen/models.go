@@ -275,6 +275,51 @@ func (ns NullIdentifierKind) Value() (driver.Value, error) {
 	return string(ns.IdentifierKind), nil
 }
 
+type InvitationStatus string
+
+const (
+	InvitationStatusPending  InvitationStatus = "pending"
+	InvitationStatusAccepted InvitationStatus = "accepted"
+	InvitationStatusDeclined InvitationStatus = "declined"
+	InvitationStatusExpired  InvitationStatus = "expired"
+	InvitationStatusRevoked  InvitationStatus = "revoked"
+)
+
+func (e *InvitationStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = InvitationStatus(s)
+	case string:
+		*e = InvitationStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for InvitationStatus: %T", src)
+	}
+	return nil
+}
+
+type NullInvitationStatus struct {
+	InvitationStatus InvitationStatus
+	Valid            bool // Valid is true if InvitationStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullInvitationStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.InvitationStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.InvitationStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullInvitationStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.InvitationStatus), nil
+}
+
 type KeyStatus string
 
 const (
@@ -627,6 +672,32 @@ type IamSession struct {
 	IdleTimeoutS        int32
 	AbsoluteS           int32
 	LoginKind           IdentifierKind
+}
+
+type IdempotencyKey struct {
+	Caller      string
+	Key         string
+	RequestMac  []byte
+	KeyVersion  int32
+	StatusCode  pgtype.Int4
+	ResponseEnc []byte
+	ExpiresAt   pgtype.Timestamptz
+}
+
+type Invitation struct {
+	ID               uuid.UUID
+	TenantID         uuid.UUID
+	MembershipID     uuid.UUID
+	TokenHash        []byte
+	Channel          string
+	OnboardingMethod string
+	Identifier       string
+	Profile          []byte
+	Status           InvitationStatus
+	ExpiresAt        pgtype.Timestamptz
+	LastSentAt       pgtype.Timestamptz
+	InvitedBy        uuid.NullUUID
+	CreatedAt        pgtype.Timestamptz
 }
 
 type LastUsedTenant struct {

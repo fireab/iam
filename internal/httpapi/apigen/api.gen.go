@@ -1864,9 +1864,9 @@ type Invitation struct {
 	// Examples: mem_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c01
 	MembershipId MemberId `json:"membership_id"`
 
-	// OnboardingMethod How a new Account gets its first Credential. `temp_password` works once
-	// Policies can list it (docs/06), which comes with 123ru7v3k7d; until then it
-	// is refused.
+	// OnboardingMethod How a new Account gets its first Credential. `email_link` needs an email
+	// address, `sms_code` (a link by SMS) a phone number; `temp_password` works
+	// with both, once the Tenant Policy allows it.
 	OnboardingMethod OnboardingMethod `json:"onboarding_method"`
 	Roles            []RoleSummary    `json:"roles"`
 
@@ -2106,9 +2106,9 @@ type MySessions struct {
 	Data []MySession `json:"data"`
 }
 
-// OnboardingMethod How a new Account gets its first Credential. `temp_password` works once
-// Policies can list it (docs/06), which comes with 123ru7v3k7d; until then it
-// is refused.
+// OnboardingMethod How a new Account gets its first Credential. `email_link` needs an email
+// address, `sms_code` (a link by SMS) a phone number; `temp_password` works
+// with both, once the Tenant Policy allows it.
 type OnboardingMethod string
 
 // Page What every paginated list has besides its `data`.
@@ -27441,6 +27441,22 @@ func (response CreateUser409ApplicationProblemPlusJSONResponse) VisitCreateUserR
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateUser413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response CreateUser413ApplicationProblemPlusJSONResponse) VisitCreateUserResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }

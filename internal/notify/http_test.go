@@ -65,7 +65,10 @@ func TestHTTPAdapter(t *testing.T) {
 
 // TestEveryNoticeHasTexts, in every language and channel, and each filled in.
 func TestEveryNoticeHasTexts(t *testing.T) {
-	kinds := map[Kind]any{KindReset: CodeData{Code: "04213312", Minutes: 15}}
+	kinds := map[Kind]any{
+		KindReset:      CodeData{Code: "04213312", Minutes: 15},
+		KindInvitation: InvitationData{Tenant: "Acme", URL: "https://iam.test/invite/x", Expires: "2026-12-31 10:00 UTC"},
+	}
 	for _, n := range session.Notices {
 		kinds[NoticeKind(n)] = NoticeData{Reason: "R", Tenant: "Acme"}
 	}

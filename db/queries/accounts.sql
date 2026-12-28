@@ -1,6 +1,6 @@
 -- name: InsertAccount :one
-INSERT INTO accounts (id, status, display_name, locale)
-VALUES (@id, @status, sqlc.narg(display_name), @locale)
+INSERT INTO accounts (id, status, display_name, given_name, family_name, picture_url, locale)
+VALUES (@id, @status, sqlc.narg(display_name), sqlc.narg(given_name), sqlc.narg(family_name), sqlc.narg(picture_url), @locale)
 RETURNING *;
 
 -- name: GetAccount :one

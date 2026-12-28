@@ -380,7 +380,7 @@ func TestSpecStatusMatchesServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	api, err := httpapi.NewHandler(httpapi.Config{
-		Issuer: "https://iam.example.com", Operations: contract,
+		Issuer: "https://iam.example.com", Operations: contract, Server: &httpapi.Server{}, Idempotency: httpapi.NewIdempotency(nil, nil),
 		Verify: func(context.Context, string) (oidcprovider.ServiceCaller, error) {
 			return oidcprovider.ServiceCaller{}, oidcprovider.ErrTokenRefused
 		},

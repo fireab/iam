@@ -112,6 +112,13 @@ func defaultJobs() []Job {
 			},
 		},
 		{
+			Name: "idempotency_purge", LockKey: db.LockJobIdempotency, Interval: time.Hour,
+			Run: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := dbgen.New(tx).PurgeIdempotencyKeys(ctx)
+				return err
+			},
+		},
+		{
 			Name: "outbox_purge", LockKey: db.LockJobOutboxPurge, Interval: time.Hour,
 			Run: func(ctx context.Context, tx pgx.Tx) error {
 				n, err := dbgen.New(tx).PurgeProcessedOutbox(ctx, dbgen.PurgeProcessedOutboxParams{

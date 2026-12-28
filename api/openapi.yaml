@@ -599,8 +599,7 @@ paths:
         - `422 role_ambiguous`: a Role name that several Clients define.
         - `422 role_not_assignable`: the Role belongs to a Client this Tenant cannot use, or does not exist.
         - `422 password_refused`: the temporary password is too short or breached.
-      x-status: planned
-      x-ticket: 123ru7v3k7d
+      x-status: implemented
       security:
         - managementToken: ['users:create']
       parameters:
@@ -639,6 +638,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -6016,7 +6017,7 @@ components:
       name: kind
       in: path
       required: true
-      description: 'The message: `code`, `reset` or `notice.<security notice>`.'
+      description: 'The message: `code`, `reset`, `invitation` or `notice.<security notice>`.'
       schema:
         type: string
         pattern: ^[a-z][a-z0-9_.]{0,63}$
@@ -6767,9 +6768,9 @@ components:
       type: string
       enum: [email_link, sms_code, temp_password]
       description: |
-        How a new Account gets its first Credential. `temp_password` works once
-        Policies can list it (docs/06), which comes with 123ru7v3k7d; until then it
-        is refused.
+        How a new Account gets its first Credential. `email_link` needs an email
+        address, `sms_code` (a link by SMS) a phone number; `temp_password` works
+        with both, once the Tenant Policy allows it.
     UserCreate:
       type: object
       required: [identifier]
@@ -7023,12 +7024,12 @@ components:
             allowed_methods:
               type: array
               items:
-                enum: [email_link, sms_code]
+                enum: [email_link, sms_code, temp_password]
               uniqueItems: true
               description: 'Ways to onboard users. Combining: intersection.'
               minItems: 1
             default_method:
-              enum: [email_link, sms_code]
+              enum: [email_link, sms_code, temp_password]
               description: Must be one of allowed_methods.
             link_ttl:
               type: string
@@ -7198,12 +7199,12 @@ components:
             allowed_methods:
               type: array
               items:
-                enum: [email_link, sms_code]
+                enum: [email_link, sms_code, temp_password]
               uniqueItems: true
               description: 'Ways to onboard users. Combining: intersection.'
               minItems: 1
             default_method:
-              enum: [email_link, sms_code]
+              enum: [email_link, sms_code, temp_password]
               description: Must be one of allowed_methods.
             link_ttl:
               type: string
