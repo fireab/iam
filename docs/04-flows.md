@@ -45,6 +45,7 @@ sequenceDiagram
   end
   IAM->>DB: create/refresh IAM Session, create Grant, audit login.succeeded
   IAM->>R: store auth code (60 s, single use)
+  Note over UA,IAM: the callback answers only the browser whose IAM Session finished the login
   IAM-->>UA: 302 redirect_uri?code=...&state=...
   UA->>RP: callback
   RP->>IAM: POST /oauth/token (code, code_verifier, client auth)

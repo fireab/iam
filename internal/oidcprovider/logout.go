@@ -36,10 +36,8 @@ type logoutState struct {
 func (p *Provider) logout(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		st := &logoutState{}
-		if c, err := r.Cookie(session.CookieName); err == nil {
-			if sess, err := p.storage.sessions.Lookup(r.Context(), c.Value); err == nil {
-				st.cookieSession = &sess
-			}
+		if sess, err := p.browserSession(r); err == nil {
+			st.cookieSession = &sess
 		}
 		r = withRequestActor(r)
 		rec := &recorder{header: http.Header{}, status: http.StatusOK}

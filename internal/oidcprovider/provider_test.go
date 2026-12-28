@@ -38,6 +38,8 @@ type testOP struct {
 	pool     *db.Pool
 	tenant   tenancy.Tenant // owns the Client
 	account  uuid.UUID      // an active Member of tenant
+	session  uuid.UUID      // a real IAM Session of account (Grants need one)
+	cookie   string         // its token
 }
 
 // newTestOP runs the provider on real PostgreSQL and Redis with one public
@@ -106,8 +108,37 @@ func newTestOP(t *testing.T) *testOP {
 		// for routing here, and web's own tests drive the real pages.
 		Login: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }),
 	})
-	return &testOP{server: srv, provider: provider, storage: storage, rdb: rdb, clientID: clientID, signer: signer,
+	o := &testOP{server: srv, provider: provider, storage: storage, rdb: rdb, clientID: clientID, signer: signer,
 		pool: d.Pool, tenant: ten, account: accountID}
+	if err := o.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		sess, cookie, err := storage.sessions.Create(ctx, tx, session.New{
+			AccountID: accountID, AuthTime: time.Now(), AMR: []string{"pwd"}, ACR: "urn:iam:acr:pwd",
+		})
+		o.session, o.cookie = sess.ID, cookie
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+// callback fetches the provider's callback as the browser that holds the
+// session, and returns the Location.
+func (o *testOP) callback(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Cookie", session.CookieName+"="+o.cookie)
+	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	loc, _ := resp.Location()
+	return loc
 }
 
 // newMember creates an active Account and, for each Tenant given, an
@@ -174,13 +205,13 @@ func TestAuthorizeLoginCallbackCode(t *testing.T) {
 
 	// The callback issues nothing before the login is done.
 	early, _ := url.Parse(o.server.URL + AuthorizePath + "/callback?id=" + url.QueryEscape(id))
-	if _, l := get(t, early.String()); l == nil || l.Query().Get("code") != "" || !strings.Contains(l.RawQuery, "error=") {
-		t.Fatalf("callback before login = %v, want an error and no code", l)
+	if status, l := get(t, early.String()); status != http.StatusBadRequest || l != nil {
+		t.Fatalf("callback before login = %d %v, want an error page", status, l)
 	}
 
 	// 2. The login UI completes the request and redirects to the callback.
 	accountID := identity.Subject(o.account)
-	next, err := o.provider.CompleteLogin(ctx, id, Login{Subject: accountID, SessionID: uuid.New(), AuthTime: time.Now(), AMR: []string{"pwd"}, NewSession: true})
+	next, err := o.provider.CompleteLogin(ctx, id, Login{Subject: accountID, SessionID: o.session, AuthTime: time.Now(), AMR: []string{"pwd"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,9 +221,9 @@ func TestAuthorizeLoginCallbackCode(t *testing.T) {
 	}
 
 	// 3. The callback redirects to the Client with a code and the state.
-	status, loc = get(t, callback)
-	if status != http.StatusFound || loc.Host != "localhost:3000" || loc.Path != "/callback" {
-		t.Fatalf("callback = %d %v", status, loc)
+	loc = o.callback(t, callback)
+	if loc == nil || loc.Host != "localhost:3000" || loc.Path != "/callback" {
+		t.Fatalf("callback = %v", loc)
 	}
 	code, state := loc.Query().Get("code"), loc.Query().Get("state")
 	if code == "" || state != "xyz" {
@@ -203,7 +234,7 @@ func TestAuthorizeLoginCallbackCode(t *testing.T) {
 	}
 
 	// A replayed callback cannot mint a second code.
-	if _, l := get(t, callback); l == nil || l.Query().Get("code") != "" || l.Query().Get("error") == "" {
+	if l := o.callback(t, callback); l == nil || l.Query().Get("code") != "" || l.Query().Get("error") == "" {
 		t.Fatalf("second callback = %v, want an error and no code", l)
 	}
 
