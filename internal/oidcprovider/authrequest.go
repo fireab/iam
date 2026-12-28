@@ -18,7 +18,6 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/session"
-	"github.com/fireab/iam/internal/token"
 )
 
 // Errors of the authRequest store.
@@ -73,11 +72,9 @@ type authRequest struct {
 	// the Active Tenant and Client (Step-up, docs/06 §4). AuthTime, AMR and
 	// ACR are then the session's at that moment.
 	SteppedUp bool `json:"stepped_up,omitempty"`
-	// tenantSlug is set by the code exchange's eligibility check, for the
-	// ID token's tenant claim; it is not stored.
-	tenantSlug string
-	// authority is read with it, when the roles scope was granted.
-	authority *token.Authority
+	// member is set by the code exchange's eligibility check; it is not
+	// stored.
+	member memberClaims
 
 	// CodeIssued is set when the callback issues the code: one code per
 	// request, so a replayed callback cannot mint a second one.

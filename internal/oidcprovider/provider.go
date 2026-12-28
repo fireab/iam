@@ -83,7 +83,7 @@ func NewProvider(cfg ProviderConfig, s *Storage) (*Provider, error) {
 		AuthMethodPrivateKeyJWT:  true,
 		GrantTypeRefreshToken:    true,
 		RequestObjectSupported:   false,
-		SupportedScopes:          []string{oidc.ScopeOpenID, oidc.ScopeProfile, oidc.ScopeEmail, oidc.ScopePhone, oidc.ScopeOfflineAccess, scopeRoles},
+		SupportedScopes:          supportedScopes,
 		// Back-channel logout tokens carry sid (docs/04 F9).
 		BackChannelLogoutSupported:        true,
 		BackChannelLogoutSessionSupported: true,
@@ -171,10 +171,6 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(p.discoveryDoc) // #nosec G705 -- our own static JSON document
 }
-
-// scopeRoles puts the Member's roles and permissions for the audience in the
-// access token (docs/03 §6).
-const scopeRoles = "roles"
 
 // claimsSupported are the claims this provider can return (docs/03 §7).
 var claimsSupported = []string{

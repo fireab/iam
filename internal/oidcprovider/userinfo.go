@@ -15,8 +15,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
-	"golang.org/x/text/language"
 
+	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/token"
 )
@@ -169,10 +169,10 @@ func (s *Storage) verifyAccessToken(ctx context.Context, raw, issuer string) (*a
 }
 
 // SetUserinfoFromToken answers /oidc/userinfo with the claims the token's
-// scopes allow (OIDC Core §5.4): profile → name, given_name, family_name,
-// locale, picture, updated_at; email → email, email_verified (the primary
-// email Identifier); phone → phone_number, phone_number_verified. Tenant
-// attributes arrive in M4.
+// scopes allow (OIDC Core §5.4): the profile fields of the profile, email
+// and phone scopes, and the Client's Claim Mapping. Mapped claims come from
+// the Membership as it is now; once the Member may not enter the Tenant
+// with the Client any more, there are none.
 func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserInfo, _, subject, _ string) error {
 	c, ok := ctx.Value(accessClaimsKey{}).(*accessClaims)
 	if !ok || c.Subject != subject {
@@ -182,14 +182,27 @@ func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserI
 	if err != nil {
 		return oidc.ErrAccessDenied()
 	}
+	tenantID, ok := token.ParseTenantClaim(c.TenantID)
+	if !ok {
+		return oidc.ErrAccessDenied()
+	}
+	client, err := s.registry.Get(ctx, c.ClientID)
+	if err != nil {
+		return serverError(ctx, "userinfo client", err)
+	}
+	scopes := strings.Fields(c.Scope)
 	var acc identity.Account
-	var idents []identity.Identifier
+	var profile map[string]any
+	var member memberClaims
 	err = s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		var err error
-		if acc, err = identity.GetAccount(ctx, tx, accountID); err != nil {
+		if acc, profile, err = readProfile(ctx, tx, accountID); err != nil {
 			return err
 		}
-		idents, err = identity.ListIdentifiers(ctx, tx, accountID)
+		member, _, err = resolveMember(ctx, tx, client, tenantID, accountID, scopes)
+		if errors.Is(err, errNotEligible) {
+			return nil
+		}
 		return err
 	})
 	if errors.Is(err, identity.ErrNotFound) {
@@ -204,23 +217,13 @@ func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserI
 	userinfo.Subject = subject
 	// The same tenant_id as the access token (docs/03 §7): userinfo answers
 	// for the Grant the token was issued in.
-	userinfo.AppendClaims("tenant_id", c.TenantID)
-	scopes := strings.Fields(c.Scope)
-	if slices.Contains(scopes, oidc.ScopeProfile) {
-		userinfo.Name, userinfo.GivenName, userinfo.FamilyName = acc.DisplayName, acc.GivenName, acc.FamilyName
-		userinfo.Picture, userinfo.UpdatedAt = acc.PictureURL, oidc.FromTime(acc.UpdatedAt)
-		if tag, err := language.Parse(acc.Locale); err == nil {
-			userinfo.Locale = oidc.NewLocale(tag)
+	claims := map[string]any{"tenant_id": c.TenantID}
+	for field, v := range profile {
+		if slices.Contains(scopes, clients.ProfileScope(field)) {
+			claims[field] = v
 		}
 	}
-	for _, i := range idents {
-		switch {
-		case !i.Primary:
-		case i.Kind == identity.KindEmail && slices.Contains(scopes, oidc.ScopeEmail):
-			userinfo.Email, userinfo.EmailVerified = i.Value, oidc.Bool(i.Verified())
-		case i.Kind == identity.KindPhone && slices.Contains(scopes, oidc.ScopePhone):
-			userinfo.PhoneNumber, userinfo.PhoneNumberVerified = i.Value, oidc.Bool(i.Verified())
-		}
-	}
+	token.AddMapped(claims, member.mapped.userinfo)
+	userinfo.Claims = claims
 	return nil
 }

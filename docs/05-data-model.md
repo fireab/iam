@@ -412,23 +412,36 @@ CREATE TABLE client_policies (                -- 00015, 123ru7v3chh
 
 CREATE TYPE claim_source AS ENUM ('profile','attribute','roles','permissions','static');
 
-CREATE TABLE claim_mappings (
+CREATE TABLE claim_mappings (                 -- 00024, 123ru7v3cjg
   id           uuid PRIMARY KEY,
   client_id    uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-  tenant_id    uuid REFERENCES tenants(id) ON DELETE CASCADE,  -- NULL = applies to all tenants
+  tenant_id    uuid REFERENCES tenants(id) ON DELETE CASCADE,  -- NULL: every Tenant (Platform Clients only)
   claim_name   text NOT NULL,             -- e.g. employee_id
   source       claim_source NOT NULL,
-  source_key   text,                      -- e.g. attribute key, profile field
-  static_value jsonb,
+  source_key   text,                      -- the attribute key or profile field; only for those sources (CHECK)
+  static_value jsonb,                     -- only for static (CHECK)
   required_scope text NOT NULL,           -- gate
   in_id_token     boolean NOT NULL DEFAULT false,
   in_access_token boolean NOT NULL DEFAULT true,
   in_userinfo     boolean NOT NULL DEFAULT true,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now(),
   UNIQUE NULLS NOT DISTINCT (client_id, tenant_id, claim_name)
 );
+-- RLS and trigger claim_mappings_guard: as client_policies.
+-- Code: internal/clients/mappings.go (definition),
+-- internal/oidcprovider/claims.go (values). Audited: claim_mapping.set,
+-- claim_mapping.removed.
 ```
 
-Reserved claim names (`iss`, `sub`, `aud`, `exp`, `iat`, `nbf`, `jti`, `tenant_id`, `acr`, `amr`, `sid`, `scope`, `client_id`) are rejected by validation.
+Rules for a mapping, checked when it is set:
+
+- Reserved claim names are rejected, in any letter case: `iss`, `sub`, `aud`, `exp`, `iat`, `nbf`, `jti`, `tenant_id`, `tenant`, `acr`, `amr`, `auth_time`, `sid`, `scope`, `client_id`, `azp`, `nonce`, `at_hash`, `c_hash`, `s_hash`, `act`, `may_act`, `cnf`, `events`, `active`, `token_type`, `typ`, `_claim_names`, `_claim_sources`. Building a token leaves them out as well, so no row can replace `tenant_id`.
+- The standard claims `name`, `given_name`, `family_name`, `locale`, `picture`, `updated_at`, `email`, `email_verified`, `phone_number`, `phone_number_verified`, `roles` and `permissions` can only come from their own source. Otherwise a Tenant could put its own text into an `email` or `permissions` claim that a Platform Client trusts.
+- A profile field keeps its standard scope (`profile`, `email` or `phone`) under any claim name: the profile belongs to the Account, not to the Tenant that sets the mapping.
+- A static value is JSON of at most 1024 bytes, not `null`.
+
+A Tenant's own mapping of a claim replaces the one for every Tenant completely, scope and places included; one that is in no token hides the claim in that Tenant. An attribute the Tenant does not define, or the Member has no value for, gives no claim. A `user_editable` attribute is what the Member says about themselves: an application must not base access on it.
 
 ### 2.4 Sessions, Grants, tokens, Consent
 
