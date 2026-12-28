@@ -9,14 +9,14 @@ The spec has the exact schemas, errors and examples; this page has the rules beh
 - **Tenant callers:** a Service Client gets a token with `client_credentials` (`private_key_jwt` preferred). **`tenant_id` comes from the token only.** A path or body that names another Tenant gets `404` (not `403`, so the response doesn't reveal that the Tenant exists).
 - **Tenant Admins in the console** and **Platform Admins** go through the same API layer, using session-bound internal tokens. Platform calls are under `/api/v1/platform/*`, need the `platform:*` scopes ([03](03-protocols.md) §6), and **require an `X-IAM-Reason` header**, on reads too (ADR 0005).
 - Every write: requires an `Idempotency-Key` header on POST, writes an audit event and an outbox event in the same transaction, and requires `If-Match: <etag>` on PATCH and PUT, for optimistic concurrency. Without it the answer is `400`, with an older version `412`. The entity tag is the `ETag` header and the `etag` member of the resource, so a list gives it too.
-- An `Idempotency-Key` belongs to the caller. The first request still running: `409 idempotency_in_progress`. Used before with another request: `422 idempotency_key_reused`.
+- An `Idempotency-Key` belongs to the caller. The first request still running: `409 idempotency_in_progress`. Used before with another request: `422 idempotency_key_reused`. The answer is kept for 24 hours, encrypted, because some show a secret once (a Client secret, recovery codes) and a retry must get the same answer.
 
 ## 2. Conventions
 
 - IDs are a prefix and a UUID (`mem_0192f0c1-...`): `acc_`, `mem_`, `inv_`, `rol_`, `prm_`, `cli_`, `ses_`, `grt_`, `whk_`, `whd_` (webhook delivery), `evt_`, `ten_`, `atr_` (Tenant Attribute definition), `ast_`, `idf_` (Identifier), `crd_` (Credential).
 - Pagination is cursor-based: `?limit=50&cursor=...` → `{ "data": [...], "next_cursor": "..." }`.
 - Errors use RFC 9457 `application/problem+json` with a stable `type`, e.g. `https://iam.example.com/errors/onboarding_method_not_allowed`. The `Problem` schema in the spec lists every code.
-- Actions that are not a plain read or write are a verb after a colon: `POST /tenants/{ten}:suspend`.
+- An action on one resource is a verb after a colon: `POST /tenants/{ten}:suspend`. Three keep a path segment: `/invitations/{inv}/resend`, `/webhooks/{whk}/test` and `/webhooks/deliveries/{whd}/replay`.
 - An unknown member of a body is refused (`400`), so `tenant_id` or `first_party` in a tenant request is never ignored silently.
 - Rate limits are per Service Client and are reported in `RateLimit-*` headers; when exceeded the response is `429` with `Retry-After`.
 
@@ -45,9 +45,11 @@ The spec has the exact schemas, errors and examples; this page has the rules beh
 | `GET/PUT /branding`, `POST /assets` | `branding:manage` | Logo, colours, name |
 | `GET/PUT /templates/{kind}/{channel}/{locale}` | `branding:manage` | Email/SMS templates |
 
-Every collection also has `GET .../{id}` for one item, with its `ETag`. Besides the table: `POST /clients/{cli}:reset-secret` (new secret, shown once; the earlier one stops at once) and `GET /webhooks/{whk}/deliveries` (the delivery log, which gives the ID to replay).
+What can be changed with PATCH also has `GET .../{id}`, with its `ETag`. Besides the table: `POST /clients/{cli}:reset-secret` (new secret, shown once; the earlier one stops at once) and `GET /webhooks/{whk}/deliveries` (the delivery log, which gives the ID to replay).
 
-**A pending Member** shows only what the request that created it gave, and no `account_id`. Otherwise reading it would tell what `POST /users` keeps quiet: that the person already had an Account.
+**A pending Member** shows only what the request that created it gave, and no `account_id`. Otherwise reading it would tell what `POST /users` keeps quiet: that the person already had an Account. The same goes for the Tenant's audit log, for webhook payloads (the Account ID is left out while the Membership is `pending`) and for the `identifier` filter, which matches only the Identifier of the request. One thing is accepted: `409 already_member` tells a Tenant that a second Identifier belongs to one of its own Members.
+
+**Platform Clients in a Tenant.** A Tenant reads their Roles and Permissions and sets its own Claim Mapping and Client Policy for them. It cannot change their Roles (`403 not_owner`).
 
 **Role names** are unique per Client, not per Tenant. `roles[]` of `POST /users` takes a Role ID, or a name when only one Client in the Tenant defines it (`422 role_ambiguous` otherwise).
 
@@ -67,7 +69,13 @@ Every collection also has `GET .../{id}` for one item, with its `ETag`. Besides 
 
 Used by the account portal (session cookie + CSRF token): `/api/v1/me`, `/me/identifiers`, `/me/credentials/*`, `/me/sessions`, `/me/memberships`, `/me/invitations/{inv}:accept|decline`, `/me/activity`, `/me:delete`. `/me/sessions` returns `session.Store.Devices` (label, user agent, IP, last use per active IAM Session; built in 123ru7v3chv).
 
-Below them: add, verify, make primary and remove an Identifier; change the password; add and remove authenticator apps, passkeys and the SMS factor; new recovery codes; sign out one device. Adding or removing a way to sign in needs a recent sign-in (`403 reauthentication_required`). A `pending` Membership carries the `invitation_id` to accept or decline.
+Below them: add, verify, make primary and remove an Identifier; change the password; add and remove authenticator apps, passkeys and the SMS factor; new recovery codes; end one IAM Session; change the Tenant Attributes the Tenant marked `user_editable`. A new Identifier is stored only once its code is entered (docs/06), so adding one neither reserves it nor tells whether it is taken. Adding or removing a way to sign in needs a recent sign-in (`403 reauthentication_required`). A `pending` Membership carries the `invitation_id` to accept or decline.
+
+### Not covered yet
+
+- Nothing here defines the Roles and Permissions of a Platform Client, or its Client Policy for every Tenant. Both exist in the code (`clients.DefineRole`, `policy.SetClient`) and need platform endpoints.
+- An Account's deletion can be cancelled during the 14 days (docs/04 F15), but not through this API: the Account has no session left. 123ru7v3chk decides how.
+- `temp_password` is refused until the Policy's `onboarding.allowed_methods` can list it (123ru7v3k7d).
 
 ## 6. Example
 

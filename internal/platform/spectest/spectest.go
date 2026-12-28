@@ -26,7 +26,7 @@ var methods = []string{"get", "post", "put", "patch", "delete"}
 // Load reads an OpenAPI file and lists its operations, sorted by path.
 func Load(t testing.TB, file string) (Object, []Operation) {
 	t.Helper()
-	b, err := os.ReadFile(file)
+	b, err := os.ReadFile(file) // #nosec G304 -- the calling test names a spec of this repository
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,7 +18,7 @@
 | TOTP | `github.com/pquerna/otp` | ◻ |
 | Password hashing | `golang.org/x/crypto/argon2` | ◻ |
 | Phone parsing | `github.com/nyaruka/phonenumbers` | ◻ |
-| OpenAPI codegen | `github.com/oapi-codegen/oapi-codegen` (server stubs + Go client) | ✅ |
+| OpenAPI codegen | `github.com/oapi-codegen/oapi-codegen` (server stubs; a Go client can come from the same spec) | ✅ |
 | Validation | `github.com/go-playground/validator/v10` + JSON Schema for policy | ◻ |
 | Config | `IAM_*` environment variables, each also readable from a file via `<NAME>_FILE` (Docker secrets under `/run/secrets`); stdlib only, documented in `.env.example` | ✅ |
 | Logging | `log/slog` (JSON; text allowed outside production) with key-based secret redaction and a `Secret` type that never prints | ✅ |

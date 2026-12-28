@@ -648,14 +648,15 @@ CREATE TABLE assets (                    -- tenant logos
   created_at  timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE idempotency_keys (
-  client_id   uuid NOT NULL,
-  key         text NOT NULL,
+CREATE TABLE idempotency_keys (           -- docs/07 §1
+  caller       text NOT NULL,             -- client:<uuid> | account:<uuid> (consoles and /me)
+  key          text NOT NULL,
   request_hash bytea NOT NULL,
-  response    jsonb NOT NULL,
-  status_code int NOT NULL,
-  expires_at  timestamptz NOT NULL,
-  PRIMARY KEY (client_id, key)
+  status_code  int,                       -- NULL while the first request is running
+  response_enc bytea,                     -- envelope-encrypted: an answer may show a secret once
+  key_version  int,
+  expires_at   timestamptz NOT NULL,      -- 24 h
+  PRIMARY KEY (caller, key)
 );
 ```
 
@@ -729,7 +730,7 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | `refresh_tokens` used/expired | delete after 30 days |
 | `iam_sessions` / `grants` revoked/expired | delete after 90 days |
 | `sms_usage` | delete days older than 90 days |
-| `outbox_events` processed | delete after 7 days |
+| `outbox_events` processed | delete after 7 days; while a `webhook_deliveries` row refers to it, with that row (a replay needs the payload) |
 | `outbox_events` dead-lettered | delete after 30 days (replay before then) |
 | `webhook_deliveries` | keep 30 days |
 | `audit_events` | drop monthly partitions older than retention (default 12 months) |

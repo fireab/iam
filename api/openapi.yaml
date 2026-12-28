@@ -49,7 +49,7 @@ tags:
   - name: Members
     description: Members of the token's Tenant, their Roles and their Grants.
   - name: Onboarding
-    description: Creating users and managing Invitations.
+    description: Creating Members and managing Invitations.
   - name: Policy
     description: The Tenant Policy.
   - name: Tenant Attributes
@@ -167,7 +167,9 @@ paths:
       operationId: listMembers
       summary: List Members
       description: |
-        Lists the Members of this Tenant, oldest first. Filters combine with AND.
+        Lists the Members of this Tenant, oldest first. Filters combine with AND. A
+        `pending` Member matches `identifier` only by the one the request that
+        created it gave.
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
@@ -372,6 +374,7 @@ paths:
       operationId: assignRole
       summary: Assign a Role
       description: |
+        Any Role of the Tenant's own Clients and of the Platform Clients it uses.
         Assigning a Role the Member already holds changes nothing.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
@@ -439,7 +442,7 @@ paths:
       operationId: unassignRole
       summary: Unassign a Role
       description: |
-        Answers `404` when the Member does not hold the Role.
+        Unassigning a Role the Member does not hold changes nothing.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
@@ -576,14 +579,15 @@ paths:
     post:
       tags: [Onboarding]
       operationId: createUser
-      summary: Create or invite a user
+      summary: Create or invite a Member
       description: |
         Creates a `pending` Membership and an Invitation, and an Account when the
         Identifier has none yet (docs/04 F7). The person is told by email or SMS.
 
         The answer is the same whether or not an Account existed. An existing
         Account keeps its Credentials and Global Profile; `temp_password` becomes an
-        Invitation for it.
+        Invitation for it. Only `409 already_member` tells something about a person,
+        and only that they are in this Tenant.
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
@@ -828,14 +832,15 @@ paths:
       summary: Replace the Tenant Policy
       description: |
         Validates the whole document (docs/06), stores it and answers with what
-        changed. A Client Policy that is now looser stays stored: the stricter value
-        applies.
+        changed. A Client Policy that is now looser stays stored, and the stricter
+        value applies.
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
 
         Errors of its own:
 
+        - `422 policy_conflict`: together with the Client Policy of one of the Tenant's Clients the settings contradict each other; `errors` names the Client.
         - `422 policy_invalid`: the document breaks the schema or a platform limit; `errors` lists each one.
       x-status: planned
       x-ticket: 123ru7v3k7g
@@ -940,6 +945,7 @@ paths:
         Errors of its own:
 
         - `409 already_exists`: the key is taken.
+        - `409 in_use`: Members still have values from an earlier definition of the key.
       x-status: planned
       x-ticket: 123ru7v3k7g
       security:
@@ -1042,14 +1048,14 @@ paths:
       operationId: updateAttributeDefinition
       summary: Update a Tenant Attribute definition
       description: |
-        `key` and `type` never change.
+        `key` never changes. Values Members already have must still fit.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
 
         Errors of its own:
 
-        - `409 in_use`: a Member still has an enum value that would go away.
+        - `409 in_use`: a Member has a value and `type` would change, or has an enum value that would go away.
       x-status: planned
       x-ticket: 123ru7v3k7g
       security:
@@ -1110,14 +1116,14 @@ paths:
       operationId: deleteAttributeDefinition
       summary: Delete a Tenant Attribute definition
       description: |
-        Also removes its values from every Member.
+        Remove its values first.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
 
         Errors of its own:
 
-        - `409 in_use`: a Claim Mapping still uses it.
+        - `409 in_use`: a Member has a value for it.
       x-status: planned
       x-ticket: 123ru7v3k7g
       security:
@@ -1462,6 +1468,9 @@ paths:
       operationId: getClaimMappings
       summary: Get the Claim Mapping
       description: |
+        For the Tenant's own Clients and the Platform Clients it uses; what is set
+        for a Platform Client applies in this Tenant only.
+
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
       x-status: planned
@@ -1506,6 +1515,9 @@ paths:
       operationId: replaceClaimMappings
       summary: Replace the Claim Mapping
       description: |
+        For the Tenant's own Clients and the Platform Clients it uses; what is set
+        for a Platform Client applies in this Tenant only.
+
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
 
@@ -1571,6 +1583,9 @@ paths:
       operationId: getClientPolicy
       summary: Get the Client Policy
       description: |
+        For the Tenant's own Clients and the Platform Clients it uses; what is set
+        for a Platform Client applies in this Tenant only.
+
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
       x-status: planned
@@ -1615,7 +1630,9 @@ paths:
       operationId: replaceClientPolicy
       summary: Replace the Client Policy
       description: |
-        Every setting may only be stricter than the Tenant Policy.
+        For the Tenant's own Clients and the Platform Clients it uses; what is set
+        for a Platform Client applies in this Tenant only. Every setting may only be
+        stricter than the Tenant Policy.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
@@ -1683,6 +1700,8 @@ paths:
       operationId: listRoles
       summary: List the Roles of a Client
       description: |
+        Also for a Platform Client this Tenant uses.
+
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
       x-status: planned
@@ -1732,6 +1751,7 @@ paths:
 
         Errors of its own:
 
+        - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
         - `409 already_exists`: the Client already has one with this name.
       x-status: planned
       x-ticket: 123ru7v3k7g
@@ -1794,6 +1814,8 @@ paths:
       operationId: getRole
       summary: Get a Role
       description: |
+        Also for a Platform Client this Tenant uses.
+
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
       x-status: planned
@@ -1844,6 +1866,10 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
+
+        Errors of its own:
+
+        - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
       x-status: planned
       x-ticket: 123ru7v3k7g
       security:
@@ -1907,6 +1933,10 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
+
+        Errors of its own:
+
+        - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
       x-status: planned
       x-ticket: 123ru7v3k7g
       security:
@@ -1942,6 +1972,8 @@ paths:
       operationId: listPermissions
       summary: List the Permissions of a Client
       description: |
+        Also for a Platform Client this Tenant uses.
+
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
       x-status: planned
@@ -1991,6 +2023,7 @@ paths:
 
         Errors of its own:
 
+        - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
         - `409 already_exists`: the Client already has one with this name.
       x-status: planned
       x-ticket: 123ru7v3k7g
@@ -2053,6 +2086,8 @@ paths:
       operationId: getPermission
       summary: Get a Permission
       description: |
+        Also for a Platform Client this Tenant uses.
+
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
       x-status: planned
@@ -2102,6 +2137,10 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
+
+        Errors of its own:
+
+        - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
       x-status: planned
       x-ticket: 123ru7v3k7g
       security:
@@ -2165,6 +2204,10 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
+
+        Errors of its own:
+
+        - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
       x-status: planned
       x-ticket: 123ru7v3k7g
       security:
@@ -2200,7 +2243,8 @@ paths:
       operationId: listEnabledPlatformClients
       summary: List Platform Clients
       description: |
-        Lists every Platform Client and whether it is enabled for this Tenant.
+        Lists the Platform Clients a Tenant can use and whether each is enabled for
+        this one.
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
@@ -2715,7 +2759,7 @@ paths:
     get:
       tags: [Audit]
       operationId: listAuditEvents
-      summary: List audit records
+      summary: List audit events
       description: |
         Lists the audit log of this Tenant, newest first.
 
@@ -2765,9 +2809,9 @@ paths:
     get:
       tags: [Audit]
       operationId: exportAuditEvents
-      summary: Export audit records
+      summary: Export audit events
       description: |
-        The records the filters select, as one file, newest first. CSV has one
+        The audit events the filters select, as one file, newest first. CSV has one
         column per member, `details` as JSON.
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
@@ -2977,8 +3021,6 @@ paths:
         '201':
           description: Created.
           headers:
-            Location:
-              $ref: '#/components/headers/Location'
             RateLimit-Limit:
               $ref: '#/components/headers/RateLimit-Limit'
             RateLimit-Remaining:
@@ -3069,7 +3111,7 @@ paths:
 
         Errors of its own:
 
-        - `422 template_invalid`: a placeholder the message does not have, or a missing `subject`.
+        - `422 template_invalid`: a placeholder the message does not have, a missing `subject` or `{{.Code}}`, or a text too long for an SMS.
       x-status: planned
       x-ticket: 123ru7v3k7g
       security:
@@ -3523,6 +3565,7 @@ paths:
 
         Errors of its own:
 
+        - `403 reauthentication_required`: the passkey sign-in is too long ago: sign in again first.
         - `409 already_member`: the Account already has a Membership in the Tenant.
         - `422 role_not_assignable`: the Role belongs to a Client this Tenant cannot use, or does not exist.
       x-status: planned
@@ -3546,8 +3589,6 @@ paths:
         '201':
           description: Created.
           headers:
-            Location:
-              $ref: '#/components/headers/Location'
             ETag:
               $ref: '#/components/headers/ETag'
             RateLimit-Limit:
@@ -4183,8 +4224,6 @@ paths:
         '201':
           description: Created.
           headers:
-            Location:
-              $ref: '#/components/headers/Location'
             RateLimit-Limit:
               $ref: '#/components/headers/RateLimit-Limit'
             RateLimit-Remaining:
@@ -4353,7 +4392,7 @@ paths:
     get:
       tags: ['Platform: Administration']
       operationId: listAllAuditEvents
-      summary: List audit records of every Tenant
+      summary: List audit events of every Tenant
       description: |
         The global audit log, newest first. Reading it is itself audited.
 
@@ -4538,10 +4577,11 @@ paths:
     post:
       tags: [Account (self-service)]
       operationId: addMyIdentifier
-      summary: Add an Identifier
+      summary: Start adding an Identifier
       description: |
-        Adds it unverified and sends it a code. It cannot be used until it is
-        verified. The answer does not tell whether another Account has it.
+        Sends it a code. It is stored only once the code is entered, so nobody can
+        reserve an address or number that is not theirs, and the answer does not
+        tell whether another Account has it.
 
         Always the signed-in Account. No `tenant_id` applies.
 
@@ -4577,10 +4617,10 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountIdentifier'
+                $ref: '#/components/schemas/IdentifierVerification'
               examples:
                 example:
-                  $ref: '#/components/examples/AccountIdentifier'
+                  $ref: '#/components/examples/IdentifierVerification'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -4597,16 +4637,17 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
-  /api/v1/me/identifiers/{idf}:verify:
+  /api/v1/me/identifiers:verify:
     post:
       tags: [Account (self-service)]
       operationId: verifyMyIdentifier
-      summary: Verify an Identifier with the code
+      summary: Add the Identifier with the code
       description: |
-        Always the signed-in Account; an ID of another Account answers `404`. No `tenant_id` applies.
+        Always the signed-in Account. No `tenant_id` applies.
 
         Errors of its own:
 
+        - `409 identifier_taken`: another Account has it; only someone who holds it learns this.
         - `422 code_invalid`: the code is wrong or expired.
       x-status: planned
       x-ticket: 123ru7v3chc
@@ -4614,20 +4655,19 @@ paths:
         - sessionCookie: []
           csrfToken: []
       parameters:
-        - $ref: '#/components/parameters/IdentifierIdPath'
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/VerificationCode'
+              $ref: '#/components/schemas/IdentifierVerify'
             examples:
               example:
-                $ref: '#/components/examples/VerificationCode'
+                $ref: '#/components/examples/IdentifierVerify'
       responses:
-        '200':
-          description: Done.
+        '201':
+          description: Created.
           headers:
             RateLimit-Limit:
               $ref: '#/components/headers/RateLimit-Limit'
@@ -4641,15 +4681,13 @@ paths:
                 $ref: '#/components/schemas/AccountIdentifier'
               examples:
                 example:
-                  $ref: '#/components/examples/AccountIdentifierVerified'
+                  $ref: '#/components/examples/AccountIdentifier'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
         '415':
@@ -4671,7 +4709,6 @@ paths:
         Errors of its own:
 
         - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-        - `409 invalid_state`: the Identifier is not verified.
       x-status: planned
       x-ticket: 123ru7v3chc
       security:
@@ -4885,8 +4922,6 @@ paths:
         '201':
           description: Created.
           headers:
-            Location:
-              $ref: '#/components/headers/Location'
             RateLimit-Limit:
               $ref: '#/components/headers/RateLimit-Limit'
             RateLimit-Remaining:
@@ -4922,7 +4957,7 @@ paths:
       operationId: confirmMyTotp
       summary: Confirm an authenticator app
       description: |
-        The first second factor also gives recovery codes.
+        Also gives recovery codes when the Account has no unused ones.
 
         Always the signed-in Account; an ID of another Account answers `404`. No `tenant_id` applies.
 
@@ -4992,7 +5027,6 @@ paths:
         Errors of its own:
 
         - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-        - `409 in_use`: the Policy of one of your Tenants requires it.
       x-status: planned
       x-ticket: 123ru7v3chc
       security:
@@ -5018,8 +5052,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -5106,8 +5138,6 @@ paths:
         '201':
           description: Created.
           headers:
-            Location:
-              $ref: '#/components/headers/Location'
             RateLimit-Limit:
               $ref: '#/components/headers/RateLimit-Limit'
             RateLimit-Remaining:
@@ -5148,7 +5178,6 @@ paths:
         Errors of its own:
 
         - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-        - `409 in_use`: the Policy of one of your Tenants requires it.
       x-status: planned
       x-ticket: 123ru7v3chc
       security:
@@ -5174,8 +5203,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -5251,7 +5278,6 @@ paths:
         Errors of its own:
 
         - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-        - `409 in_use`: the Policy of one of your Tenants requires it.
       x-status: planned
       x-ticket: 123ru7v3chc
       security:
@@ -5273,8 +5299,6 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
-        '409':
-          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -5335,8 +5359,11 @@ paths:
     get:
       tags: [Account (self-service)]
       operationId: listMySessions
-      summary: List your devices
-      description: Always the signed-in Account. No `tenant_id` applies.
+      summary: List your IAM Sessions
+      description: |
+        Your active sign-ins, one per browser or device.
+
+        Always the signed-in Account. No `tenant_id` applies.
       x-status: planned
       x-ticket: 123ru7v3chc
       security:
@@ -5354,10 +5381,10 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/MyDevices'
+                $ref: '#/components/schemas/MySessions'
               examples:
                 example:
-                  $ref: '#/components/examples/MyDevices'
+                  $ref: '#/components/examples/MySessions'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -5372,9 +5399,9 @@ paths:
     delete:
       tags: [Account (self-service)]
       operationId: endMySession
-      summary: Sign out a device
+      summary: End an IAM Session
       description: |
-        Ends that IAM Session and revokes its Grants.
+        Signs that browser or device out and revokes its Grants.
 
         Always the signed-in Account; an ID of another Account answers `404`. No `tenant_id` applies.
       x-status: planned
@@ -5442,6 +5469,76 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/me/memberships/{mem}:
+    patch:
+      tags: [Account (self-service)]
+      operationId: updateMyMembership
+      summary: Change your Tenant Attributes
+      description: |
+        Only those the Tenant lets its Members change (`user_editable`).
+
+        Always the signed-in Account; an ID of another Account answers `404`. No `tenant_id` applies.
+
+        Errors of its own:
+
+        - `409 invalid_state`: the Membership is not `active`.
+        - `422 attribute_not_editable`: the Tenant does not let Members change one of the keys.
+      x-status: planned
+      x-ticket: 123ru7v3chc
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/MemberIdPath'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MyMembershipUpdate'
+            examples:
+              example:
+                $ref: '#/components/examples/MyMembershipUpdate'
+      responses:
+        '200':
+          description: Done.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyMembership'
+              examples:
+                example:
+                  $ref: '#/components/examples/MyMembership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -5752,14 +5849,14 @@ components:
       name: tenant
       in: query
       required: false
-      description: Only records of this Tenant.
+      description: Only audit events of this Tenant.
       schema:
         $ref: '#/components/schemas/TenantId'
     FromFilter:
       name: from
       in: query
       required: false
-      description: Only records at or after this time.
+      description: Only audit events at or after this time.
       schema:
         type: string
         format: date-time
@@ -5767,7 +5864,7 @@ components:
       name: to
       in: query
       required: false
-      description: Only records before this time.
+      description: Only audit events before this time.
       schema:
         type: string
         format: date-time
@@ -5784,7 +5881,7 @@ components:
       name: actor
       in: query
       required: false
-      description: Only records of this Account or Client ID.
+      description: Only audit events of this Account or Client ID.
       schema:
         type: string
         maxLength: 60
@@ -5792,7 +5889,7 @@ components:
       name: subject
       in: query
       required: false
-      description: Only records about this Account.
+      description: Only audit events about this Account.
       schema:
         $ref: '#/components/schemas/AccountId'
     ResultFilter:
@@ -5949,7 +6046,9 @@ components:
       description: |
         A value the caller makes once per intended change, such as a UUID, and sends
         again when it retries. The same key with the same request answers the first
-        response again without doing anything twice. It is scoped to the caller.
+        response again without doing anything twice. It belongs to the caller and is
+        kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+        a retry gets it too.
 
         - Missing: `400 idempotency_key_missing`.
         - The first request is still running: `409 idempotency_in_progress`.
@@ -6112,6 +6211,18 @@ components:
                 title: The token does not allow this
                 status: 403
                 detail: The scope users:read is required
+                instance: urn:trace:4bf92f3577b34da6a3ce929d0e0e4736
+            csrf:
+              value:
+                type: https://iam.example.com/errors/csrf_invalid
+                title: The CSRF token is missing or not valid
+                status: 403
+                instance: urn:trace:4bf92f3577b34da6a3ce929d0e0e4736
+            sign_in_again:
+              value:
+                type: https://iam.example.com/errors/reauthentication_required
+                title: Sign in again to do this
+                status: 403
                 instance: urn:trace:4bf92f3577b34da6a3ce929d0e0e4736
     NotFound:
       description: |
@@ -6391,6 +6502,11 @@ components:
       description: A Credential of the signed-in Account.
       pattern: ^crd_[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$
       examples: [crd_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c0f]
+    Etag:
+      type: string
+      description: |
+        The entity tag of this version, the same as the `ETag` header of a single
+        read. Send it as `If-Match` to change the resource.
     Problem:
       type: object
       description: |
@@ -6408,11 +6524,13 @@ components:
         | 403 | `insufficient_scope` | The token lacks the scope |
         | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
         | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+        | 403 | `not_owner` | The Platform defines this, not the Tenant |
         | 404 | `not_found` | No such resource, or it belongs to another Tenant |
         | 409 | `idempotency_in_progress` | The first request with this key is still running |
         | 409 | `already_exists` | The name is taken |
         | 409 | `already_member` | The person already has a Membership in the Tenant |
         | 409 | `invalid_state` | The resource is in a state that does not allow it |
+        | 409 | `identifier_taken` | Another Account has the Identifier |
         | 409 | `in_use` | Something still depends on it |
         | 409 | `invitation_expired` | The Invitation is no longer open |
         | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
@@ -6425,9 +6543,11 @@ components:
         | 422 | `role_ambiguous` | Several Clients define a Role of this name |
         | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
         | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+        | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+        | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
         | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
         | 422 | `claim_reserved` | The IAM sets this claim itself |
-        | 422 | `template_invalid` | A wrong placeholder or a missing subject |
+        | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
         | 422 | `url_not_allowed` | Not HTTPS, or a private address |
         | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
         | 422 | `code_invalid` | The code is wrong or expired |
@@ -6525,6 +6645,7 @@ components:
     Profile:
       type: object
       description: Fields of the Global Profile. The Account owns them.
+      additionalProperties: false
       properties:
         name:
           type: string
@@ -6574,8 +6695,8 @@ components:
         Roles and Tenant Attributes in this Tenant.
 
         While it is `pending`, `profile` and `identifiers` hold only what the
-        request that created it gave, and `account_id` is absent. Whether the person
-        already had an Account shows nowhere.
+        request that created it gave, and `account_id` is absent. Otherwise reading
+        it would tell whether the person already had an Account.
       required:
         - id
         - status
@@ -6616,10 +6737,7 @@ components:
           format: date-time
           description: Last change of the Membership.
         etag:
-          type: string
-          description: |
-            The entity tag of this version, the same as the `ETag` header of a single
-            read. Send it as `If-Match` to change the resource.
+          $ref: '#/components/schemas/Etag'
     MemberUpdate:
       type: object
       additionalProperties: false
@@ -6648,7 +6766,10 @@ components:
     OnboardingMethod:
       type: string
       enum: [email_link, sms_code, temp_password]
-      description: How a new Account gets its first Credential.
+      description: |
+        How a new Account gets its first Credential. `temp_password` works once
+        Policies can list it (docs/06), which comes with 123ru7v3k7d; until then it
+        is refused.
     UserCreate:
       type: object
       required: [identifier]
@@ -6778,10 +6899,10 @@ components:
           description: How many active Grants were revoked.
     TenantPolicyDocument:
       title: Tenant Policy, version 1
-      description: 'docs/06-policy.md §2. Every setting is optional: an unset one takes the platform default
-        (policy.Defaults). Duration strings are Go durations in whole seconds; minDuration/maxDuration give
-        their bounds. The policy package validates documents against these rules; TestSchemaMatchesCode keeps
-        the two in step.'
+      description: |
+        The Tenant Policy (docs/06), version 1. Every setting is optional. Durations
+        are Go durations in whole seconds, such as `30m`; `x-minDuration` and
+        `x-maxDuration` give their bounds.
       type: object
       additionalProperties: false
       properties:
@@ -6959,8 +7080,11 @@ components:
         path: encoding/json
     ClientPolicyDocument:
       title: Client Policy, version 1
-      description: 'docs/06-policy.md §1–§2: the Tenant Policy''s shape without branding and identifiers.required.
-        Every setting may only be stricter than the policy above it; a looser one is refused at save time.'
+      description: |
+        The Client Policy: every setting may only be stricter than the policy above
+        it (docs/06), version 1. Every setting is optional. Durations are Go
+        durations in whole seconds, such as `30m`; `x-minDuration` and
+        `x-maxDuration` give their bounds.
       type: object
       additionalProperties: false
       properties:
@@ -7121,10 +7245,7 @@ components:
           format: date-time
           description: Last change.
         etag:
-          type: string
-          description: |
-            The entity tag of this version, the same as the `ETag` header of a single
-            read. Send it as `If-Match` to change the resource.
+          $ref: '#/components/schemas/Etag'
     TenantPolicySaved:
       allOf:
         - $ref: '#/components/schemas/TenantPolicy'
@@ -7151,10 +7272,7 @@ components:
           format: date-time
           description: Last change.
         etag:
-          type: string
-          description: |
-            The entity tag of this version, the same as the `ETag` header of a single
-            read. Send it as `If-Match` to change the resource.
+          $ref: '#/components/schemas/Etag'
     ClientPolicySaved:
       allOf:
         - $ref: '#/components/schemas/ClientPolicy'
@@ -7170,7 +7288,7 @@ components:
     AttributeType:
       type: string
       enum: [string, number, bool, enum, date]
-      description: Never changes.
+      description: It can change only while no Member has a value.
     AttributeDefinitionCreate:
       type: object
       required: [key, type]
@@ -7244,14 +7362,13 @@ components:
           format: date-time
           description: Last change.
         etag:
-          type: string
-          description: |
-            The entity tag of this version, the same as the `ETag` header of a single
-            read. Send it as `If-Match` to change the resource.
+          $ref: '#/components/schemas/Etag'
     AttributeDefinitionUpdate:
       type: object
       additionalProperties: false
       properties:
+        type:
+          $ref: '#/components/schemas/AttributeType'
         enum_values:
           type: array
           items:
@@ -7318,6 +7435,7 @@ components:
       type: object
       description: For Service Clients only.
       required: [api_scopes]
+      additionalProperties: false
       properties:
         api_scopes:
           type: array
@@ -7383,20 +7501,25 @@ components:
           description: Public keys for `private_key_jwt`. The list given replaces the stored one.
         service:
           $ref: '#/components/schemas/ServiceSettings'
+    ClientRegistration:
+      type: object
+      description: What is set at registration and never changes.
+      required: [type, auth_method]
+      properties:
+        type:
+          $ref: '#/components/schemas/ClientType'
+        auth_method:
+          $ref: '#/components/schemas/ClientAuthMethod'
+        development:
+          type: boolean
+          description: Allows http loopback redirect URIs.
     ClientCreate:
       description: A Client to register.
       allOf:
         - $ref: '#/components/schemas/ClientSettings'
-        - type: object
-          required: [name, type, auth_method]
-          properties:
-            type:
-              $ref: '#/components/schemas/ClientType'
-            auth_method:
-              $ref: '#/components/schemas/ClientAuthMethod'
-            development:
-              type: boolean
-              description: Allows http loopback redirect URIs.
+        - $ref: '#/components/schemas/ClientRegistration'
+      unevaluatedProperties: false
+      required: [name]
     ClientUpdate:
       description: Only the members given change; `null` clears one that allows it.
       allOf:
@@ -7408,10 +7531,13 @@ components:
               description: |
                 A disabled Client cannot sign anyone in or get tokens; its Grants are
                 revoked.
+      unevaluatedProperties: false
+      minProperties: 1
     PlatformClientCreate:
       description: A Platform Client to register.
       allOf:
-        - $ref: '#/components/schemas/ClientCreate'
+        - $ref: '#/components/schemas/ClientSettings'
+        - $ref: '#/components/schemas/ClientRegistration'
         - type: object
           properties:
             pkce_optional:
@@ -7419,10 +7545,19 @@ components:
               description: |
                 Lets a `confidential` Client omit PKCE (ADR 0007). Only a Platform Admin can
                 set it.
+      unevaluatedProperties: false
+      required: [name]
     PlatformClientUpdate:
       description: Only the members given change; `null` clears one that allows it.
       allOf:
-        - $ref: '#/components/schemas/ClientUpdate'
+        - $ref: '#/components/schemas/ClientSettings'
+        - type: object
+          properties:
+            enabled:
+              type: boolean
+              description: |
+                A disabled Client cannot sign anyone in or get tokens; its Grants are
+                revoked.
         - type: object
           properties:
             pkce_optional:
@@ -7430,6 +7565,8 @@ components:
               description: |
                 Lets a `confidential` Client omit PKCE (ADR 0007). Only a Platform Admin can
                 set it.
+      unevaluatedProperties: false
+      minProperties: 1
     ClientOwner:
       type: string
       enum: [platform, tenant]
@@ -7501,10 +7638,7 @@ components:
               format: date-time
               description: Last change.
             etag:
-              type: string
-              description: |
-                The entity tag of this version, the same as the `ETag` header of a single
-                read. Send it as `If-Match` to change the resource.
+              $ref: '#/components/schemas/Etag'
     ClientCreated:
       description: The registered Client, with its secret when `auth_method` uses one.
       allOf:
@@ -7583,10 +7717,7 @@ components:
           items:
             $ref: '#/components/schemas/ClaimMapping'
         etag:
-          type: string
-          description: |
-            The entity tag of this version, the same as the `ETag` header of a single
-            read. Send it as `If-Match` to change the resource.
+          $ref: '#/components/schemas/Etag'
     RoleCreate:
       type: object
       required: [name]
@@ -7652,10 +7783,7 @@ components:
           format: date-time
           description: When it was defined.
         etag:
-          type: string
-          description: |
-            The entity tag of this version, the same as the `ETag` header of a single
-            read. Send it as `If-Match` to change the resource.
+          $ref: '#/components/schemas/Etag'
     PermissionCreate:
       type: object
       required: [name]
@@ -7700,10 +7828,7 @@ components:
           format: date-time
           description: When it was declared.
         etag:
-          type: string
-          description: |
-            The entity tag of this version, the same as the `ETag` header of a single
-            read. Send it as `If-Match` to change the resource.
+          $ref: '#/components/schemas/Etag'
     PlatformClient:
       type: object
       description: A Platform Client as one Tenant sees it.
@@ -7723,10 +7848,7 @@ components:
           type: boolean
           description: Whether this Tenant's Members can use it.
         etag:
-          type: string
-          description: |
-            The entity tag of this version, the same as the `ETag` header of a single
-            read. Send it as `If-Match` to change the resource.
+          $ref: '#/components/schemas/Etag'
     EnablementUpdate:
       type: object
       required: [enabled]
@@ -7840,10 +7962,7 @@ components:
           format: date-time
           description: When it was registered.
         etag:
-          type: string
-          description: |
-            The entity tag of this version, the same as the `ETag` header of a single
-            read. Send it as `If-Match` to change the resource.
+          $ref: '#/components/schemas/Etag'
     WebhookCreated:
       description: The registered endpoint with its signing secret.
       allOf:
@@ -7907,7 +8026,7 @@ components:
           description: Account or Client ID; `null` for `system`.
     AuditEvent:
       type: object
-      description: One record of the append-only audit log.
+      description: One entry of the append-only audit log.
       required:
         - id
         - occurred_at
@@ -7950,7 +8069,9 @@ components:
           description: What it was done to.
         subject_account_id:
           type: [string, 'null']
-          description: The Account whose data it is about.
+          description: |
+            The Account whose data it is about. `null` in the Tenant's log while that
+            Account has only a `pending` Membership there, as are its other mentions.
         result:
           type: string
           enum: [success, failure]
@@ -7993,10 +8114,7 @@ components:
         branding:
           $ref: '#/components/schemas/BrandingUpdate'
         etag:
-          type: string
-          description: |
-            The entity tag of this version, the same as the `ETag` header of a single
-            read. Send it as `If-Match` to change the resource.
+          $ref: '#/components/schemas/Etag'
     Asset:
       type: object
       description: An uploaded image.
@@ -8027,7 +8145,9 @@ components:
           type: string
           minLength: 1
           maxLength: 10000
-          description: Plain text. Only `{{.Name}}` placeholders the kind of message has.
+          description: |
+            Plain text. Only `{{.Name}}` placeholders the kind of message has; a message
+            with a code must have `{{.Code}}`. At most 320 characters for `sms`.
     Template:
       type: object
       description: The text of one message.
@@ -8056,40 +8176,37 @@ components:
           format: date-time
           description: Last change; `null` for the default.
         etag:
-          type: string
-          description: |
-            The entity tag of this version, the same as the `ETag` header of a single
-            read. Send it as `If-Match` to change the resource.
+          $ref: '#/components/schemas/Etag'
     TenantStatus:
       type: string
       enum: [active, suspended, deleted]
+    TenantSlug:
+      type: string
+      pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+      description: Used in `?tenant=` and URLs. Never looks like a UUID.
     TenantCreate:
       type: object
       required: [slug, name]
       additionalProperties: false
       properties:
         slug:
-          type: string
-          pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
-          description: Used in `?tenant=` and URLs. Never looks like a UUID.
+          $ref: '#/components/schemas/TenantSlug'
         name:
           type: string
           minLength: 1
           maxLength: 200
-          description: Name of the organization.
+          description: Name of the Tenant.
     TenantUpdate:
       type: object
       additionalProperties: false
       properties:
         slug:
-          type: string
-          pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
-          description: Used in `?tenant=` and URLs. Never looks like a UUID.
+          $ref: '#/components/schemas/TenantSlug'
         name:
           type: string
           minLength: 1
           maxLength: 200
-          description: Name of the organization.
+          description: Name of the Tenant.
       minProperties: 1
     Tenant:
       type: object
@@ -8108,14 +8225,12 @@ components:
         id:
           $ref: '#/components/schemas/TenantId'
         slug:
-          type: string
-          pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
-          description: Used in `?tenant=` and URLs. Never looks like a UUID.
+          $ref: '#/components/schemas/TenantSlug'
         name:
           type: string
           minLength: 1
           maxLength: 200
-          description: Name of the organization.
+          description: Name of the Tenant.
         status:
           $ref: '#/components/schemas/TenantStatus'
         suspended_at:
@@ -8135,10 +8250,7 @@ components:
           format: date-time
           description: Last change.
         etag:
-          type: string
-          description: |
-            The entity tag of this version, the same as the `ETag` header of a single
-            read. Send it as `If-Match` to change the resource.
+          $ref: '#/components/schemas/Etag'
     DirectMemberCreate:
       type: object
       required: [account_id]
@@ -8161,14 +8273,12 @@ components:
         id:
           $ref: '#/components/schemas/TenantId'
         slug:
-          type: string
-          pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
-          description: Used in `?tenant=` and URLs. Never looks like a UUID.
+          $ref: '#/components/schemas/TenantSlug'
         name:
           type: string
           minLength: 1
           maxLength: 200
-          description: Name of the organization.
+          description: Name of the Tenant.
     AccountIdentifier:
       type: object
       required: [id, kind, value, verified, primary]
@@ -8342,10 +8452,7 @@ components:
           format: date-time
           description: When the Account was created.
         etag:
-          type: string
-          description: |
-            The entity tag of this version, the same as the `ETag` header of a single
-            read. Send it as `If-Match` to change the resource.
+          $ref: '#/components/schemas/Etag'
     ProfileUpdate:
       type: object
       description: Only the members given change; `null` clears one.
@@ -8521,7 +8628,7 @@ components:
         identifier_id:
           $ref: '#/components/schemas/IdentifierId'
           description: A verified phone of the Account.
-    Device:
+    MySession:
       type: object
       description: 'An active IAM Session: the Account''s sign-in on one browser or device.'
       required: [id, current, label, user_agent, ip, last_used_at, created_at, expires_at]
@@ -8552,15 +8659,31 @@ components:
           type: string
           format: date-time
           description: When it ends at the latest.
-    MyDevices:
+    MySessions:
       type: object
       required: [data]
       properties:
         data:
           type: array
           items:
-            $ref: '#/components/schemas/Device'
+            $ref: '#/components/schemas/MySession'
           description: Most recently used first.
+    MyMembership:
+      description: A Membership with the Tenant Attributes the Tenant keeps about the Account.
+      allOf:
+        - $ref: '#/components/schemas/AccountMembership'
+        - type: object
+          required: [attributes, editable_attributes, etag]
+          properties:
+            attributes:
+              $ref: '#/components/schemas/TenantAttributes'
+            editable_attributes:
+              type: array
+              items:
+                type: string
+              description: Keys of the Tenant Attributes the Member may change.
+            etag:
+              $ref: '#/components/schemas/Etag'
     MyMemberships:
       type: object
       required: [data]
@@ -8568,7 +8691,43 @@ components:
         data:
           type: array
           items:
-            $ref: '#/components/schemas/AccountMembership'
+            $ref: '#/components/schemas/MyMembership'
+    MyMembershipUpdate:
+      type: object
+      required: [attributes]
+      additionalProperties: false
+      properties:
+        attributes:
+          type: object
+          description: |
+            Only the keys given change; `null` removes a value. Every key must be in
+            `editable_attributes`.
+          additionalProperties:
+            type: [string, number, boolean, 'null']
+    IdentifierVerification:
+      type: object
+      description: A code was sent. The same answer whether or not the Identifier is free.
+      required: [verification_id, expires_at]
+      properties:
+        verification_id:
+          type: string
+          description: Send it back with the code.
+        expires_at:
+          type: string
+          format: date-time
+          description: When the code stops working.
+    IdentifierVerify:
+      type: object
+      required: [verification_id, code]
+      additionalProperties: false
+      properties:
+        verification_id:
+          type: string
+          maxLength: 256
+        code:
+          type: string
+          pattern: ^[0-9]{6,8}$
+          description: The code from the message.
     Activity:
       type: object
       description: Something that happened to the Account.
@@ -8611,7 +8770,7 @@ components:
         purge_after:
           type: string
           format: date-time
-          description: Until then the deletion can be cancelled; after it the data is purged.
+          description: When the data is purged.
     MemberPage:
       description: A page of Members.
       allOf:
@@ -8723,7 +8882,7 @@ components:
               items:
                 $ref: '#/components/schemas/WebhookDelivery'
     AuditEventPage:
-      description: A page of audit records, newest first.
+      description: A page of audit events, newest first.
       allOf:
         - $ref: '#/components/schemas/Page'
         - type: object
@@ -8830,7 +8989,7 @@ components:
             client_id: cli_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c04
         created_at: '2026-12-01T08:30:00Z'
         last_sent_at: '2026-12-01T08:30:00Z'
-        expires_at: '2027-01-04T08:30:00Z'
+        expires_at: '2026-12-04T08:30:00Z'
     GrantsRevoked:
       value:
         revoked_grants: 3
@@ -9370,7 +9529,7 @@ components:
         id: idf_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c0e
         kind: phone
         value: '+251911234567'
-        verified: false
+        verified: true
         primary: false
     AccountIdentifierVerified:
       value:
@@ -9437,7 +9596,7 @@ components:
     SmsFactorCreate:
       value:
         identifier_id: idf_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c0e
-    MyDevices:
+    MySessions:
       value:
         data:
           - id: ses_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c05
@@ -9446,8 +9605,26 @@ components:
             user_agent: Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0
             ip: 203.0.113.7
             last_used_at: '2026-12-28T06:12:45Z'
-            created_at: '2026-12-01T08:30:00Z'
-            expires_at: '2027-01-04T08:30:00Z'
+            created_at: '2026-12-28T05:00:00Z'
+            expires_at: '2026-12-28T17:00:00Z'
+    MyMembership:
+      value:
+        id: mem_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c01
+        tenant:
+          id: ten_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c09
+          slug: acme
+          name: Acme Farms
+        status: active
+        roles:
+          - id: rol_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c03
+            name: field-agent
+            client_id: cli_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c04
+        created_at: '2026-12-01T08:30:00Z'
+        attributes:
+          farmer_group: G-17
+          region: Oromia
+        editable_attributes: [region]
+        etag: '"7"'
     MyMemberships:
       value:
         data:
@@ -9462,6 +9639,23 @@ components:
                 name: field-agent
                 client_id: cli_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c04
             created_at: '2026-12-01T08:30:00Z'
+            attributes:
+              farmer_group: G-17
+              region: Oromia
+            editable_attributes: [region]
+            etag: '"7"'
+    MyMembershipUpdate:
+      value:
+        attributes:
+          region: Amhara
+    IdentifierVerification:
+      value:
+        verification_id: example-verification
+        expires_at: '2026-12-28T06:27:45Z'
+    IdentifierVerify:
+      value:
+        verification_id: example-verification
+        code: '482913'
     DeletionRequested:
       value:
         status: pending_deletion
@@ -9507,7 +9701,7 @@ components:
                 client_id: cli_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c04
             created_at: '2026-12-01T08:30:00Z'
             last_sent_at: '2026-12-01T08:30:00Z'
-            expires_at: '2027-01-04T08:30:00Z'
+            expires_at: '2026-12-04T08:30:00Z'
         next_cursor: null
     GrantPage:
       value:

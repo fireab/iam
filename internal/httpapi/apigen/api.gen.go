@@ -1124,7 +1124,7 @@ type AttributeDefinition struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
 	// Id A Tenant Attribute definition.
 	//
@@ -1138,7 +1138,7 @@ type AttributeDefinition struct {
 	// later.
 	Required bool `json:"required"`
 
-	// Type Never changes.
+	// Type It can change only while no Member has a value.
 	Type AttributeType `json:"type"`
 
 	// UpdatedAt Last change.
@@ -1160,7 +1160,7 @@ type AttributeDefinitionCreate struct {
 	// later.
 	Required *bool `json:"required,omitempty"`
 
-	// Type Never changes.
+	// Type It can change only while no Member has a value.
 	Type AttributeType `json:"type"`
 
 	// UserEditable The Member may change the value.
@@ -1189,11 +1189,14 @@ type AttributeDefinitionUpdate struct {
 	// later.
 	Required *bool `json:"required,omitempty"`
 
+	// Type It can change only while no Member has a value.
+	Type *AttributeType `json:"type,omitempty"`
+
 	// UserEditable The Member may change the value.
 	UserEditable *bool `json:"user_editable,omitempty"`
 }
 
-// AttributeType Never changes.
+// AttributeType It can change only while no Member has a value.
 type AttributeType string
 
 // AuditActor defines model for AuditActor.
@@ -1206,7 +1209,7 @@ type AuditActor struct {
 // AuditActorType defines model for AuditActor.Type.
 type AuditActorType string
 
-// AuditEvent One record of the append-only audit log.
+// AuditEvent One entry of the append-only audit log.
 type AuditEvent struct {
 	// Action What was done.
 	//
@@ -1232,7 +1235,8 @@ type AuditEvent struct {
 	Reason nullable.Nullable[string] `json:"reason"`
 	Result AuditEventResult          `json:"result"`
 
-	// SubjectAccountId The Account whose data it is about.
+	// SubjectAccountId The Account whose data it is about. `null` in the Tenant's log while that
+	// Account has only a `pending` Membership there, as are its other mentions.
 	SubjectAccountId nullable.Nullable[string] `json:"subject_account_id"`
 
 	// Target What it was done to.
@@ -1254,7 +1258,7 @@ type AuditEvent struct {
 // AuditEventResult defines model for AuditEvent.Result.
 type AuditEventResult string
 
-// AuditEventPage A page of audit records, newest first.
+// AuditEventPage A page of audit events, newest first.
 type AuditEventPage struct {
 	Data []AuditEvent `json:"data"`
 
@@ -1269,7 +1273,7 @@ type Branding struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 }
 
 // BrandingUpdate The whole branding. A member left out is cleared.
@@ -1323,7 +1327,7 @@ type ClaimMappings struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 }
 
 // ClaimMappingsUpdate The whole Claim Mapping of the Client. It replaces the stored one.
@@ -1358,7 +1362,7 @@ type Client struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
 	// FirstParty Skips the Consent page. Only a Platform Admin can set it (`PATCH
 	// /api/v1/platform/clients/{cli}/first-party`).
@@ -1480,7 +1484,7 @@ type ClientCreated struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
 	// FirstParty Skips the Consent page. Only a Platform Admin can set it (`PATCH
 	// /api/v1/platform/clients/{cli}/first-party`).
@@ -1557,16 +1561,22 @@ type ClientPage struct {
 type ClientPolicy struct {
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
-	// Policy docs/06-policy.md §1–§2: the Tenant Policy's shape without branding and identifiers.required. Every setting may only be stricter than the policy above it; a looser one is refused at save time.
+	// Policy The Client Policy: every setting may only be stricter than the policy above
+	// it (docs/06), version 1. Every setting is optional. Durations are Go
+	// durations in whole seconds, such as `30m`; `x-minDuration` and
+	// `x-maxDuration` give their bounds.
 	Policy ClientPolicyDocument `json:"policy"`
 
 	// UpdatedAt Last change.
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
 
-// ClientPolicyDocument docs/06-policy.md §1–§2: the Tenant Policy's shape without branding and identifiers.required. Every setting may only be stricter than the policy above it; a looser one is refused at save time.
+// ClientPolicyDocument The Client Policy: every setting may only be stricter than the policy above
+// it (docs/06), version 1. Every setting is optional. Durations are Go
+// durations in whole seconds, such as `30m`; `x-minDuration` and
+// `x-maxDuration` give their bounds.
 type ClientPolicyDocument = json.RawMessage
 
 // ClientPolicySaved The saved Client Policy with what changed.
@@ -1576,13 +1586,30 @@ type ClientPolicySaved struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
-	// Policy docs/06-policy.md §1–§2: the Tenant Policy's shape without branding and identifiers.required. Every setting may only be stricter than the policy above it; a looser one is refused at save time.
+	// Policy The Client Policy: every setting may only be stricter than the policy above
+	// it (docs/06), version 1. Every setting is optional. Durations are Go
+	// durations in whole seconds, such as `30m`; `x-minDuration` and
+	// `x-maxDuration` give their bounds.
 	Policy ClientPolicyDocument `json:"policy"`
 
 	// UpdatedAt Last change.
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+}
+
+// ClientRegistration What is set at registration and never changes.
+type ClientRegistration struct {
+	// AuthMethod How the Client authenticates at the token endpoint. `none` for `public`
+	// Clients only. `private_key_jwt` is preferred.
+	AuthMethod ClientAuthMethod `json:"auth_method"`
+
+	// Development Allows http loopback redirect URIs.
+	Development *bool `json:"development,omitempty"`
+
+	// Type `service` is a Service Client: it acts on its own behalf and calls this API.
+	// Never changes.
+	Type ClientType `json:"type"`
 }
 
 // ClientSecret defines model for ClientSecret.
@@ -1665,42 +1692,13 @@ type CredentialId = string
 
 // DeletionRequested defines model for DeletionRequested.
 type DeletionRequested struct {
-	// PurgeAfter Until then the deletion can be cancelled; after it the data is purged.
+	// PurgeAfter When the data is purged.
 	PurgeAfter time.Time               `json:"purge_after"`
 	Status     DeletionRequestedStatus `json:"status"`
 }
 
 // DeletionRequestedStatus defines model for DeletionRequested.Status.
 type DeletionRequestedStatus string
-
-// Device An active IAM Session: the Account's sign-in on one browser or device.
-type Device struct {
-	// CreatedAt When it signed in.
-	CreatedAt time.Time `json:"created_at"`
-
-	// Current The session making this request.
-	Current bool `json:"current"`
-
-	// ExpiresAt When it ends at the latest.
-	ExpiresAt time.Time `json:"expires_at"`
-
-	// Id An IAM Session.
-	//
-	// Examples: ses_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c05
-	Id SessionId `json:"id"`
-
-	// Ip Address it was last used from.
-	Ip nullable.Nullable[string] `json:"ip"`
-
-	// Label Browser and system, guessed from the user agent.
-	//
-	// Examples: Firefox on Linux
-	Label nullable.Nullable[string] `json:"label"`
-
-	// LastUsedAt Last use.
-	LastUsedAt time.Time `json:"last_used_at"`
-	UserAgent  string    `json:"user_agent"`
-}
 
 // DirectMemberCreate defines model for DirectMemberCreate.
 type DirectMemberCreate struct {
@@ -1724,6 +1722,10 @@ type EnablementUpdate struct {
 	// Enabled `false` also revokes the Client's Grants in this Tenant.
 	Enabled bool `json:"enabled"`
 }
+
+// Etag The entity tag of this version, the same as the `ETag` header of a single
+// read. Send it as `If-Match` to change the resource.
+type Etag = string
 
 // EventId An audit or webhook event.
 //
@@ -1821,6 +1823,22 @@ type IdentifierId = string
 // IdentifierKind The kind of Identifier.
 type IdentifierKind string
 
+// IdentifierVerification A code was sent. The same answer whether or not the Identifier is free.
+type IdentifierVerification struct {
+	// ExpiresAt When the code stops working.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// VerificationId Send it back with the code.
+	VerificationId string `json:"verification_id"`
+}
+
+// IdentifierVerify defines model for IdentifierVerify.
+type IdentifierVerify struct {
+	// Code The code from the message.
+	Code           string `json:"code"`
+	VerificationId string `json:"verification_id"`
+}
+
 // Invitation A pending offer of a Membership.
 type Invitation struct {
 	// CreatedAt When it was created.
@@ -1846,7 +1864,9 @@ type Invitation struct {
 	// Examples: mem_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c01
 	MembershipId MemberId `json:"membership_id"`
 
-	// OnboardingMethod How a new Account gets its first Credential.
+	// OnboardingMethod How a new Account gets its first Credential. `temp_password` works once
+	// Policies can list it (docs/06), which comes with 123ru7v3k7d; until then it
+	// is refused.
 	OnboardingMethod OnboardingMethod `json:"onboarding_method"`
 	Roles            []RoleSummary    `json:"roles"`
 
@@ -1888,7 +1908,7 @@ type Me struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
 	// Id An Account.
 	//
@@ -1904,8 +1924,8 @@ type Me struct {
 // Roles and Tenant Attributes in this Tenant.
 //
 // While it is `pending`, `profile` and `identifiers` hold only what the
-// request that created it gave, and `account_id` is absent. Whether the person
-// already had an Account shows nowhere.
+// request that created it gave, and `account_id` is absent. Otherwise reading
+// it would tell whether the person already had an Account.
 type Member struct {
 	// AccountId Absent while the Membership is `pending`.
 	//
@@ -1925,7 +1945,7 @@ type Member struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
 	// Id A Membership (a Member of this Tenant).
 	//
@@ -1997,23 +2017,98 @@ type MyCredentials struct {
 	Totp            []StoredCredential        `json:"totp"`
 }
 
-// MyDevices defines model for MyDevices.
-type MyDevices struct {
-	// Data Most recently used first.
-	Data []Device `json:"data"`
-}
-
 // MyIdentifiers defines model for MyIdentifiers.
 type MyIdentifiers struct {
 	Data []AccountIdentifier `json:"data"`
 }
 
-// MyMemberships defines model for MyMemberships.
-type MyMemberships struct {
-	Data []AccountMembership `json:"data"`
+// MyMembership A Membership with the Tenant Attributes the Tenant keeps about the Account.
+type MyMembership struct {
+	// Attributes Tenant Attribute values by key. A value is a string (also for `enum`, and
+	// `date` as YYYY-MM-DD), a number or a boolean, as the Tenant's attribute
+	// definition says.
+	//
+	//
+	// Examples: {"farmer_group":"G-17","region":"Oromia"}
+	Attributes TenantAttributes `json:"attributes"`
+
+	// CreatedAt When it was created.
+	CreatedAt time.Time `json:"created_at"`
+
+	// EditableAttributes Keys of the Tenant Attributes the Member may change.
+	EditableAttributes []string `json:"editable_attributes"`
+
+	// Etag The entity tag of this version, the same as the `ETag` header of a single
+	// read. Send it as `If-Match` to change the resource.
+	Etag Etag `json:"etag"`
+
+	// Id A Membership (a Member of this Tenant).
+	//
+	// Examples: mem_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c01
+	Id MemberId `json:"id"`
+
+	// InvitationId To accept or decline it; only while `pending`.
+	//
+	// Examples: inv_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c02
+	InvitationId *InvitationId `json:"invitation_id,omitempty"`
+	Roles        []RoleSummary `json:"roles"`
+
+	// Status `pending`: invited, not accepted yet. `suspended`: no sign-in and no tokens
+	// in this Tenant.
+	Status MembershipStatus `json:"status"`
+	Tenant TenantSummary    `json:"tenant"`
 }
 
-// OnboardingMethod How a new Account gets its first Credential.
+// MyMembershipUpdate defines model for MyMembershipUpdate.
+type MyMembershipUpdate struct {
+	// Attributes Only the keys given change; `null` removes a value. Every key must be in
+	// `editable_attributes`.
+	Attributes map[string]*any `json:"attributes"`
+}
+
+// MyMemberships defines model for MyMemberships.
+type MyMemberships struct {
+	Data []MyMembership `json:"data"`
+}
+
+// MySession An active IAM Session: the Account's sign-in on one browser or device.
+type MySession struct {
+	// CreatedAt When it signed in.
+	CreatedAt time.Time `json:"created_at"`
+
+	// Current The session making this request.
+	Current bool `json:"current"`
+
+	// ExpiresAt When it ends at the latest.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Id An IAM Session.
+	//
+	// Examples: ses_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c05
+	Id SessionId `json:"id"`
+
+	// Ip Address it was last used from.
+	Ip nullable.Nullable[string] `json:"ip"`
+
+	// Label Browser and system, guessed from the user agent.
+	//
+	// Examples: Firefox on Linux
+	Label nullable.Nullable[string] `json:"label"`
+
+	// LastUsedAt Last use.
+	LastUsedAt time.Time `json:"last_used_at"`
+	UserAgent  string    `json:"user_agent"`
+}
+
+// MySessions defines model for MySessions.
+type MySessions struct {
+	// Data Most recently used first.
+	Data []MySession `json:"data"`
+}
+
+// OnboardingMethod How a new Account gets its first Credential. `temp_password` works once
+// Policies can list it (docs/06), which comes with 123ru7v3k7d; until then it
+// is refused.
 type OnboardingMethod string
 
 // Page What every paginated list has besides its `data`.
@@ -2066,7 +2161,7 @@ type Permission struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
 	// Id A Permission.
 	//
@@ -2148,7 +2243,7 @@ type PlatformClient struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
 	// Id A Client. Not the OAuth `client_id`.
 	//
@@ -2279,11 +2374,13 @@ type PolicyChange struct {
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
+// | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
@@ -2296,9 +2393,11 @@ type PolicyChange struct {
 // | 422 | `role_ambiguous` | Several Clients define a Role of this name |
 // | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
 // | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+// | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+// | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
 // | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
-// | 422 | `template_invalid` | A wrong placeholder or a missing subject |
+// | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
 // | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
 // | 422 | `code_invalid` | The code is wrong or expired |
@@ -2380,7 +2479,7 @@ type Role struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
 	// Id A Role.
 	//
@@ -2540,7 +2639,7 @@ type Template struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
 	// Kind The message.
 	Kind   string         `json:"kind"`
@@ -2561,7 +2660,8 @@ type TemplateLocale string
 
 // TemplateUpdate defines model for TemplateUpdate.
 type TemplateUpdate struct {
-	// Body Plain text. Only `{{.Name}}` placeholders the kind of message has.
+	// Body Plain text. Only `{{.Name}}` placeholders the kind of message has; a message
+	// with a code must have `{{.Code}}`. At most 320 characters for `sms`.
 	Body string `json:"body"`
 
 	// Subject For `email` only, where it is required.
@@ -2575,21 +2675,21 @@ type Tenant struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
 	// Id A Tenant, as in the `tenant_id` claim.
 	//
 	// Examples: ten_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c09
 	Id TenantId `json:"id"`
 
-	// Name Name of the organization.
+	// Name Name of the Tenant.
 	Name string `json:"name"`
 
 	// PurgeAfter When its data is purged.
 	PurgeAfter nullable.Nullable[time.Time] `json:"purge_after"`
 
 	// Slug Used in `?tenant=` and URLs. Never looks like a UUID.
-	Slug   string       `json:"slug"`
+	Slug   TenantSlug   `json:"slug"`
 	Status TenantStatus `json:"status"`
 
 	// SuspendedAt When it was suspended.
@@ -2608,11 +2708,11 @@ type TenantAttributes map[string]any
 
 // TenantCreate defines model for TenantCreate.
 type TenantCreate struct {
-	// Name Name of the organization.
+	// Name Name of the Tenant.
 	Name string `json:"name"`
 
 	// Slug Used in `?tenant=` and URLs. Never looks like a UUID.
-	Slug string `json:"slug"`
+	Slug TenantSlug `json:"slug"`
 }
 
 // TenantId A Tenant, as in the `tenant_id` claim.
@@ -2633,16 +2733,20 @@ type TenantPage struct {
 type TenantPolicy struct {
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
-	// Policy docs/06-policy.md §2. Every setting is optional: an unset one takes the platform default (policy.Defaults). Duration strings are Go durations in whole seconds; minDuration/maxDuration give their bounds. The policy package validates documents against these rules; TestSchemaMatchesCode keeps the two in step.
+	// Policy The Tenant Policy (docs/06), version 1. Every setting is optional. Durations
+	// are Go durations in whole seconds, such as `30m`; `x-minDuration` and
+	// `x-maxDuration` give their bounds.
 	Policy TenantPolicyDocument `json:"policy"`
 
 	// UpdatedAt Last change.
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
 
-// TenantPolicyDocument docs/06-policy.md §2. Every setting is optional: an unset one takes the platform default (policy.Defaults). Duration strings are Go durations in whole seconds; minDuration/maxDuration give their bounds. The policy package validates documents against these rules; TestSchemaMatchesCode keeps the two in step.
+// TenantPolicyDocument The Tenant Policy (docs/06), version 1. Every setting is optional. Durations
+// are Go durations in whole seconds, such as `30m`; `x-minDuration` and
+// `x-maxDuration` give their bounds.
 type TenantPolicyDocument = json.RawMessage
 
 // TenantPolicySaved The saved Tenant Policy with what changed.
@@ -2652,9 +2756,11 @@ type TenantPolicySaved struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
-	// Policy docs/06-policy.md §2. Every setting is optional: an unset one takes the platform default (policy.Defaults). Duration strings are Go durations in whole seconds; minDuration/maxDuration give their bounds. The policy package validates documents against these rules; TestSchemaMatchesCode keeps the two in step.
+	// Policy The Tenant Policy (docs/06), version 1. Every setting is optional. Durations
+	// are Go durations in whole seconds, such as `30m`; `x-minDuration` and
+	// `x-maxDuration` give their bounds.
 	Policy TenantPolicyDocument `json:"policy"`
 
 	// UpdatedAt Last change.
@@ -2663,6 +2769,9 @@ type TenantPolicySaved struct {
 
 // TenantScope A scope of the tenant endpoints of this API.
 type TenantScope string
+
+// TenantSlug Used in `?tenant=` and URLs. Never looks like a UUID.
+type TenantSlug = string
 
 // TenantStatus defines model for TenantStatus.
 type TenantStatus string
@@ -2674,20 +2783,20 @@ type TenantSummary struct {
 	// Examples: ten_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c09
 	Id TenantId `json:"id"`
 
-	// Name Name of the organization.
+	// Name Name of the Tenant.
 	Name string `json:"name"`
 
 	// Slug Used in `?tenant=` and URLs. Never looks like a UUID.
-	Slug string `json:"slug"`
+	Slug TenantSlug `json:"slug"`
 }
 
 // TenantUpdate defines model for TenantUpdate.
 type TenantUpdate struct {
-	// Name Name of the organization.
+	// Name Name of the Tenant.
 	Name *string `json:"name,omitempty"`
 
 	// Slug Used in `?tenant=` and URLs. Never looks like a UUID.
-	Slug *string `json:"slug,omitempty"`
+	Slug *TenantSlug `json:"slug,omitempty"`
 }
 
 // TotpBegin defines model for TotpBegin.
@@ -2773,7 +2882,7 @@ type Webhook struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
 	// EventTypes The events to send.
 	EventTypes []WebhookEventType `json:"event_types"`
@@ -2809,7 +2918,7 @@ type WebhookCreated struct {
 
 	// Etag The entity tag of this version, the same as the `ETag` header of a single
 	// read. Send it as `If-Match` to change the resource.
-	Etag string `json:"etag"`
+	Etag Etag `json:"etag"`
 
 	// EventTypes The events to send.
 	EventTypes []WebhookEventType `json:"event_types"`
@@ -3057,11 +3166,13 @@ type WebhookIdPath = WebhookId
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
+// | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
@@ -3074,9 +3185,11 @@ type WebhookIdPath = WebhookId
 // | 422 | `role_ambiguous` | Several Clients define a Role of this name |
 // | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
 // | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+// | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+// | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
 // | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
-// | 422 | `template_invalid` | A wrong placeholder or a missing subject |
+// | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
 // | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
 // | 422 | `code_invalid` | The code is wrong or expired |
@@ -3101,11 +3214,13 @@ type BadRequest = Problem
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
+// | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
@@ -3118,9 +3233,11 @@ type BadRequest = Problem
 // | 422 | `role_ambiguous` | Several Clients define a Role of this name |
 // | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
 // | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+// | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+// | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
 // | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
-// | 422 | `template_invalid` | A wrong placeholder or a missing subject |
+// | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
 // | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
 // | 422 | `code_invalid` | The code is wrong or expired |
@@ -3145,11 +3262,13 @@ type Conflict = Problem
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
+// | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
@@ -3162,9 +3281,11 @@ type Conflict = Problem
 // | 422 | `role_ambiguous` | Several Clients define a Role of this name |
 // | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
 // | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+// | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+// | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
 // | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
-// | 422 | `template_invalid` | A wrong placeholder or a missing subject |
+// | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
 // | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
 // | 422 | `code_invalid` | The code is wrong or expired |
@@ -3189,11 +3310,13 @@ type Forbidden = Problem
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
+// | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
@@ -3206,9 +3329,11 @@ type Forbidden = Problem
 // | 422 | `role_ambiguous` | Several Clients define a Role of this name |
 // | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
 // | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+// | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+// | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
 // | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
-// | 422 | `template_invalid` | A wrong placeholder or a missing subject |
+// | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
 // | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
 // | 422 | `code_invalid` | The code is wrong or expired |
@@ -3233,11 +3358,13 @@ type InternalError = Problem
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
+// | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
@@ -3250,9 +3377,11 @@ type InternalError = Problem
 // | 422 | `role_ambiguous` | Several Clients define a Role of this name |
 // | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
 // | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+// | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+// | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
 // | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
-// | 422 | `template_invalid` | A wrong placeholder or a missing subject |
+// | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
 // | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
 // | 422 | `code_invalid` | The code is wrong or expired |
@@ -3277,11 +3406,13 @@ type NotFound = Problem
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
+// | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
@@ -3294,9 +3425,11 @@ type NotFound = Problem
 // | 422 | `role_ambiguous` | Several Clients define a Role of this name |
 // | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
 // | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+// | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+// | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
 // | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
-// | 422 | `template_invalid` | A wrong placeholder or a missing subject |
+// | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
 // | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
 // | 422 | `code_invalid` | The code is wrong or expired |
@@ -3321,11 +3454,13 @@ type PayloadTooLarge = Problem
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
+// | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
@@ -3338,9 +3473,11 @@ type PayloadTooLarge = Problem
 // | 422 | `role_ambiguous` | Several Clients define a Role of this name |
 // | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
 // | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+// | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+// | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
 // | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
-// | 422 | `template_invalid` | A wrong placeholder or a missing subject |
+// | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
 // | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
 // | 422 | `code_invalid` | The code is wrong or expired |
@@ -3365,11 +3502,13 @@ type PreconditionFailed = Problem
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
+// | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
@@ -3382,9 +3521,11 @@ type PreconditionFailed = Problem
 // | 422 | `role_ambiguous` | Several Clients define a Role of this name |
 // | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
 // | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+// | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+// | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
 // | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
-// | 422 | `template_invalid` | A wrong placeholder or a missing subject |
+// | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
 // | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
 // | 422 | `code_invalid` | The code is wrong or expired |
@@ -3409,11 +3550,13 @@ type TooManyRequests = Problem
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
+// | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
@@ -3426,9 +3569,11 @@ type TooManyRequests = Problem
 // | 422 | `role_ambiguous` | Several Clients define a Role of this name |
 // | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
 // | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+// | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+// | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
 // | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
-// | 422 | `template_invalid` | A wrong placeholder or a missing subject |
+// | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
 // | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
 // | 422 | `code_invalid` | The code is wrong or expired |
@@ -3453,11 +3598,13 @@ type Unauthorized = Problem
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
+// | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
@@ -3470,9 +3617,11 @@ type Unauthorized = Problem
 // | 422 | `role_ambiguous` | Several Clients define a Role of this name |
 // | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
 // | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+// | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+// | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
 // | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
-// | 422 | `template_invalid` | A wrong placeholder or a missing subject |
+// | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
 // | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
 // | 422 | `code_invalid` | The code is wrong or expired |
@@ -3497,11 +3646,13 @@ type UnprocessableContent = Problem
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
+// | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
@@ -3514,9 +3665,11 @@ type UnprocessableContent = Problem
 // | 422 | `role_ambiguous` | Several Clients define a Role of this name |
 // | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
 // | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+// | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+// | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
 // | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
-// | 422 | `template_invalid` | A wrong placeholder or a missing subject |
+// | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
 // | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
 // | 422 | `code_invalid` | The code is wrong or expired |
@@ -3532,7 +3685,9 @@ type UnsupportedMediaType = Problem
 type UploadAssetParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3554,7 +3709,9 @@ type ListAttributeDefinitionsParams struct {
 type CreateAttributeDefinitionParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3578,19 +3735,19 @@ type ListAuditEventsParams struct {
 	// keep the filters the same.
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 
-	// From Only records at or after this time.
+	// From Only audit events at or after this time.
 	From *FromFilter `form:"from,omitempty" json:"from,omitempty"`
 
-	// To Only records before this time.
+	// To Only audit events before this time.
 	To *ToFilter `form:"to,omitempty" json:"to,omitempty"`
 
 	// Action Only this action.
 	Action *ActionFilter `form:"action,omitempty" json:"action,omitempty"`
 
-	// Actor Only records of this Account or Client ID.
+	// Actor Only audit events of this Account or Client ID.
 	Actor *ActorFilter `form:"actor,omitempty" json:"actor,omitempty"`
 
-	// Subject Only records about this Account.
+	// Subject Only audit events about this Account.
 	Subject *SubjectFilter `form:"subject,omitempty" json:"subject,omitempty"`
 
 	// Result Only this result.
@@ -3605,19 +3762,19 @@ type ExportAuditEventsParams struct {
 	// Format The file format.
 	Format ExportAuditEventsParamsFormat `form:"format" json:"format"`
 
-	// From Only records at or after this time.
+	// From Only audit events at or after this time.
 	From *FromFilter `form:"from,omitempty" json:"from,omitempty"`
 
-	// To Only records before this time.
+	// To Only audit events before this time.
 	To *ToFilter `form:"to,omitempty" json:"to,omitempty"`
 
 	// Action Only this action.
 	Action *ActionFilter `form:"action,omitempty" json:"action,omitempty"`
 
-	// Actor Only records of this Account or Client ID.
+	// Actor Only audit events of this Account or Client ID.
 	Actor *ActorFilter `form:"actor,omitempty" json:"actor,omitempty"`
 
-	// Subject Only records about this Account.
+	// Subject Only audit events about this Account.
 	Subject *SubjectFilter `form:"subject,omitempty" json:"subject,omitempty"`
 
 	// Result Only this result.
@@ -3654,7 +3811,9 @@ type ListClientsParams struct {
 type CreateClientParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3690,7 +3849,9 @@ type ListPermissionsParams struct {
 type CreatePermissionParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3726,7 +3887,9 @@ type ListRolesParams struct {
 type CreateRoleParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3745,7 +3908,9 @@ type UpdateRoleParams struct {
 type ResetClientSecretParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3773,7 +3938,9 @@ type ListInvitationsParamsStatus string
 type ResendInvitationParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3802,7 +3969,9 @@ type ListMyActivityParams struct {
 type AddMyPasskeyParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3814,7 +3983,9 @@ type AddMyPasskeyParams struct {
 type BeginMyPasskeyParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3826,7 +3997,9 @@ type BeginMyPasskeyParams struct {
 type ChangeMyPasswordParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3838,7 +4011,9 @@ type ChangeMyPasswordParams struct {
 type RegenerateMyRecoveryCodesParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3850,7 +4025,9 @@ type RegenerateMyRecoveryCodesParams struct {
 type EnableMySmsFactorParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3862,7 +4039,9 @@ type EnableMySmsFactorParams struct {
 type BeginMyTotpParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3874,7 +4053,9 @@ type BeginMyTotpParams struct {
 type ConfirmMyTotpParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3886,7 +4067,9 @@ type ConfirmMyTotpParams struct {
 type AddMyIdentifierParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3898,7 +4081,9 @@ type AddMyIdentifierParams struct {
 type MakeMyIdentifierPrimaryParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3910,7 +4095,9 @@ type MakeMyIdentifierPrimaryParams struct {
 type VerifyMyIdentifierParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3922,7 +4109,9 @@ type VerifyMyIdentifierParams struct {
 type AcceptMyInvitationParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3934,7 +4123,9 @@ type AcceptMyInvitationParams struct {
 type DeclineMyInvitationParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3942,11 +4133,20 @@ type DeclineMyInvitationParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// UpdateMyMembershipParams defines parameters for UpdateMyMembership.
+type UpdateMyMembershipParams struct {
+	// IfMatch The `ETag` of the version the change is based on. `400 if_match_missing`
+	// without it, `412` when the resource has changed since. `*` is not accepted.
+	IfMatch IfMatch `json:"If-Match"`
+}
+
 // DeleteMeParams defines parameters for DeleteMe.
 type DeleteMeParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -3988,7 +4188,9 @@ type UpdateMemberParams struct {
 type AssignRoleParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4010,7 +4212,9 @@ type ListMemberGrantsParams struct {
 type RevokeMemberGrantsParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4054,7 +4258,9 @@ type DisableAccountParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4072,7 +4278,9 @@ type EnableAccountParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4090,7 +4298,9 @@ type ResetAccountMfaParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4108,7 +4318,9 @@ type RevokeAccountSessionsParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4142,7 +4354,9 @@ type GrantPlatformAdminParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4168,22 +4382,22 @@ type ListAllAuditEventsParams struct {
 	// keep the filters the same.
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 
-	// Tenant Only records of this Tenant.
+	// Tenant Only audit events of this Tenant.
 	Tenant *TenantFilter `form:"tenant,omitempty" json:"tenant,omitempty"`
 
-	// From Only records at or after this time.
+	// From Only audit events at or after this time.
 	From *FromFilter `form:"from,omitempty" json:"from,omitempty"`
 
-	// To Only records before this time.
+	// To Only audit events before this time.
 	To *ToFilter `form:"to,omitempty" json:"to,omitempty"`
 
 	// Action Only this action.
 	Action *ActionFilter `form:"action,omitempty" json:"action,omitempty"`
 
-	// Actor Only records of this Account or Client ID.
+	// Actor Only audit events of this Account or Client ID.
 	Actor *ActorFilter `form:"actor,omitempty" json:"actor,omitempty"`
 
-	// Subject Only records about this Account.
+	// Subject Only audit events about this Account.
 	Subject *SubjectFilter `form:"subject,omitempty" json:"subject,omitempty"`
 
 	// Result Only this result.
@@ -4225,7 +4439,9 @@ type CreatePlatformClientParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4287,7 +4503,9 @@ type RotateSigningKeysParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4324,7 +4542,9 @@ type CreateTenantParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4364,7 +4584,9 @@ type AddMemberDirectlyParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4382,7 +4604,9 @@ type DeleteTenantParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4400,7 +4624,9 @@ type RestoreTenantParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4418,7 +4644,9 @@ type SuspendTenantParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4456,7 +4684,9 @@ type ReplaceTemplateParamsLocale string
 type CreateUserParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4478,7 +4708,9 @@ type ListWebhooksParams struct {
 type CreateWebhookParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4490,7 +4722,9 @@ type CreateWebhookParams struct {
 type ReplayWebhookDeliveryParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4525,7 +4759,9 @@ type ListWebhookDeliveriesParamsStatus string
 type TestWebhookParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It is scoped to the caller.
+	// response again without doing anything twice. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
 	//
 	// - Missing: `400 idempotency_key_missing`.
 	// - The first request is still running: `409 idempotency_in_progress`.
@@ -4588,7 +4824,10 @@ type ConfirmMyTotpJSONRequestBody = VerificationCode
 type AddMyIdentifierJSONRequestBody = Identifier
 
 // VerifyMyIdentifierJSONRequestBody defines body for VerifyMyIdentifier for application/json ContentType.
-type VerifyMyIdentifierJSONRequestBody = VerificationCode
+type VerifyMyIdentifierJSONRequestBody = IdentifierVerify
+
+// UpdateMyMembershipJSONRequestBody defines body for UpdateMyMembership for application/json ContentType.
+type UpdateMyMembershipJSONRequestBody = MyMembershipUpdate
 
 // UpdateMemberJSONRequestBody defines body for UpdateMember for application/json ContentType.
 type UpdateMemberJSONRequestBody = MemberUpdate
@@ -4749,10 +4988,10 @@ type ServerInterface interface {
 	// UpdateAttributeDefinition Update a Tenant Attribute definition
 	// (PATCH /api/v1/attribute-definitions/{atr})
 	UpdateAttributeDefinition(w http.ResponseWriter, r *http.Request, atr AttributeDefinitionIdPath, params UpdateAttributeDefinitionParams)
-	// ListAuditEvents List audit records
+	// ListAuditEvents List audit events
 	// (GET /api/v1/audit-events)
 	ListAuditEvents(w http.ResponseWriter, r *http.Request, params ListAuditEventsParams)
-	// ExportAuditEvents Export audit records
+	// ExportAuditEvents Export audit events
 	// (GET /api/v1/audit-events:export)
 	ExportAuditEvents(w http.ResponseWriter, r *http.Request, params ExportAuditEventsParams)
 	// GetBranding Get the branding
@@ -4875,7 +5114,7 @@ type ServerInterface interface {
 	// ListMyIdentifiers List your Identifiers
 	// (GET /api/v1/me/identifiers)
 	ListMyIdentifiers(w http.ResponseWriter, r *http.Request)
-	// AddMyIdentifier Add an Identifier
+	// AddMyIdentifier Start adding an Identifier
 	// (POST /api/v1/me/identifiers)
 	AddMyIdentifier(w http.ResponseWriter, r *http.Request, params AddMyIdentifierParams)
 	// RemoveMyIdentifier Remove an Identifier
@@ -4884,9 +5123,9 @@ type ServerInterface interface {
 	// MakeMyIdentifierPrimary Make an Identifier the primary one of its kind
 	// (POST /api/v1/me/identifiers/{idf}:make-primary)
 	MakeMyIdentifierPrimary(w http.ResponseWriter, r *http.Request, idf IdentifierIdPath, params MakeMyIdentifierPrimaryParams)
-	// VerifyMyIdentifier Verify an Identifier with the code
-	// (POST /api/v1/me/identifiers/{idf}:verify)
-	VerifyMyIdentifier(w http.ResponseWriter, r *http.Request, idf IdentifierIdPath, params VerifyMyIdentifierParams)
+	// VerifyMyIdentifier Add the Identifier with the code
+	// (POST /api/v1/me/identifiers:verify)
+	VerifyMyIdentifier(w http.ResponseWriter, r *http.Request, params VerifyMyIdentifierParams)
 	// AcceptMyInvitation Accept an Invitation
 	// (POST /api/v1/me/invitations/{inv}:accept)
 	AcceptMyInvitation(w http.ResponseWriter, r *http.Request, inv InvitationIdPath, params AcceptMyInvitationParams)
@@ -4896,10 +5135,13 @@ type ServerInterface interface {
 	// ListMyMemberships List your Memberships
 	// (GET /api/v1/me/memberships)
 	ListMyMemberships(w http.ResponseWriter, r *http.Request)
-	// ListMySessions List your devices
+	// UpdateMyMembership Change your Tenant Attributes
+	// (PATCH /api/v1/me/memberships/{mem})
+	UpdateMyMembership(w http.ResponseWriter, r *http.Request, mem MemberIdPath, params UpdateMyMembershipParams)
+	// ListMySessions List your IAM Sessions
 	// (GET /api/v1/me/sessions)
 	ListMySessions(w http.ResponseWriter, r *http.Request)
-	// EndMySession Sign out a device
+	// EndMySession End an IAM Session
 	// (DELETE /api/v1/me/sessions/{ses})
 	EndMySession(w http.ResponseWriter, r *http.Request, ses SessionIdPath)
 	// DeleteMe Delete your Account
@@ -4959,7 +5201,7 @@ type ServerInterface interface {
 	// RevokePlatformAdmin Remove a Platform Admin
 	// (DELETE /api/v1/platform/admins/{acc})
 	RevokePlatformAdmin(w http.ResponseWriter, r *http.Request, acc AccountIdPath, params RevokePlatformAdminParams)
-	// ListAllAuditEvents List audit records of every Tenant
+	// ListAllAuditEvents List audit events of every Tenant
 	// (GET /api/v1/platform/audit-events)
 	ListAllAuditEvents(w http.ResponseWriter, r *http.Request, params ListAllAuditEventsParams)
 	// ListPlatformClients List Platform Clients
@@ -5019,7 +5261,7 @@ type ServerInterface interface {
 	// ReplaceTemplate Replace a message template
 	// (PUT /api/v1/templates/{kind}/{channel}/{locale})
 	ReplaceTemplate(w http.ResponseWriter, r *http.Request, kind TemplateKind, channel ReplaceTemplateParamsChannel, locale ReplaceTemplateParamsLocale, params ReplaceTemplateParams)
-	// CreateUser Create or invite a user
+	// CreateUser Create or invite a Member
 	// (POST /api/v1/users)
 	CreateUser(w http.ResponseWriter, r *http.Request, params CreateUserParams)
 	// ListWebhooks List webhook endpoints
@@ -5087,13 +5329,13 @@ func (_ Unimplemented) UpdateAttributeDefinition(w http.ResponseWriter, r *http.
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// ListAuditEvents List audit records
+// ListAuditEvents List audit events
 // (GET /api/v1/audit-events)
 func (_ Unimplemented) ListAuditEvents(w http.ResponseWriter, r *http.Request, params ListAuditEventsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// ExportAuditEvents Export audit records
+// ExportAuditEvents Export audit events
 // (GET /api/v1/audit-events:export)
 func (_ Unimplemented) ExportAuditEvents(w http.ResponseWriter, r *http.Request, params ExportAuditEventsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
@@ -5339,7 +5581,7 @@ func (_ Unimplemented) ListMyIdentifiers(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// AddMyIdentifier Add an Identifier
+// AddMyIdentifier Start adding an Identifier
 // (POST /api/v1/me/identifiers)
 func (_ Unimplemented) AddMyIdentifier(w http.ResponseWriter, r *http.Request, params AddMyIdentifierParams) {
 	w.WriteHeader(http.StatusNotImplemented)
@@ -5357,9 +5599,9 @@ func (_ Unimplemented) MakeMyIdentifierPrimary(w http.ResponseWriter, r *http.Re
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// VerifyMyIdentifier Verify an Identifier with the code
-// (POST /api/v1/me/identifiers/{idf}:verify)
-func (_ Unimplemented) VerifyMyIdentifier(w http.ResponseWriter, r *http.Request, idf IdentifierIdPath, params VerifyMyIdentifierParams) {
+// VerifyMyIdentifier Add the Identifier with the code
+// (POST /api/v1/me/identifiers:verify)
+func (_ Unimplemented) VerifyMyIdentifier(w http.ResponseWriter, r *http.Request, params VerifyMyIdentifierParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -5381,13 +5623,19 @@ func (_ Unimplemented) ListMyMemberships(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// ListMySessions List your devices
+// UpdateMyMembership Change your Tenant Attributes
+// (PATCH /api/v1/me/memberships/{mem})
+func (_ Unimplemented) UpdateMyMembership(w http.ResponseWriter, r *http.Request, mem MemberIdPath, params UpdateMyMembershipParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListMySessions List your IAM Sessions
 // (GET /api/v1/me/sessions)
 func (_ Unimplemented) ListMySessions(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// EndMySession Sign out a device
+// EndMySession End an IAM Session
 // (DELETE /api/v1/me/sessions/{ses})
 func (_ Unimplemented) EndMySession(w http.ResponseWriter, r *http.Request, ses SessionIdPath) {
 	w.WriteHeader(http.StatusNotImplemented)
@@ -5507,7 +5755,7 @@ func (_ Unimplemented) RevokePlatformAdmin(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// ListAllAuditEvents List audit records of every Tenant
+// ListAllAuditEvents List audit events of every Tenant
 // (GET /api/v1/platform/audit-events)
 func (_ Unimplemented) ListAllAuditEvents(w http.ResponseWriter, r *http.Request, params ListAllAuditEventsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
@@ -5627,7 +5875,7 @@ func (_ Unimplemented) ReplaceTemplate(w http.ResponseWriter, r *http.Request, k
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// CreateUser Create or invite a user
+// CreateUser Create or invite a Member
 // (POST /api/v1/users)
 func (_ Unimplemented) CreateUser(w http.ResponseWriter, r *http.Request, params CreateUserParams) {
 	w.WriteHeader(http.StatusNotImplemented)
@@ -7927,15 +8175,6 @@ func (siw *ServerInterfaceWrapper) VerifyMyIdentifier(w http.ResponseWriter, r *
 	var err error
 	_ = err
 
-	// ------------- Path parameter "idf" -------------
-	var idf IdentifierIdPath
-
-	err = runtime.BindStyledParameterWithOptions("simple", "idf", chi.URLParam(r, "idf"), &idf, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
-	if err != nil {
-		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "idf", Err: err})
-		return
-	}
-
 	// Parameter object where we will unmarshal all parameters from the context
 	var params VerifyMyIdentifierParams
 
@@ -7965,7 +8204,7 @@ func (siw *ServerInterfaceWrapper) VerifyMyIdentifier(w http.ResponseWriter, r *
 	}
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.VerifyMyIdentifier(w, r, idf, params)
+		siw.Handler.VerifyMyIdentifier(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8088,6 +8327,60 @@ func (siw *ServerInterfaceWrapper) ListMyMemberships(w http.ResponseWriter, r *h
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListMyMemberships(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateMyMembership operation middleware
+func (siw *ServerInterfaceWrapper) UpdateMyMembership(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "mem" -------------
+	var mem MemberIdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "mem", chi.URLParam(r, "mem"), &mem, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "mem", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params UpdateMyMembershipParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = IfMatch
+
+	} else {
+		err := fmt.Errorf("Header parameter If-Match is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "If-Match", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateMyMembership(w, r, mem, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -11313,7 +11606,7 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Post(options.BaseURL+"/api/v1/me/identifiers/{idf}:make-primary", wrapper.MakeMyIdentifierPrimary)
 	})
 	r.Group(func(r chi.Router) {
-		r.Post(options.BaseURL+"/api/v1/me/identifiers/{idf}:verify", wrapper.VerifyMyIdentifier)
+		r.Post(options.BaseURL+"/api/v1/me/identifiers:verify", wrapper.VerifyMyIdentifier)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/v1/me/invitations/{inv}:accept", wrapper.AcceptMyInvitation)
@@ -11323,6 +11616,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/me/memberships", wrapper.ListMyMemberships)
+	})
+	r.Group(func(r chi.Router) {
+		r.Patch(options.BaseURL+"/api/v1/me/memberships/{mem}", wrapper.UpdateMyMembership)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/me/sessions", wrapper.ListMySessions)
@@ -11524,31 +11820,15 @@ type UploadAssetResponseObject interface {
 	VisitUploadAssetResponse(w http.ResponseWriter) error
 }
 
-type UploadAsset201ResponseHeaders struct {
-	Location *string
-}
-
-type UploadAsset201JSONResponse struct {
-	Body    Asset
-	Headers UploadAsset201ResponseHeaders
-}
+type UploadAsset201JSONResponse Asset
 
 func (response UploadAsset201JSONResponse) VisitUploadAssetResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if response.Headers.Location != nil {
-		{
-			v, err := runtime.StyleParamWithOptions("simple", false, "Location", *response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uri-reference"})
-			if err != nil {
-				return fmt.Errorf("error styling response header Location: %w", err)
-			}
-			w.Header().Set("Location", v)
-		}
-	}
 	w.WriteHeader(201)
 	_, err := buf.WriteTo(w)
 	return err
@@ -17488,31 +17768,15 @@ type AddMyPasskeyResponseObject interface {
 	VisitAddMyPasskeyResponse(w http.ResponseWriter) error
 }
 
-type AddMyPasskey201ResponseHeaders struct {
-	Location *string
-}
-
-type AddMyPasskey201JSONResponse struct {
-	Body    StoredCredential
-	Headers AddMyPasskey201ResponseHeaders
-}
+type AddMyPasskey201JSONResponse StoredCredential
 
 func (response AddMyPasskey201JSONResponse) VisitAddMyPasskeyResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if response.Headers.Location != nil {
-		{
-			v, err := runtime.StyleParamWithOptions("simple", false, "Location", *response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uri-reference"})
-			if err != nil {
-				return fmt.Errorf("error styling response header Location: %w", err)
-			}
-			w.Header().Set("Location", v)
-		}
-	}
 	w.WriteHeader(201)
 	_, err := buf.WriteTo(w)
 	return err
@@ -17749,22 +18013,6 @@ func (response RemoveMyPasskey404ApplicationProblemPlusJSONResponse) VisitRemove
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(404)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type RemoveMyPasskey409ApplicationProblemPlusJSONResponse struct {
-	ConflictApplicationProblemPlusJSONResponse
-}
-
-func (response RemoveMyPasskey409ApplicationProblemPlusJSONResponse) VisitRemoveMyPasskeyResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(409)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -18349,22 +18597,6 @@ func (response DisableMySmsFactor403ApplicationProblemPlusJSONResponse) VisitDis
 	return err
 }
 
-type DisableMySmsFactor409ApplicationProblemPlusJSONResponse struct {
-	ConflictApplicationProblemPlusJSONResponse
-}
-
-func (response DisableMySmsFactor409ApplicationProblemPlusJSONResponse) VisitDisableMySmsFactorResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(409)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
 type DisableMySmsFactor429ApplicationProblemPlusJSONResponse struct {
 	TooManyRequestsApplicationProblemPlusJSONResponse
 }
@@ -18584,31 +18816,15 @@ type BeginMyTotpResponseObject interface {
 	VisitBeginMyTotpResponse(w http.ResponseWriter) error
 }
 
-type BeginMyTotp201ResponseHeaders struct {
-	Location *string
-}
-
-type BeginMyTotp201JSONResponse struct {
-	Body    TotpEnrollment
-	Headers BeginMyTotp201ResponseHeaders
-}
+type BeginMyTotp201JSONResponse TotpEnrollment
 
 func (response BeginMyTotp201JSONResponse) VisitBeginMyTotpResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if response.Headers.Location != nil {
-		{
-			v, err := runtime.StyleParamWithOptions("simple", false, "Location", *response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uri-reference"})
-			if err != nil {
-				return fmt.Errorf("error styling response header Location: %w", err)
-			}
-			w.Header().Set("Location", v)
-		}
-	}
 	w.WriteHeader(201)
 	_, err := buf.WriteTo(w)
 	return err
@@ -18845,22 +19061,6 @@ func (response RemoveMyTotp404ApplicationProblemPlusJSONResponse) VisitRemoveMyT
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(404)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type RemoveMyTotp409ApplicationProblemPlusJSONResponse struct {
-	ConflictApplicationProblemPlusJSONResponse
-}
-
-func (response RemoveMyTotp409ApplicationProblemPlusJSONResponse) VisitRemoveMyTotpResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(409)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -19220,7 +19420,7 @@ type AddMyIdentifierResponseObject interface {
 	VisitAddMyIdentifierResponse(w http.ResponseWriter) error
 }
 
-type AddMyIdentifier202JSONResponse AccountIdentifier
+type AddMyIdentifier202JSONResponse IdentifierVerification
 
 func (response AddMyIdentifier202JSONResponse) VisitAddMyIdentifierResponse(w http.ResponseWriter) error {
 
@@ -19696,7 +19896,6 @@ func (response MakeMyIdentifierPrimary500ApplicationProblemPlusJSONResponse) Vis
 }
 
 type VerifyMyIdentifierRequestObject struct {
-	Idf    IdentifierIdPath `json:"idf"`
 	Params VerifyMyIdentifierParams
 	Body   *VerifyMyIdentifierJSONRequestBody
 }
@@ -19705,16 +19904,16 @@ type VerifyMyIdentifierResponseObject interface {
 	VisitVerifyMyIdentifierResponse(w http.ResponseWriter) error
 }
 
-type VerifyMyIdentifier200JSONResponse AccountIdentifier
+type VerifyMyIdentifier201JSONResponse AccountIdentifier
 
-func (response VerifyMyIdentifier200JSONResponse) VisitVerifyMyIdentifierResponse(w http.ResponseWriter) error {
+func (response VerifyMyIdentifier201JSONResponse) VisitVerifyMyIdentifierResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(200)
+	w.WriteHeader(201)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -19772,22 +19971,6 @@ func (response VerifyMyIdentifier403ApplicationProblemPlusJSONResponse) VisitVer
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(403)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type VerifyMyIdentifier404ApplicationProblemPlusJSONResponse struct {
-	NotFoundApplicationProblemPlusJSONResponse
-}
-
-func (response VerifyMyIdentifier404ApplicationProblemPlusJSONResponse) VisitVerifyMyIdentifierResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(404)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -20332,6 +20515,224 @@ func (response ListMyMemberships500ApplicationProblemPlusJSONResponse) VisitList
 	return err
 }
 
+type UpdateMyMembershipRequestObject struct {
+	Mem    MemberIdPath `json:"mem"`
+	Params UpdateMyMembershipParams
+	Body   *UpdateMyMembershipJSONRequestBody
+}
+
+type UpdateMyMembershipResponseObject interface {
+	VisitUpdateMyMembershipResponse(w http.ResponseWriter) error
+}
+
+type UpdateMyMembership200ResponseHeaders struct {
+	ETag *string
+}
+
+type UpdateMyMembership200JSONResponse struct {
+	Body    MyMembership
+	Headers UpdateMyMembership200ResponseHeaders
+}
+
+func (response UpdateMyMembership200JSONResponse) VisitUpdateMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "ETag", *response.Headers.ETag, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header ETag: %w", err)
+			}
+			w.Header().Set("ETag", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMyMembership400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateMyMembership400ApplicationProblemPlusJSONResponse) VisitUpdateMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMyMembership401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateMyMembership401ApplicationProblemPlusJSONResponse) VisitUpdateMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.WWWAuthenticate != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "WWW-Authenticate", *response.Headers.WWWAuthenticate, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header WWW-Authenticate: %w", err)
+			}
+			w.Header().Set("WWW-Authenticate", v)
+		}
+	}
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMyMembership403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateMyMembership403ApplicationProblemPlusJSONResponse) VisitUpdateMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMyMembership404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateMyMembership404ApplicationProblemPlusJSONResponse) VisitUpdateMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMyMembership409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateMyMembership409ApplicationProblemPlusJSONResponse) VisitUpdateMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMyMembership412ApplicationProblemPlusJSONResponse struct {
+	PreconditionFailedApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateMyMembership412ApplicationProblemPlusJSONResponse) VisitUpdateMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PreconditionFailedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMyMembership415ApplicationProblemPlusJSONResponse struct {
+	UnsupportedMediaTypeApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateMyMembership415ApplicationProblemPlusJSONResponse) VisitUpdateMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnsupportedMediaTypeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMyMembership422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableContentApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateMyMembership422ApplicationProblemPlusJSONResponse) VisitUpdateMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnprocessableContentApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMyMembership429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateMyMembership429ApplicationProblemPlusJSONResponse) VisitUpdateMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", *response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Retry-After: %w", err)
+			}
+			w.Header().Set("Retry-After", v)
+		}
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMyMembership500ApplicationProblemPlusJSONResponse struct {
+	InternalErrorApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateMyMembership500ApplicationProblemPlusJSONResponse) VisitUpdateMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalErrorApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListMySessionsRequestObject struct {
 }
 
@@ -20339,7 +20740,7 @@ type ListMySessionsResponseObject interface {
 	VisitListMySessionsResponse(w http.ResponseWriter) error
 }
 
-type ListMySessions200JSONResponse MyDevices
+type ListMySessions200JSONResponse MySessions
 
 func (response ListMySessions200JSONResponse) VisitListMySessionsResponse(w http.ResponseWriter) error {
 
@@ -23256,31 +23657,15 @@ type GrantPlatformAdminResponseObject interface {
 	VisitGrantPlatformAdminResponse(w http.ResponseWriter) error
 }
 
-type GrantPlatformAdmin201ResponseHeaders struct {
-	Location *string
-}
-
-type GrantPlatformAdmin201JSONResponse struct {
-	Body    PlatformAdmin
-	Headers GrantPlatformAdmin201ResponseHeaders
-}
+type GrantPlatformAdmin201JSONResponse PlatformAdmin
 
 func (response GrantPlatformAdmin201JSONResponse) VisitGrantPlatformAdminResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if response.Headers.Location != nil {
-		{
-			v, err := runtime.StyleParamWithOptions("simple", false, "Location", *response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uri-reference"})
-			if err != nil {
-				return fmt.Errorf("error styling response header Location: %w", err)
-			}
-			w.Header().Set("Location", v)
-		}
-	}
 	w.WriteHeader(201)
 	_, err := buf.WriteTo(w)
 	return err
@@ -25540,8 +25925,7 @@ type AddMemberDirectlyResponseObject interface {
 }
 
 type AddMemberDirectly201ResponseHeaders struct {
-	ETag     *string
-	Location *string
+	ETag *string
 }
 
 type AddMemberDirectly201JSONResponse struct {
@@ -25563,15 +25947,6 @@ func (response AddMemberDirectly201JSONResponse) VisitAddMemberDirectlyResponse(
 				return fmt.Errorf("error styling response header ETag: %w", err)
 			}
 			w.Header().Set("ETag", v)
-		}
-	}
-	if response.Headers.Location != nil {
-		{
-			v, err := runtime.StyleParamWithOptions("simple", false, "Location", *response.Headers.Location, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uri-reference"})
-			if err != nil {
-				return fmt.Errorf("error styling response header Location: %w", err)
-			}
-			w.Header().Set("Location", v)
 		}
 	}
 	w.WriteHeader(201)
@@ -28437,10 +28812,10 @@ type StrictServerInterface interface {
 	// UpdateAttributeDefinition Update a Tenant Attribute definition
 	// (PATCH /api/v1/attribute-definitions/{atr})
 	UpdateAttributeDefinition(ctx context.Context, request UpdateAttributeDefinitionRequestObject) (UpdateAttributeDefinitionResponseObject, error)
-	// ListAuditEvents List audit records
+	// ListAuditEvents List audit events
 	// (GET /api/v1/audit-events)
 	ListAuditEvents(ctx context.Context, request ListAuditEventsRequestObject) (ListAuditEventsResponseObject, error)
-	// ExportAuditEvents Export audit records
+	// ExportAuditEvents Export audit events
 	// (GET /api/v1/audit-events:export)
 	ExportAuditEvents(ctx context.Context, request ExportAuditEventsRequestObject) (ExportAuditEventsResponseObject, error)
 	// GetBranding Get the branding
@@ -28563,7 +28938,7 @@ type StrictServerInterface interface {
 	// ListMyIdentifiers List your Identifiers
 	// (GET /api/v1/me/identifiers)
 	ListMyIdentifiers(ctx context.Context, request ListMyIdentifiersRequestObject) (ListMyIdentifiersResponseObject, error)
-	// AddMyIdentifier Add an Identifier
+	// AddMyIdentifier Start adding an Identifier
 	// (POST /api/v1/me/identifiers)
 	AddMyIdentifier(ctx context.Context, request AddMyIdentifierRequestObject) (AddMyIdentifierResponseObject, error)
 	// RemoveMyIdentifier Remove an Identifier
@@ -28572,8 +28947,8 @@ type StrictServerInterface interface {
 	// MakeMyIdentifierPrimary Make an Identifier the primary one of its kind
 	// (POST /api/v1/me/identifiers/{idf}:make-primary)
 	MakeMyIdentifierPrimary(ctx context.Context, request MakeMyIdentifierPrimaryRequestObject) (MakeMyIdentifierPrimaryResponseObject, error)
-	// VerifyMyIdentifier Verify an Identifier with the code
-	// (POST /api/v1/me/identifiers/{idf}:verify)
+	// VerifyMyIdentifier Add the Identifier with the code
+	// (POST /api/v1/me/identifiers:verify)
 	VerifyMyIdentifier(ctx context.Context, request VerifyMyIdentifierRequestObject) (VerifyMyIdentifierResponseObject, error)
 	// AcceptMyInvitation Accept an Invitation
 	// (POST /api/v1/me/invitations/{inv}:accept)
@@ -28584,10 +28959,13 @@ type StrictServerInterface interface {
 	// ListMyMemberships List your Memberships
 	// (GET /api/v1/me/memberships)
 	ListMyMemberships(ctx context.Context, request ListMyMembershipsRequestObject) (ListMyMembershipsResponseObject, error)
-	// ListMySessions List your devices
+	// UpdateMyMembership Change your Tenant Attributes
+	// (PATCH /api/v1/me/memberships/{mem})
+	UpdateMyMembership(ctx context.Context, request UpdateMyMembershipRequestObject) (UpdateMyMembershipResponseObject, error)
+	// ListMySessions List your IAM Sessions
 	// (GET /api/v1/me/sessions)
 	ListMySessions(ctx context.Context, request ListMySessionsRequestObject) (ListMySessionsResponseObject, error)
-	// EndMySession Sign out a device
+	// EndMySession End an IAM Session
 	// (DELETE /api/v1/me/sessions/{ses})
 	EndMySession(ctx context.Context, request EndMySessionRequestObject) (EndMySessionResponseObject, error)
 	// DeleteMe Delete your Account
@@ -28647,7 +29025,7 @@ type StrictServerInterface interface {
 	// RevokePlatformAdmin Remove a Platform Admin
 	// (DELETE /api/v1/platform/admins/{acc})
 	RevokePlatformAdmin(ctx context.Context, request RevokePlatformAdminRequestObject) (RevokePlatformAdminResponseObject, error)
-	// ListAllAuditEvents List audit records of every Tenant
+	// ListAllAuditEvents List audit events of every Tenant
 	// (GET /api/v1/platform/audit-events)
 	ListAllAuditEvents(ctx context.Context, request ListAllAuditEventsRequestObject) (ListAllAuditEventsResponseObject, error)
 	// ListPlatformClients List Platform Clients
@@ -28707,7 +29085,7 @@ type StrictServerInterface interface {
 	// ReplaceTemplate Replace a message template
 	// (PUT /api/v1/templates/{kind}/{channel}/{locale})
 	ReplaceTemplate(ctx context.Context, request ReplaceTemplateRequestObject) (ReplaceTemplateResponseObject, error)
-	// CreateUser Create or invite a user
+	// CreateUser Create or invite a Member
 	// (POST /api/v1/users)
 	CreateUser(ctx context.Context, request CreateUserRequestObject) (CreateUserResponseObject, error)
 	// ListWebhooks List webhook endpoints
@@ -30244,10 +30622,9 @@ func (sh *strictHandler) MakeMyIdentifierPrimary(w http.ResponseWriter, r *http.
 }
 
 // VerifyMyIdentifier operation middleware
-func (sh *strictHandler) VerifyMyIdentifier(w http.ResponseWriter, r *http.Request, idf IdentifierIdPath, params VerifyMyIdentifierParams) {
+func (sh *strictHandler) VerifyMyIdentifier(w http.ResponseWriter, r *http.Request, params VerifyMyIdentifierParams) {
 	var request VerifyMyIdentifierRequestObject
 
-	request.Idf = idf
 	request.Params = params
 
 	var body VerifyMyIdentifierJSONRequestBody
@@ -30348,6 +30725,40 @@ func (sh *strictHandler) ListMyMemberships(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListMyMembershipsResponseObject); ok {
 		if err := validResponse.VisitListMyMembershipsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateMyMembership operation middleware
+func (sh *strictHandler) UpdateMyMembership(w http.ResponseWriter, r *http.Request, mem MemberIdPath, params UpdateMyMembershipParams) {
+	var request UpdateMyMembershipRequestObject
+
+	request.Mem = mem
+	request.Params = params
+
+	var body UpdateMyMembershipJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpdateMyMembership(ctx, request.(UpdateMyMembershipRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateMyMembership")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateMyMembershipResponseObject); ok {
+		if err := validResponse.VisitUpdateMyMembershipResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

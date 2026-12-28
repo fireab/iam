@@ -52,6 +52,10 @@ func isMe(op spectest.Operation) bool {
 	return ok && (rest == "" || rest[0] == '/' || rest[0] == ':')
 }
 
+func schemas(doc spectest.Object) spectest.Object {
+	return doc["components"].(spectest.Object)["schemas"].(spectest.Object)
+}
+
 // refs are the names of the shared components a list of $refs points to.
 func refs(list any) []string {
 	var out []string
@@ -67,7 +71,7 @@ func refs(list any) []string {
 // tenant_id rule, the shared headers and errors, and examples.
 func TestSpecRules(t *testing.T) {
 	doc, ops := managementOps(t)
-	problem := doc["components"].(spectest.Object)["schemas"].(spectest.Object)["Problem"].(spectest.Object)
+	problem := schemas(doc)["Problem"].(spectest.Object)
 	codes := map[string]bool{}
 	for _, m := range tableCode.FindAllStringSubmatch(problem["description"].(string), -1) {
 		codes[m[1]+" "+m[2]] = true
@@ -188,10 +192,79 @@ func checkSuccess(t *testing.T, code string, r spectest.Object, paginated bool) 
 	}
 }
 
+// TestSpecScopes: the scopes a Service Client can be given are the ones the
+// operations use.
+func TestSpecScopes(t *testing.T) {
+	doc, ops := managementOps(t)
+	used := map[string]bool{}
+	for _, op := range ops {
+		for _, a := range op.Object["security"].([]any) {
+			scopes, _ := a.(spectest.Object)["managementToken"].([]any)
+			for _, s := range scopes {
+				used[s.(string)] = true
+			}
+		}
+	}
+	var enum []string
+	for _, s := range schemas(doc)["TenantScope"].(spectest.Object)["enum"].([]any) {
+		enum = append(enum, s.(string))
+	}
+	if !slices.Equal(enum, tenantScopes) {
+		t.Errorf("TenantScope = %v, want %v", enum, tenantScopes)
+	}
+	for _, s := range slices.Concat(tenantScopes, platformScopes) {
+		if !used[s] {
+			t.Errorf("no operation needs %s", s)
+		}
+	}
+}
+
+// TestSpecErrorCodes: every code in the table of Problem is one an operation,
+// a parameter or a shared response names.
+func TestSpecErrorCodes(t *testing.T) {
+	doc, _ := managementOps(t)
+	problem := schemas(doc)["Problem"].(spectest.Object)
+	table := tableCode.FindAllStringSubmatch(problem["description"].(string), -1)
+	if len(table) < 20 {
+		t.Fatalf("read only %d codes from the table of Problem", len(table))
+	}
+	delete(problem, "description")
+	rest, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range table {
+		if !regexp.MustCompile(`([0-9]{3} |/errors/)` + m[2] + `\b`).Match(rest) {
+			t.Errorf("nothing answers %s %s", m[1], m[2])
+		}
+	}
+}
+
+// TestSpecRequestBodiesAreClosed: an unknown member is refused, so every
+// request schema says so (docs/07 §2).
+func TestSpecRequestBodiesAreClosed(t *testing.T) {
+	doc, ops := managementOps(t)
+	for _, op := range ops {
+		body, _ := op.Object["requestBody"].(spectest.Object)
+		if body == nil {
+			continue
+		}
+		content, _ := body["content"].(spectest.Object)["application/json"].(spectest.Object)
+		if content == nil {
+			continue // an image
+		}
+		ref := content["schema"].(spectest.Object)["$ref"].(string)
+		s := schemas(doc)[ref[strings.LastIndex(ref, "/")+1:]].(spectest.Object)
+		if s["additionalProperties"] != false && s["unevaluatedProperties"] != false {
+			t.Errorf("%s %s takes %s, which is open to unknown members", op.Method, op.Path, ref)
+		}
+	}
+}
+
 // TestSpecPages: every list shares the Page schema.
 func TestSpecPages(t *testing.T) {
 	doc, _ := managementOps(t)
-	for name, s := range doc["components"].(spectest.Object)["schemas"].(spectest.Object) {
+	for name, s := range schemas(doc) {
 		if !strings.HasSuffix(name, "Page") || name == "Page" {
 			continue
 		}
@@ -220,7 +293,8 @@ func TestSpecPolicyMatchesSchema(t *testing.T) {
 		}
 		delete(want, "$schema")
 		delete(want, "$id")
-		spec, err := json.Marshal(doc["components"].(spectest.Object)["schemas"].(spectest.Object)[component])
+		delete(want, "description") // about the code, not for API callers
+		spec, err := json.Marshal(schemas(doc)[component])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -229,6 +303,7 @@ func TestSpecPolicyMatchesSchema(t *testing.T) {
 		}
 		delete(got, "x-go-type")
 		delete(got, "x-go-type-import")
+		delete(got, "description")
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s in api/openapi.yaml differs from internal/policy/schema/%s", component, file)
 		}

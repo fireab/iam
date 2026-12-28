@@ -18,6 +18,9 @@ func TestSpecMatchesRoutes(t *testing.T) {
 	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 	_, ops := spectest.Load(t, "../../api/oidc.yaml")
+	if len(ops) < 20 {
+		t.Fatalf("only %d operations in api/oidc.yaml", len(ops))
+	}
 	for _, op := range ops {
 		req, _ := http.NewRequest(op.Method, o.server.URL+op.Path, strings.NewReader(url.Values{}.Encode()))
 		if op.Method == http.MethodPost {
