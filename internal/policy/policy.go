@@ -84,7 +84,17 @@ type Reauth struct {
 	MaxAge *Duration `json:"max_age,omitempty"` // nil: no limit
 }
 
-// Onboarding rules for adding users (M5).
+// The Onboarding Methods.
+const (
+	OnboardEmailLink    = "email_link"
+	OnboardSMSCode      = "sms_code"
+	OnboardTempPassword = "temp_password"
+)
+
+// OnboardingMethods are all of them.
+var OnboardingMethods = []string{OnboardEmailLink, OnboardSMSCode, OnboardTempPassword}
+
+// Onboarding rules for adding users (docs/04 F7).
 type Onboarding struct {
 	AllowedMethods    []string  `json:"allowed_methods,omitempty"`
 	DefaultMethod     *string   `json:"default_method,omitempty"`
@@ -120,7 +130,7 @@ var (
 	mfaFactors       = []string{"totp", "passkey", "sms"}
 	mfaLevels        = []MFALevel{MFANone, MFAAny, MFAPhishingResistant}
 	onLimitValues    = []string{OnLimitEvictOldest, OnLimitDenyNew}
-	onboardingMethod = []string{"email_link", "sms_code"}
+	onboardingMethod = OnboardingMethods
 )
 
 // What happens when an Account reaches session.max_active (F11). deny_new
@@ -199,7 +209,7 @@ func Defaults() Policy {
 		Tokens: &Tokens{AccessTokenTTL: dur(10 * time.Minute), RefreshTokenLifetime: dur(720 * time.Hour),
 			RefreshTokenIdle: dur(168 * time.Hour)},
 		Reauth: &Reauth{},
-		Onboarding: &Onboarding{AllowedMethods: []string{"email_link", "sms_code"}, DefaultMethod: ptr("email_link"),
+		Onboarding: &Onboarding{AllowedMethods: []string{OnboardEmailLink, OnboardSMSCode}, DefaultMethod: ptr(OnboardEmailLink),
 			LinkTTL: dur(72 * time.Hour), ResendLimitPerDay: ptr(3)},
 		SMS:      &SMS{AllowedCountries: []string{"ET"}, DailyBudget: ptr(500)},
 		Branding: &Branding{},

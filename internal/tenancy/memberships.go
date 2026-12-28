@@ -70,8 +70,8 @@ type NewMembership struct {
 }
 
 // AddMember creates a Membership in tx, which must be scoped to the Tenant
-// (InTenantTx) or the platform, and writes membership.created to the audit
-// log and the outbox. It returns ErrAlreadyMember, leaving tx usable, if
+// (InTenantTx) or the platform, and writes membership.created, or
+// membership.invited while it is pending, to the audit log and the outbox. It returns ErrAlreadyMember, leaving tx usable, if
 // the Account is one already, and the errors of Attributes for its values.
 func AddMember(ctx context.Context, tx pgx.Tx, in NewMembership, by audit.Actor) (Membership, error) {
 	if in.Status == "" {
@@ -104,8 +104,15 @@ func AddMember(ctx context.Context, tx pgx.Tx, in NewMembership, by audit.Actor)
 	if err != nil {
 		return Membership{}, err
 	}
+	action, payload := "membership.created", map[string]any{"membership_id": m.ID, "account_id": m.AccountID, "status": m.Status}
+	if m.Status == MembershipPending {
+		// Without the Account: the same one twice would tell the Tenant that
+		// it existed before (docs/07 §3).
+		action = "membership.invited"
+		delete(payload, "account_id")
+	}
 	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
-		TenantID: &m.TenantID, Action: "membership.created", TargetType: "membership", TargetID: &m.ID,
+		TenantID: &m.TenantID, Action: action, TargetType: "membership", TargetID: &m.ID,
 		SubjectAccountID: &m.AccountID, Result: audit.Success,
 		Details: map[string]any{
 			"status": string(m.Status), "added_via": string(m.AddedVia),
@@ -114,9 +121,7 @@ func AddMember(ctx context.Context, tx pgx.Tx, in NewMembership, by audit.Actor)
 	}); err != nil {
 		return Membership{}, fmt.Errorf("tenancy: %w", err)
 	}
-	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &m.TenantID, Type: "membership.created", Payload: map[string]any{
-		"membership_id": m.ID, "account_id": m.AccountID, "status": m.Status,
-	}}); err != nil {
+	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &m.TenantID, Type: action, Payload: payload}); err != nil {
 		return Membership{}, fmt.Errorf("tenancy: %w", err)
 	}
 	return m, nil

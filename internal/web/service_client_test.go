@@ -28,6 +28,7 @@ import (
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/isolation/isolationtest"
 	"github.com/fireab/iam/internal/oidcprovider"
+	"github.com/fireab/iam/internal/onboarding"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/tenancy"
 	"github.com/fireab/iam/internal/token"
@@ -173,7 +174,10 @@ func (e *env) api(t *testing.T) http.Handler {
 		op.Served = true
 		ops[name] = op
 	}
-	h, err := httpapi.NewHandler(httpapi.Config{Issuer: e.srv.URL, Verify: e.provider.VerifyServiceToken, Operations: ops, Server: memberAPI{pool: e.d.Pool}})
+	h, err := httpapi.NewHandler(httpapi.Config{Issuer: e.srv.URL, Verify: e.provider.VerifyServiceToken, Operations: ops,
+		Server:      memberAPI{StrictServerInterface: &httpapi.Server{Onboarding: onboarding.New(e.d.Pool, e.passwords, e.contact.Sends)}, pool: e.d.Pool},
+		Idempotency: httpapi.NewIdempotency(e.d.Pool, e.keyring),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

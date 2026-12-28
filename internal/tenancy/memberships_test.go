@@ -245,11 +245,11 @@ func TestAddMemberDuplicateAndPolicyRow(t *testing.T) {
 			t.Errorf("tenant A has %d policy rows, want 1", policies)
 		}
 		var audited int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action = 'membership.created' AND tenant_id = $1`, w.a.ID).Scan(&audited); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action IN ('membership.created', 'membership.invited') AND tenant_id = $1`, w.a.ID).Scan(&audited); err != nil {
 			return err
 		}
 		if audited != 2 {
-			t.Errorf("%d membership.created audit events in A, want 2", audited)
+			t.Errorf("%d audit events for new members in A, want 2", audited)
 		}
 		return nil
 	})

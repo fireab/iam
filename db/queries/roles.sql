@@ -23,6 +23,18 @@ SELECT r.id, r.name, c.client_id
 FROM roles r JOIN clients c ON c.id = r.client_id
 WHERE r.id = @id AND (r.tenant_id IS NULL OR r.tenant_id = @tenant_id::uuid);
 
+-- name: FindTenantRoles :many
+-- The Roles a Tenant can give, by ID or by name: its own Clients' and those
+-- of the Platform Clients it has enabled.
+SELECT r.id, r.name, c.client_id
+FROM roles r
+JOIN clients c ON c.id = r.client_id AND c.enabled
+WHERE (r.id = sqlc.narg(id)::uuid OR r.name = sqlc.narg(name)::text)
+  AND (r.tenant_id = @tenant_id::uuid
+       OR (r.tenant_id IS NULL AND EXISTS (
+             SELECT 1 FROM tenant_client_enablements e
+             WHERE e.client_id = c.id AND e.tenant_id = @tenant_id::uuid AND e.enabled)));
+
 -- name: ListClientRoles :many
 -- A Client's Roles as seen from the Tenant.
 SELECT r.id, r.name, r.description,
@@ -49,7 +61,7 @@ ON CONFLICT DO NOTHING;
 
 -- name: LockMembershipAccount :one
 -- Locked against removal until the assignment is written.
-SELECT account_id FROM memberships WHERE id = @id AND tenant_id = @tenant_id FOR KEY SHARE;
+SELECT account_id, status FROM memberships WHERE id = @id AND tenant_id = @tenant_id FOR KEY SHARE;
 
 -- name: AssignRole :execrows
 -- No row when the Membership holds the Role already.

@@ -76,6 +76,9 @@ type NewAccount struct {
 	Email       string // required unless Phone is set; normalised by CreateAccount
 	Phone       string // in international form; used when Email is empty
 	DisplayName string
+	GivenName   string
+	FamilyName  string
+	PictureURL  string
 	Locale      string // default "en"
 	Status      Status // default pending
 }
@@ -103,7 +106,8 @@ func CreateAccount(ctx context.Context, tx pgx.Tx, in NewAccount, by audit.Actor
 	q := dbgen.New(tx)
 	row, err := q.InsertAccount(ctx, dbgen.InsertAccountParams{
 		ID: newID(), Status: in.Status, Locale: in.Locale,
-		DisplayName: pgtype.Text{String: in.DisplayName, Valid: in.DisplayName != ""},
+		DisplayName: text(in.DisplayName), GivenName: text(in.GivenName), FamilyName: text(in.FamilyName),
+		PictureUrl: text(in.PictureURL),
 	})
 	if err != nil {
 		return Account{}, Identifier{}, fmt.Errorf("identity: insert account: %w", err)
@@ -352,6 +356,8 @@ func dbErr(op string, err error) error {
 	}
 	return fmt.Errorf("identity: %s: %w", op, err)
 }
+
+func text(s string) pgtype.Text { return pgtype.Text{String: s, Valid: s != ""} }
 
 func newID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
 

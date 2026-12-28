@@ -85,6 +85,11 @@ var cases = map[string]tableCase{
 			INSERT INTO memberships (id, tenant_id, account_id, added_via) SELECT $2, $3, a.id, 'seed' FROM a`,
 			[]any{uuid.New(), uuid.New(), t.id}
 	}},
+	"invitations": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		// One is open per Membership: a closed one.
+		return `INSERT INTO invitations (id, tenant_id, membership_id, channel, onboarding_method, identifier, status, expires_at)
+			VALUES ($1, $2, $3, 'email', 'email_link', 'x@example.com', 'revoked', now())`, []any{uuid.New(), t.id, t.membership}
+	}},
 	"tenant_client_enablements": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
 		return `INSERT INTO tenant_client_enablements (tenant_id, client_id) VALUES ($1, $2)
 			ON CONFLICT (tenant_id, client_id) DO UPDATE SET enabled = true`, []any{t.id, t.client}

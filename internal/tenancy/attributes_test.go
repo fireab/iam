@@ -169,9 +169,9 @@ func TestNewMemberNeedsRequiredAttributes(t *testing.T) {
 	}); !errors.Is(err, tenancy.ErrAlreadyMember) {
 		t.Errorf("adding a member again: err = %v, want ErrAlreadyMember", err)
 	}
-	if n := w.countRows(t, `SELECT count(*) FROM audit_events WHERE action = 'membership.created' AND target_id = $1
+	if n := w.countRows(t, `SELECT count(*) FROM audit_events WHERE action = 'membership.invited' AND target_id = $1
 		AND details->'attributes' = '["active_farmer", "employee_id", "hectares", "joined_on"]'`, m.ID); n != 1 {
-		t.Errorf("%d membership.created events with the attribute keys, want 1", n)
+		t.Errorf("%d membership.invited events with the attribute keys, want 1", n)
 	}
 	if err := w.update(w.a, m.ID, tenancy.Attributes{"employee_id": nil}); !errors.Is(err, tenancy.ErrMissingAttribute) {
 		t.Errorf("removing a required attribute: err = %v", err)

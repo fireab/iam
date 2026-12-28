@@ -138,7 +138,7 @@ func (s *Service) Send(ctx context.Context, to To, c Origin) error {
 	if err != nil {
 		return err
 	}
-	if err := s.deliver(ctx, to, c, notify.KindCode, notify.CodeData{Code: code, Minutes: int(s.otps.TTL(redis.OTPLogin).Minutes())}); err != nil {
+	if err := s.deliver(ctx, to, c, notify.KindCode, fixed(notify.CodeData{Code: code, Minutes: int(s.otps.TTL(redis.OTPLogin).Minutes())})); err != nil {
 		// Not sent: the user must not be told to look for it. Counted all
 		// the same, so failing sends cannot be repeated without end.
 		if werr := s.otps.Withdraw(context.WithoutCancel(ctx), redis.OTPLogin, to.subject()); werr != nil {
@@ -155,7 +155,20 @@ func (s *Service) Message(ctx context.Context, to To, c Origin, kind notify.Kind
 	if err := s.reachable(to, c); err != nil {
 		return err
 	}
+	return s.deliver(ctx, to, c, kind, fixed(data))
+}
+
+// MessageWith is Message with data made only once the limits let the message
+// leave: for a link whose making ends the one sent before.
+func (s *Service) MessageWith(ctx context.Context, to To, c Origin, kind notify.Kind, data func(context.Context) (any, error)) error {
+	if err := s.reachable(to, c); err != nil {
+		return err
+	}
 	return s.deliver(ctx, to, c, kind, data)
+}
+
+func fixed(data any) func(context.Context) (any, error) {
+	return func(context.Context) (any, error) { return data, nil }
 }
 
 // reachable reports, before anything is spent, whether the IAM and the
@@ -201,13 +214,17 @@ func (s *Service) Payer(ctx context.Context, to To, c Origin) (Origin, error) {
 
 // deliver renders the message and hands it to the provider, an SMS only
 // once admitted.
-func (s *Service) deliver(ctx context.Context, to To, c Origin, kind notify.Kind, data any) error {
+func (s *Service) deliver(ctx context.Context, to To, c Origin, kind notify.Kind, data func(context.Context) (any, error)) error {
 	if to.Kind != identity.KindPhone {
 		// Not to flood other people's mailboxes from one Account.
 		if err := s.allow(ctx, redis.RateLimitIdentifier, "email_"+string(kind), to.AccountID.String(), s.limits.PerNumber); err != nil {
 			return err
 		}
-		subject, body, err := s.text(ctx, c, kind, notify.ChannelEmail, data)
+		d, err := data(ctx)
+		if err != nil {
+			return err
+		}
+		subject, body, err := s.text(ctx, c, kind, notify.ChannelEmail, d)
 		if err != nil {
 			return err
 		}
@@ -217,11 +234,15 @@ func (s *Service) deliver(ctx context.Context, to To, c Origin, kind notify.Kind
 		return nil
 	}
 	country := identity.PhoneCountry(to.Value)
-	_, body, err := s.text(ctx, c, kind, notify.ChannelSMS, data)
+	if err := s.admit(ctx, to, country, c, kind); err != nil {
+		return err
+	}
+	d, err := data(ctx)
 	if err != nil {
 		return err
 	}
-	if err := s.admit(ctx, to, country, c, kind); err != nil {
+	_, body, err := s.text(ctx, c, kind, notify.ChannelSMS, d)
+	if err != nil {
 		return err
 	}
 	if err := s.notifier.SMS.SendSMS(ctx, notify.SMS{To: to.Value, Text: body}); err != nil {

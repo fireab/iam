@@ -19,12 +19,15 @@ type Querier interface {
 	AddVerifiedIdentifier(ctx context.Context, arg AddVerifiedIdentifierParams) (IamSession, error)
 	// Takes an advisory lock for the rest of the transaction (keys: db/locks.go).
 	AdvisoryXactLock(ctx context.Context, arg AdvisoryXactLockParams) error
+	AnswerIdempotencyKey(ctx context.Context, arg AnswerIdempotencyKeyParams) error
 	// No row when the Membership holds the Role already.
 	AssignRole(ctx context.Context, arg AssignRoleParams) (int64, error)
 	// Whether a Membership of the Tenant has a value for the key.
 	AttributeInUse(ctx context.Context, arg AttributeInUseParams) (bool, error)
 	// Whether a Membership of the Tenant has one of these values for the key.
 	AttributeValueInUse(ctx context.Context, arg AttributeValueInUseParams) (bool, error)
+	// Affects a row for the one request that may run: the key is new, or expired.
+	ClaimIdempotencyKey(ctx context.Context, arg ClaimIdempotencyKeyParams) (int64, error)
 	// Due, undelivered events, locked for this transaction. SKIP LOCKED lets
 	// several workers claim disjoint batches.
 	ClaimOutboxEvents(ctx context.Context, batchSize int32) ([]ClaimOutboxEventsRow, error)
@@ -72,6 +75,9 @@ type Querier interface {
 	// token hashes so the cache entries can be deleted.
 	EndSessions(ctx context.Context, arg EndSessionsParams) ([]EndSessionsRow, error)
 	EnsureAuditPartitions(ctx context.Context, monthsAhead int32) error
+	// The Roles a Tenant can give, by ID or by name: its own Clients' and those
+	// of the Platform Clients it has enabled.
+	FindTenantRoles(ctx context.Context, arg FindTenantRolesParams) ([]FindTenantRolesRow, error)
 	GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
 	GetActiveSession(ctx context.Context, id uuid.UUID) (IamSession, error)
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash []byte) (IamSession, error)
@@ -87,8 +93,11 @@ type Querier interface {
 	// The cheap lookup in front of the Redis cache.
 	GetClientVersion(ctx context.Context, clientID string) (int64, error)
 	GetConsent(ctx context.Context, arg GetConsentParams) ([]string, error)
+	GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyParams) (IdempotencyKey, error)
 	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
+	// An open Invitation with what its message needs; no row once it is closed.
+	GetInvitationToSend(ctx context.Context, arg GetInvitationToSendParams) (GetInvitationToSendRow, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
 	GetNotificationTemplate(ctx context.Context, arg GetNotificationTemplateParams) (GetNotificationTemplateRow, error)
 	GetPasswordCredential(ctx context.Context, accountID uuid.UUID) (PasswordCredential, error)
@@ -145,6 +154,7 @@ type Querier interface {
 	InsertClientRedirectURI(ctx context.Context, arg InsertClientRedirectURIParams) error
 	InsertClientSecret(ctx context.Context, arg InsertClientSecretParams) error
 	InsertIdentifier(ctx context.Context, arg InsertIdentifierParams) (AccountIdentifier, error)
+	InsertInvitation(ctx context.Context, arg InsertInvitationParams) (Invitation, error)
 	// No row when the Account is already a Member (the transaction stays usable).
 	InsertMembership(ctx context.Context, arg InsertMembershipParams) (Membership, error)
 	InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) error
@@ -236,7 +246,7 @@ type Querier interface {
 	// Membership is gone.
 	LockMembership(ctx context.Context, arg LockMembershipParams) (uuid.UUID, error)
 	// Locked against removal until the assignment is written.
-	LockMembershipAccount(ctx context.Context, arg LockMembershipAccountParams) (uuid.UUID, error)
+	LockMembershipAccount(ctx context.Context, arg LockMembershipAccountParams) (LockMembershipAccountRow, error)
 	LockMembershipByID(ctx context.Context, arg LockMembershipByIDParams) (Membership, error)
 	// By the authenticator's ID; locked, so parallel uses compare their
 	// counters one after the other.
@@ -252,6 +262,7 @@ type Querier interface {
 	// Sets verified_at once. No row comes back if it was already verified (or
 	// does not exist), so exactly one caller records the verification.
 	MarkIdentifierVerified(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
+	MarkInvitationSent(ctx context.Context, arg MarkInvitationSentParams) error
 	MarkOutboxFailed(ctx context.Context, arg MarkOutboxFailedParams) error
 	MarkOutboxProcessed(ctx context.Context, id uuid.UUID) error
 	MarkRecoveryCodeUsed(ctx context.Context, id uuid.UUID) (int64, error)
@@ -260,6 +271,7 @@ type Querier interface {
 	OutboxLagSeconds(ctx context.Context) (float64, error)
 	// Makes the oldest announced key active (used when no key is active).
 	PromoteNextSigningKey(ctx context.Context) (string, error)
+	PurgeIdempotencyKeys(ctx context.Context) (int64, error)
 	// Retention (docs/05 §5): processed events after the first age, dead-lettered
 	// events after the second.
 	PurgeProcessedOutbox(ctx context.Context, arg PurgeProcessedOutboxParams) (int64, error)
@@ -274,6 +286,8 @@ type Querier interface {
 	// Replaces the hash with one made under new parameters, only if the
 	// password was not changed in between.
 	RehashPasswordCredential(ctx context.Context, arg RehashPasswordCredentialParams) (int64, error)
+	// After a failure on our side: a retry runs again.
+	ReleaseIdempotencyKey(ctx context.Context, arg ReleaseIdempotencyKeyParams) error
 	// Puts a dead-lettered event back in the queue (03 §9: "can be replayed").
 	ReplayOutboxEvent(ctx context.Context, id uuid.UUID) (int64, error)
 	// Counts one SMS against the Tenant's budget for the UTC day, atomically.
@@ -303,6 +317,8 @@ type Querier interface {
 	RevokeTenantClientGrants(ctx context.Context, arg RevokeTenantClientGrantsParams) ([]RevokeTenantClientGrantsRow, error)
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
+	// A new link; the earlier one stops working.
+	SetInvitationToken(ctx context.Context, arg SetInvitationTokenParams) (int64, error)
 	SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantParams) error
 	SetMembershipAttributes(ctx context.Context, arg SetMembershipAttributesParams) (Membership, error)
 	// No row when there is no Membership or it already has the status.

@@ -140,6 +140,8 @@ type ServiceCaller struct {
 	ClientID string
 	TenantID uuid.UUID
 	Scopes   []string
+	// OnboardingMethods it may use; nil: all of the Tenant Policy's.
+	OnboardingMethods []string
 }
 
 // ErrTokenRefused means the bearer token is not one the Management API takes.
@@ -186,5 +188,7 @@ func (p *Provider) VerifyServiceToken(ctx context.Context, raw string) (ServiceC
 		return ServiceCaller{}, refused(errors.New("tenant not active"))
 	}
 	scopes := slices.DeleteFunc(strings.Fields(t.Scope), func(sc string) bool { return !slices.Contains(c.Service.APIScopes, sc) })
-	return ServiceCaller{ID: c.ID, ClientID: c.ClientID, TenantID: tenantID, Scopes: scopes}, nil
+	return ServiceCaller{
+		ID: c.ID, ClientID: c.ClientID, TenantID: tenantID, Scopes: scopes, OnboardingMethods: c.Service.OnboardingMethods,
+	}, nil
 }

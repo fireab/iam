@@ -234,7 +234,7 @@ CREATE TABLE tenant_attribute_defs (            -- 00023, 123ru7v3cjf
 -- would no longer fit (another type, a removed enum value in use), and so is
 -- deleting one. Remove or change the values first.
 -- Audited: attribute.defined, attribute.changed, attribute.deleted (not
--- webhooks); membership.created lists the keys set, membership.updated (also a
+-- webhooks); membership.invited or membership.created lists the keys set, membership.updated (also a
 -- webhook) the changed keys: never the values, which are personal data.
 
 CREATE TYPE invitation_status AS ENUM ('pending','accepted','declined','expired','revoked');
@@ -242,15 +242,19 @@ CREATE TYPE invitation_status AS ENUM ('pending','accepted','declined','expired'
 CREATE TABLE invitations (
   id             uuid PRIMARY KEY,
   tenant_id      uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  membership_id  uuid NOT NULL REFERENCES memberships(id) ON DELETE CASCADE,
-  token_hash     bytea NOT NULL UNIQUE,
+  membership_id  uuid NOT NULL,            -- FK (membership_id, tenant_id) → memberships
+  token_hash     bytea UNIQUE,             -- SHA-256; NULL until sent, new at every send
   channel        text NOT NULL,            -- 'email' | 'sms'
-  onboarding_method text NOT NULL,         -- email_link | sms_code | temp_password
+  onboarding_method text NOT NULL,         -- email_link | sms_code | temp_password; fits the channel (CHECK)
+  identifier     text NOT NULL,            -- as the request gave it, normalised; the message goes here
+  profile        jsonb NOT NULL DEFAULT '{}', -- as the request gave it: what the Tenant sees until acceptance
   status         invitation_status NOT NULL DEFAULT 'pending',
   expires_at     timestamptz NOT NULL,
-  invited_by     uuid,
+  last_sent_at   timestamptz,
+  invited_by     uuid,                     -- Account or Client
   created_at     timestamptz NOT NULL DEFAULT now()
 );
+-- One open Invitation per Membership: UNIQUE (membership_id) WHERE status = 'pending'.
 ```
 
 ### 2.3 Clients, Roles, Permissions, Claims
@@ -628,7 +632,7 @@ CREATE TABLE webhook_deliveries (
 CREATE TABLE notification_templates (
   id         uuid PRIMARY KEY,
   tenant_id  uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,   -- platform defaults are files in the binary
-  kind       text NOT NULL,             -- code | reset | notice.<security notice> (later: invitation | activation)
+  kind       text NOT NULL,             -- code | reset | invitation | notice.<security notice>
   channel    text NOT NULL CHECK (channel IN ('email', 'sms')),
   locale     text NOT NULL,             -- en | am
   subject    text,                      -- email only
@@ -653,13 +657,13 @@ CREATE TABLE assets (                    -- tenant logos
 );
 
 CREATE TABLE idempotency_keys (           -- docs/07 §1
-  caller       text NOT NULL,             -- client:<uuid> | account:<uuid> (consoles and /me)
+  caller       text NOT NULL,             -- client:<uuid> (later: account:<uuid>, consoles and /me)
   key          text NOT NULL,
-  request_hash bytea NOT NULL,
+  request_mac  bytea NOT NULL,            -- HMAC of method, path, query and body: a body may hold a temporary password
   status_code  int,                       -- NULL while the first request is running
   response_enc bytea,                     -- envelope-encrypted: an answer may show a secret once
-  key_version  int,
-  expires_at   timestamptz NOT NULL,      -- 24 h
+  key_version  int NOT NULL,              -- of request_mac and response_enc
+  expires_at   timestamptz NOT NULL,      -- 1 min while it runs (a crash frees the key), then 24 h
   PRIMARY KEY (caller, key)
 );
 ```
@@ -703,7 +707,7 @@ Membership from it (`iam seed` adds the dev ones). The application sets both wit
 `set_config(..., true)` (parameterised `SET LOCAL`) through
 `db.Pool.InTenantTx`, `InAccountTx` and `InPlatformTx`.
 
-- `account` scope (account portal, login) is limited in the app layer to rows of the signed-in Account.
+- `account` scope (account portal, login) is limited in the app layer to rows of the signed-in Account. Two exceptions (123ru7v3k7d): `db.WithinAccountScope` lifts one step of a Tenant's request into it, in a savepoint, to write a new Account and its events, which no Tenant owns; and the `idempotency_keys` table, which has no Tenant, is reached in it.
 - `platform` scope is set only by the Platform console / worker code paths, which are audited, and for reads of global configuration that no Tenant owns on the protocol path (Clients and signing keys during authorize/token, before an Active Tenant is known). Those tables have no tenant RLS. Decided in M2 (123ru7v3k74): `clients` keeps no tenant RLS, because the protocol path must read a Client before any Tenant is known; a Tenant Client's ownership (`owner_tenant_id`) and a Platform Client's per-Tenant enablement (`tenant_client_enablements`, which has RLS) are enforced in the app (Platform vs Tenant Clients, M2). The RLS guard test lists `clients` as its one recorded exemption. Since 123ru7v3k78 the trigger `clients_scope_guard` holds the write side for every writer (outside platform scope: no `first_party` change, only the transaction's own Tenant Clients, and no unscoped writes except by the table owner), and an enablement change bumps the Client's `version` (trigger `tenant_client_enablements_touch`).
 - Cross-tenant isolation suite (123ru7v3k79, `internal/isolation/README.md`, `make test-isolation`, its own CI step): in one Tenant's scope, as the application role, every tenant table hides another Tenant's rows and refuses to update, delete, insert or move rows across, each insert case with a positive control; no scope sees no rows; a coverage guard fails for a tenant table without a case. The token layer (`internal/web`, `TestIsolation*`) covers `tenant` tampering, Tenant Clients, codes and refresh tokens across Tenants; `isolationtest.ExpectNotFound` is the harness for the Management API's 404 cases (M5). `IAM_TEST_REQUIRE_SERVICES` makes a missing database fail the suite instead of skipping it.
 - Database roles: `iam_app` (RLS enforced; no UPDATE/DELETE on `audit_events`), `iam_worker` (same plus the purge jobs), `iam_migrator` (DDL). The application never connects as a superuser or as the table owner. `serve`/`worker` use `IAM_DB_URL` (app role) and `iam migrate` uses `IAM_MIGRATE_DB_URL` (migrator). The dev stack creates `iam_app` in `deploy/compose/postgres-init/`; production roles are provisioned with the production deployment (M8).

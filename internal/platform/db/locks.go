@@ -14,6 +14,7 @@ const (
 	LockJobAuditPartitions int32 = 2
 	LockJobOutboxPurge     int32 = 3
 	LockJobAssertionPurge  int32 = 4
+	LockJobIdempotency     int32 = 5
 
 	// LockNamespaceAudit is the namespace of per-chain audit locks; the
 	// second key is hashtext(chain_key), so chains get their own space.

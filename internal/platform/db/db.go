@@ -106,6 +106,46 @@ func (p *Pool) InPlatformTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	return p.inTx(ctx, ScopePlatform, "", fn)
 }
 
+// WithinAccountScope runs fn in a savepoint of tx, a transaction of any
+// scope, under the account scope, and then returns to tx's own. It is for the
+// one step of a Tenant's request that writes what no Tenant owns: a new
+// Account (docs/04 F7). An error of fn undoes only what fn did, and leaves tx
+// usable.
+func WithinAccountScope(ctx context.Context, tx pgx.Tx, fn func(pgx.Tx) error) error {
+	before, err := dbgen.New(tx).CurrentScope(ctx)
+	if err != nil {
+		return fmt.Errorf("database: read scope: %w", err)
+	}
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("database: savepoint: %w", err)
+	}
+	// Rolling back also restores the scope: SET LOCAL ends with its savepoint.
+	defer func() { _ = sp.Rollback(context.WithoutCancel(ctx)) }()
+	if err := setScope(ctx, sp, ScopeAccount, ""); err != nil {
+		return err
+	}
+	if err := fn(sp); err != nil {
+		return err
+	}
+	if err := setScope(ctx, sp, Scope(before.Scope), before.TenantID); err != nil {
+		return err
+	}
+	if err := sp.Commit(ctx); err != nil {
+		return fmt.Errorf("database: release savepoint: %w", err)
+	}
+	return nil
+}
+
+func setScope(ctx context.Context, tx pgx.Tx, scope Scope, tenantID string) error {
+	if _, err := tx.Exec(ctx,
+		"SELECT set_config('app.scope', $1, true), set_config('app.tenant_id', $2, true)", string(scope), tenantID,
+	); err != nil {
+		return fmt.Errorf("database: set scope: %w", err)
+	}
+	return nil
+}
+
 // inTx sets the scope with set_config(..., true), the parameterised form of
 // SET LOCAL, so the values only live for this transaction and are never
 // spliced into SQL text. fn's error rolls the transaction back.
@@ -118,11 +158,8 @@ func (p *Pool) inTx(ctx context.Context, scope Scope, tenantID string, fn func(p
 	// connection when fn panics.
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
-	if _, err = tx.Exec(ctx,
-		"SELECT set_config('app.scope', $1, true), set_config('app.tenant_id', $2, true)",
-		string(scope), tenantID,
-	); err != nil {
-		return fmt.Errorf("database: set scope: %w", err)
+	if err = setScope(ctx, tx, scope, tenantID); err != nil {
+		return err
 	}
 	if err = fn(tx); err != nil {
 		return err

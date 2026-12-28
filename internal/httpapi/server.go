@@ -1,0 +1,32 @@
+package httpapi
+
+import (
+	"context"
+
+	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/httpapi/apigen"
+	"github.com/fireab/iam/internal/oidcprovider"
+	"github.com/fireab/iam/internal/onboarding"
+)
+
+// Server implements the operations of the contract that are served. The
+// embedded interface is nil: an operation marked implemented without a
+// method here would panic, which TestServedOperationsAreImplemented prevents.
+type Server struct {
+	apigen.StrictServerInterface
+	Onboarding *onboarding.Service
+}
+
+// actor is the caller in audit events.
+func actor(c oidcprovider.ServiceCaller) audit.Actor {
+	return audit.Actor{Type: audit.ActorServiceClient, ID: &c.ID}
+}
+
+// caller is CallerFrom for a handler: authorize has put it there.
+func caller(ctx context.Context) (oidcprovider.ServiceCaller, error) {
+	c, ok := CallerFrom(ctx)
+	if !ok {
+		return c, errNoCaller
+	}
+	return c, nil
+}

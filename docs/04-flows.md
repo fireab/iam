@@ -165,7 +165,7 @@ sequenceDiagram
   IAM-->>BE: access_token (sub=client, tenant_id=its tenant, scope)
   BE->>IAM: POST /api/v1/users (Bearer, Idempotency-Key)
   IAM->>IAM: tenant_id taken from the token only, then scope check
-  IAM-->>BE: 202 {invitation_id | account_id, status}
+  IAM-->>BE: 202 {invitation_id, membership_id, status}
 ```
 
 Decided in 123ru7v3k7b: the Management API reads the Service Client and its Tenant on every call. Disabling the Client, suspending the Tenant or taking a scope away therefore counts at once, also for tokens already issued. The checks run before the request's parameters are read: operation served (`404`), token (`401`), scope (`403`).
@@ -192,6 +192,14 @@ flowchart TD
 ```
 
 The `temp_password` method is only possible for **new** Accounts. For an existing Account it silently falls back to an Invitation. The response does not say whether the Account already existed (only `202` plus an `invitation_id`). For the same reason, the **caller supplies** the temporary password in the request and it is never returned. If the IAM generated one and returned it only for new Accounts, the presence of that field would reveal whether the Account already existed. For an existing Account the supplied password is discarded and the Account receives an Invitation instead.
+
+Decided in 123ru7v3k7d (`internal/onboarding`):
+
+- **Every method sends an Invitation** to the Identifier in the request, with the same text for a new and an existing Account. `email_link` needs an email address and `sms_code` a phone number (it sends a link by SMS); `temp_password` works with both. The person activates or accepts through the link (F8). The temporary password is checked and stored with `must_change`, and is used once the Account is active.
+- **Same work in both cases.** The temporary password is checked and hashed before the lookup. For an existing Account the writes that create one are made for a random address and rolled back. Both take the platform audit chain's lock before the lookup and hold it to the end, so creates run one after another and a second request sent meanwhile waits, and is answered, the same way in both cases. Every check that can refuse the request ignores whether the Account exists, or gives the same answer either way.
+- **What the Tenant can see.** `membership.invited` and the `role.assigned` of a pending Member have no `account_id` in the outbox payload: the same one twice would reveal an earlier Account. The Tenant's audit rows do hold it, so an API that reads them must leave it out while the Membership is pending (123ru7v3k7k). The Invitation keeps the Identifier and profile as given, to show those instead of the Account's.
+- **Already in the Tenant**, in any state: `409 already_member`. This is about the caller's own Tenant only.
+- **The link's token** is made by the worker when it sends (`invitation.send`, an internal event), so it is never stored: only its SHA-256 is. Every send, also a retry, makes a new token and ends the earlier link. A message held back by a limit or the SMS budget leaves the earlier link working. A closed or expired Invitation is not sent. Each try is audited in the Tenant (`invitation.sent`, `invitation.send_failed`).
 
 ---
 

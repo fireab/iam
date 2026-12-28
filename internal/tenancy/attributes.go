@@ -36,6 +36,22 @@ var (
 	ErrAttributeNotEditable = errors.New("tenancy: members cannot edit that attribute")
 )
 
+// AttributeError is a refusal that is about one Tenant Attribute.
+type AttributeError struct {
+	Key    string
+	Reason error  // ErrUnknownAttribute, ErrInvalidAttribute or ErrMissingAttribute
+	Want   string // what a valid value is, for ErrInvalidAttribute
+}
+
+func (e *AttributeError) Error() string {
+	if e.Want != "" {
+		return fmt.Sprintf("%v: %s must be %s", e.Reason, e.Key, e.Want)
+	}
+	return fmt.Sprintf("%v: %q", e.Reason, e.Key)
+}
+
+func (e *AttributeError) Unwrap() error { return e.Reason }
+
 // AttributeType is the type of a Tenant Attribute's values.
 type AttributeType = dbgen.AttrType
 
@@ -130,7 +146,7 @@ func (d AttributeDef) accept(v any) (any, error) {
 		ok, want = isString && err == nil, "a date (YYYY-MM-DD)"
 	}
 	if !ok {
-		return nil, fmt.Errorf("%w: %s must be %s", ErrInvalidAttribute, d.Key, want)
+		return nil, &AttributeError{Key: d.Key, Reason: ErrInvalidAttribute, Want: want}
 	}
 	return v, nil
 }
@@ -427,7 +443,7 @@ func newAttributes(ctx context.Context, q *dbgen.Queries, tenantID uuid.UUID, va
 	}
 	for _, key := range slices.Sorted(maps.Keys(defs)) {
 		if defs[key].Required && values[key] == nil {
-			return nil, fmt.Errorf("%w: %s", ErrMissingAttribute, key)
+			return nil, &AttributeError{Key: key, Reason: ErrMissingAttribute}
 		}
 	}
 	return encodeChecked(defs, values)
@@ -451,7 +467,7 @@ func encodeChecked(defs map[string]AttributeDef, values Attributes) ([]byte, err
 	for _, key := range slices.Sorted(maps.Keys(values)) {
 		def, ok := defs[key]
 		if !ok {
-			return nil, fmt.Errorf("%w: %q", ErrUnknownAttribute, key)
+			return nil, &AttributeError{Key: key, Reason: ErrUnknownAttribute}
 		}
 		v, err := def.accept(values[key])
 		if err != nil {

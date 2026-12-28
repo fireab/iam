@@ -141,8 +141,8 @@ func (q *Queries) HoldAccountStatus(ctx context.Context, id uuid.UUID) (AccountS
 }
 
 const insertAccount = `-- name: InsertAccount :one
-INSERT INTO accounts (id, status, display_name, locale)
-VALUES ($1, $2, $3, $4)
+INSERT INTO accounts (id, status, display_name, given_name, family_name, picture_url, locale)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at
 `
 
@@ -150,6 +150,9 @@ type InsertAccountParams struct {
 	ID          uuid.UUID
 	Status      AccountStatus
 	DisplayName pgtype.Text
+	GivenName   pgtype.Text
+	FamilyName  pgtype.Text
+	PictureUrl  pgtype.Text
 	Locale      string
 }
 
@@ -158,6 +161,9 @@ func (q *Queries) InsertAccount(ctx context.Context, arg InsertAccountParams) (A
 		arg.ID,
 		arg.Status,
 		arg.DisplayName,
+		arg.GivenName,
+		arg.FamilyName,
+		arg.PictureUrl,
 		arg.Locale,
 	)
 	var i Account

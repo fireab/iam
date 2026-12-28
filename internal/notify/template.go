@@ -19,6 +19,8 @@ type Kind string
 const (
 	KindCode  Kind = "code"
 	KindReset Kind = "reset" // a password reset code
+	// KindInvitation offers a Membership (InvitationData).
+	KindInvitation Kind = "invitation"
 )
 
 // NoticeKind is the kind of a security notice (session.Notices).
@@ -37,6 +39,13 @@ const (
 type CodeData struct {
 	Code    string
 	Minutes int
+}
+
+// InvitationData fills a KindInvitation template.
+type InvitationData struct {
+	Tenant  string // the Tenant's name
+	URL     string // the single-use link
+	Expires string // when it stops working
 }
 
 // NoticeData fills a notice's template.
@@ -58,14 +67,17 @@ type Message struct {
 }
 
 // ErrBadTemplate is returned for a text that is not plain text with the
-// allowed placeholders, or leaves out the code.
+// allowed placeholders, or leaves out the code or link.
 var ErrBadTemplate = errors.New("notify: invalid message template")
 
-// Render fills in the message's data: CodeData, which the body must show, or
-// NoticeData.
+// Render fills in the message's data: CodeData or InvitationData,
+// whose code or link the body must show, or NoticeData.
 func (m Message) Render(d any) (subject, body string, err error) {
 	if _, code := d.(CodeData); code && !strings.Contains(strings.ReplaceAll(m.Body, " ", ""), "{{.Code}}") {
 		return "", "", fmt.Errorf("%w: the body must contain {{.Code}}", ErrBadTemplate)
+	}
+	if _, link := d.(InvitationData); link && !strings.Contains(strings.ReplaceAll(m.Body, " ", ""), "{{.URL}}") {
+		return "", "", fmt.Errorf("%w: the body must contain {{.URL}}", ErrBadTemplate)
 	}
 	if subject, err = fillIn(m.Subject, d); err != nil {
 		return "", "", err

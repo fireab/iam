@@ -273,3 +273,13 @@ func normaliseIP(a *netip.Addr) *netip.Addr {
 	n := a.Unmap().WithZone("")
 	return &n
 }
+
+// LockPlatformChain makes the transaction wait its turn on the platform
+// chain now, as appending to it would. It is for a transaction whose
+// duration, or what it blocks, must not tell whether it appends there.
+func LockPlatformChain(ctx context.Context, tx pgx.Tx) error {
+	if err := dbgen.New(tx).LockAuditChain(ctx, dbgen.LockAuditChainParams{Namespace: db.LockNamespaceAudit, ChainKey: PlatformChain}); err != nil {
+		return fmt.Errorf("audit: lock chain: %w", err)
+	}
+	return nil
+}

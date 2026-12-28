@@ -32,6 +32,7 @@ import (
 	"github.com/fireab/iam/internal/notice"
 	"github.com/fireab/iam/internal/notify"
 	"github.com/fireab/iam/internal/oidcprovider"
+	"github.com/fireab/iam/internal/onboarding"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/crypto"
 	"github.com/fireab/iam/internal/platform/db"
@@ -182,21 +183,25 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		}
 		deps.OIDC = provider.Handler()
 		deps.Login = login.Handler()
-		if deps.API, err = newAPI(issuer, provider); err != nil {
+		if deps.API, err = newAPI(issuer, provider, infra, passwords, codes); err != nil {
 			return err
 		}
 		return server.Run(ctx, cfg, deps, args)
 	})
 }
 
-// newAPI builds the Management API. No operation is served yet
-// (api/openapi.yaml, x-status), so it has no Server.
-func newAPI(issuer string, provider *oidcprovider.Provider) (http.Handler, error) {
+// newAPI builds the Management API: the operations of api/openapi.yaml whose
+// x-status is implemented.
+func newAPI(issuer string, provider *oidcprovider.Provider, in infra, passwords *identity.Passwords, codes *contact.Service) (http.Handler, error) {
 	ops, err := httpapi.ContractOperations()
 	if err != nil {
 		return nil, err
 	}
-	return httpapi.NewHandler(httpapi.Config{Issuer: issuer, Verify: provider.VerifyServiceToken, Operations: ops})
+	return httpapi.NewHandler(httpapi.Config{
+		Issuer: issuer, Verify: provider.VerifyServiceToken, Operations: ops,
+		Server:      &httpapi.Server{Onboarding: onboarding.New(in.pool, passwords, codes.Sends)},
+		Idempotency: httpapi.NewIdempotency(in.pool, in.keyring),
+	})
 }
 
 // newPasskeys binds passkeys to the issuer's host and origin (docs/08 §2):
@@ -218,7 +223,7 @@ func runWorker(ctx context.Context, logOut io.Writer, args []string) error {
 		if err != nil {
 			return err
 		}
-		return worker.Run(ctx, cfg, deps, infra.pool, infra.keyring, notice.New(codes), args)
+		return worker.Run(ctx, cfg, deps, infra.pool, infra.keyring, notice.New(codes), onboarding.NewSender(infra.pool, codes, cfg.Issuer), args)
 	})
 }
 

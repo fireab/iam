@@ -85,6 +85,7 @@ flowchart LR
     TOK[token<br/>claims assembly, signing, keys]
     AUD[audit<br/>hash-chained log]
     NOT[notify<br/>email/SMS templates, Notifier]
+    ONB[onboarding<br/>adding people: F7]
     EVT[events<br/>outbox, webhooks]
   end
   subgraph Infra adapters
@@ -96,6 +97,8 @@ flowchart LR
   OIDCH --> SES & TOK & CL & POL & ID & TEN
   UIH --> ID & TEN & SES & POL & CL
   APIH --> ID & TEN & CL & POL & SES & AUD
+  APIH --> ONB
+  ONB --> ID & TEN & CL & POL & NOT
   TOK --> SIG
   ID & TEN & CL & POL & SES & AUD & EVT --> PGA
   SES --> RA
