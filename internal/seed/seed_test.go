@@ -8,7 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/fireab/iam/internal/clients"
+	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/platform/db/dbtest"
 )
 
@@ -92,6 +95,16 @@ func TestConformance(t *testing.T) {
 	post := clients.Credentials{ClientID: ConformanceClientPost, Secret: second.PostClientSecret, SecretVia: clients.SecretInFormBody}
 	if _, err := auth.Authenticate(ctx, post); err != nil {
 		t.Errorf("%s: %v", ConformanceClientPost, err)
+	}
+	// The Account has what the phone scope reads.
+	if err := d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		i, err := identity.Lookup(ctx, tx, identity.KindPhone, ConformancePhone)
+		if err == nil && (!i.Verified() || !i.Primary) {
+			t.Errorf("conformance phone = %+v", i)
+		}
+		return err
+	}); err != nil {
+		t.Error(err)
 	}
 	// Clients registered for another redirect URI are not silently reused.
 	if _, err := Conformance(ctx, d.Pool, "https://elsewhere.example/callback"); err == nil {

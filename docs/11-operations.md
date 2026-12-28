@@ -105,7 +105,7 @@ SAMPLE_RP_CLIENT_SECRET=... make sample-rp
 **Conformance suite** (OpenID Foundation, **Basic OP** plan, `oidcc-basic-certification-test-plan[server_metadata=discovery][client_registration=static_client]`). `deploy/conformance/run.sh` (`make conformance`) runs it against a throwaway stack, Compose project `iam-conformance` with its own in-memory database (the dev stack is untouched):
 
 - The IAM runs behind Caddy as `https://iam.conformance.test` (self-signed). The suite (pinned release, `SUITE_REF` in `run.sh` and the image tags in `compose.yml`) is `https://localhost.emobix.co.uk:8443`. Both names resolve inside the Compose network only; the host needs no `/etc/hosts` change.
-- `iam seed --conformance <redirect URI>` creates the Clients `conformance-1`, `conformance-2` (`client_secret_basic`) and `conformance-post` (`client_secret_post`) and the Account `conformance@example.com`, with fresh secrets on every run. It prints them as JSON, and the runner puts them into the suite's configuration (`basic-op.json` is a template). They never touch the repository.
+- `iam seed --conformance <redirect URI>` creates the Clients `conformance-1`, `conformance-2` (`client_secret_basic`) and `conformance-post` (`client_secret_post`) and the Account `conformance@example.com` with a verified phone, with fresh secrets on every run. It prints them as JSON, and the runner puts them into the suite's configuration (`basic-op.json` is a template). They never touch the repository.
 - The suite's headless browser signs in through the real login pages: the `browser` tasks in `basic-op.json` fill in the identifier and password forms.
 - CI runs it on every push and pull request (job `conformance`, after lint and tests). Any unexpected failure, warning or skip fails the build. Intended deviations are listed with a reason in `expected-failures.json` and `expected-skips.json`.
 
@@ -131,6 +131,6 @@ KEEP=1 make conformance         # leave the stack up afterwards
 | `oidcc-scope-profile` | warning | Accounts hold only some profile claims |
 | `oidcc-claims-essential` | warning | no `claims` request parameter |
 | `oidcc-codereuse-30seconds` | warning | a replayed code is refused, but its access token is not revoked (10 min TTL) |
-| `oidcc-scope-address`, `-phone`, `-all`, unsigned request object | skipped | not supported, not advertised |
+| `oidcc-scope-address`, `-all`, unsigned request object | skipped | not supported, not advertised |
 
 The conformance Clients are the only ones registered with `pkce_optional` (ADR 0007), because the plan sends no PKCE; `oidcc-ensure-request-with-valid-pkce-succeeds` covers PKCE.

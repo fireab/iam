@@ -26,6 +26,7 @@ const (
 	ConformanceClient2    = "conformance-2"
 	ConformanceClientPost = "conformance-post"
 	ConformanceEmail      = "conformance@example.com"
+	ConformancePhone      = "+251911000000" // for the phone scope; never sent to
 )
 
 // ConformanceSecrets are what the suite's test configuration needs.
@@ -75,7 +76,7 @@ func Conformance(ctx context.Context, pool *db.Pool, redirectURI string) (Confor
 		switch {
 		case err == nil:
 			account = ident.AccountID
-			return ensureMember(ctx, tx, t.ID, account, by)
+			return conformanceAccount(ctx, tx, t.ID, account, by)
 		case !errors.Is(err, identity.ErrNotFound):
 			return err
 		}
@@ -89,7 +90,7 @@ func Conformance(ctx context.Context, pool *db.Pool, redirectURI string) (Confor
 			return err
 		}
 		account = acc.ID
-		return ensureMember(ctx, tx, t.ID, account, by)
+		return conformanceAccount(ctx, tx, t.ID, account, by)
 	})
 	if err != nil {
 		return ConformanceSecrets{}, err
@@ -103,6 +104,15 @@ func Conformance(ctx context.Context, pool *db.Pool, redirectURI string) (Confor
 		return ConformanceSecrets{}, err
 	}
 	return out, nil
+}
+
+// conformanceAccount gives the Account what the suite's scopes read (a
+// verified phone) and its Membership.
+func conformanceAccount(ctx context.Context, tx pgx.Tx, tenantID, account uuid.UUID, by audit.Actor) error {
+	if _, err := identity.AddVerified(ctx, tx, account, identity.KindPhone, ConformancePhone, by); err != nil {
+		return fmt.Errorf("seed: conformance phone: %w", err)
+	}
+	return ensureMember(ctx, tx, tenantID, account, by)
 }
 
 // conformanceClient creates one confidential Client with a secret method, or
@@ -125,7 +135,7 @@ func conformanceClient(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, clien
 		// The Basic OP plan sends no PKCE (ADR 0007 allows the opt-out
 		// for confidential Clients only).
 		PKCEOptional:  true,
-		AllowedScopes: []string{"openid", "profile", "email", "offline_access"},
+		AllowedScopes: []string{"openid", "profile", "email", "phone", "offline_access"},
 		RedirectURIs:  []string{redirectURI},
 	}, by)
 	return secret, err

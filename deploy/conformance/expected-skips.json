@@ -6,16 +6,10 @@
     "comment": "The address scope is not supported (not in scopes_supported)."
   },
   {
-    "test-name": "oidcc-scope-phone",
-    "variant": "*",
-    "configuration-filename": "*",
-    "comment": "The phone scope is not supported yet (phone Identifier arrives in M3)."
-  },
-  {
     "test-name": "oidcc-scope-all",
     "variant": "*",
     "configuration-filename": "*",
-    "comment": "Needs the address and phone scopes, which are not supported."
+    "comment": "Needs the address scope, which is not supported."
   },
   {
     "test-name": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported",
