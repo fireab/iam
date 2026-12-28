@@ -26,7 +26,7 @@ const (
 	ConformanceClient2    = "conformance-2"
 	ConformanceClientPost = "conformance-post"
 	ConformanceEmail      = "conformance@example.com"
-	ConformancePhone      = "+251911000000" // for the phone scope; never sent to
+	ConformancePhone      = "+251911000000" // for the phone scope; the suite sends it nothing
 )
 
 // ConformanceSecrets are what the suite's test configuration needs.
@@ -76,7 +76,7 @@ func Conformance(ctx context.Context, pool *db.Pool, redirectURI string) (Confor
 		switch {
 		case err == nil:
 			account = ident.AccountID
-			return conformanceAccount(ctx, tx, t.ID, account, by)
+			return completeConformanceAccount(ctx, tx, t.ID, account, by)
 		case !errors.Is(err, identity.ErrNotFound):
 			return err
 		}
@@ -90,7 +90,7 @@ func Conformance(ctx context.Context, pool *db.Pool, redirectURI string) (Confor
 			return err
 		}
 		account = acc.ID
-		return conformanceAccount(ctx, tx, t.ID, account, by)
+		return completeConformanceAccount(ctx, tx, t.ID, account, by)
 	})
 	if err != nil {
 		return ConformanceSecrets{}, err
@@ -106,9 +106,9 @@ func Conformance(ctx context.Context, pool *db.Pool, redirectURI string) (Confor
 	return out, nil
 }
 
-// conformanceAccount gives the Account what the suite's scopes read (a
+// completeConformanceAccount gives the Account what the suite's scopes read (a
 // verified phone) and its Membership.
-func conformanceAccount(ctx context.Context, tx pgx.Tx, tenantID, account uuid.UUID, by audit.Actor) error {
+func completeConformanceAccount(ctx context.Context, tx pgx.Tx, tenantID, account uuid.UUID, by audit.Actor) error {
 	if _, err := identity.AddVerified(ctx, tx, account, identity.KindPhone, ConformancePhone, by); err != nil {
 		return fmt.Errorf("seed: conformance phone: %w", err)
 	}
