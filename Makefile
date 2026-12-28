@@ -9,6 +9,8 @@ GOLANGCI_LINT_VERSION ?= v2.15.0
 GOSEC_VERSION         ?= v2.30.0
 GOVULNCHECK_VERSION   ?= v1.10.0
 SQLC_VERSION          ?= v1.31.1
+OAPI_CODEGEN_VERSION  ?= v2.9.0
+REDOCLY_VERSION       ?= 1.34.3
 
 # The dev stack's Postgres (deploy/compose/dev.yml): the app role for run,
 # the owner role for migrate and the integration tests (they create databases).
@@ -66,8 +68,12 @@ fmt: ## Format all Go files
 tidy: ## Tidy go.mod and go.sum
 	go mod tidy
 
-generate: ## Regenerate sqlc code from db/queries and db/migrations
+generate: ## Regenerate sqlc code (db/) and the Management API server interface (api/openapi.yaml)
 	go run github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION) generate
+	go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VERSION) -config api/oapi-codegen.yaml api/openapi.yaml
+
+lint-api: ## Validate the OpenAPI specs (needs Node.js)
+	npx --yes @redocly/cli@$(REDOCLY_VERSION) lint api/openapi.yaml api/oidc.yaml
 
 migrate: build ## Apply migrations to the dev database (CMD=status|down|version to change)
 	IAM_ENV=dev IAM_LOG_FORMAT=text IAM_MIGRATE_DB_URL="$(DEV_ADMIN_DB_URL)" ./bin/iam migrate $(or $(CMD),up)

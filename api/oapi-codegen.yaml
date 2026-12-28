@@ -1,0 +1,14 @@
+# Generates internal/httpapi/apigen from api/openapi.yaml (`make generate`).
+package: apigen
+output: internal/httpapi/apigen/api.gen.go
+generate:
+  models: true
+  chi-server: true
+  strict-server: true
+output-options:
+  # The health probes are hand-written (internal/server).
+  exclude-tags: [Operations]
+  # Tells "absent" from "null" in a PATCH body.
+  nullable-type: true
+  overlay:
+    path: api/oapi-codegen.overlay.yaml

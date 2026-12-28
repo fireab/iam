@@ -1,0 +1,19 @@
+# Applied to api/openapi.yaml for code generation only.
+overlay: 1.0.0
+info:
+  title: Leave out what middleware answers
+  version: 0.1.0
+actions:
+  # Middleware sets the rate limit headers on every answer, so no handler has to.
+  - target: $.paths.*.*.responses.*.headers['RateLimit-Limit','RateLimit-Remaining','RateLimit-Reset']
+    remove: true
+  - target: $.components.responses.*.headers['RateLimit-Limit','RateLimit-Remaining','RateLimit-Reset']
+    remove: true
+  # One reader for the image types; three would generate the same field thrice.
+  - target: $.paths['/api/v1/assets'].post.requestBody.content
+    remove: true
+  - target: $.paths['/api/v1/assets'].post.requestBody
+    update:
+      content:
+        image/*:
+          schema: { type: string, format: binary }
