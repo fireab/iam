@@ -22,6 +22,8 @@ env:
   GOSEC_VERSION: v2.30.0
   GOVULNCHECK_VERSION: v1.10.0
   SQLC_VERSION: v1.31.1
+  OAPI_CODEGEN_VERSION: v2.9.0
+  REDOCLY_VERSION: 1.34.3
 
 jobs:
   lint:
@@ -37,6 +39,12 @@ jobs:
         run: |
           go run github.com/sqlc-dev/sqlc/cmd/sqlc@${SQLC_VERSION} generate
           test -z "$(git status --porcelain -- internal/platform/db/dbgen | tee /dev/stderr)"
+      - name: Management API code is up to date
+        run: |
+          go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@${OAPI_CODEGEN_VERSION} -config api/oapi-codegen.yaml api/openapi.yaml
+          test -z "$(git status --porcelain -- internal/httpapi/apigen | tee /dev/stderr)"
+      - name: OpenAPI specs are valid
+        run: npx --yes @redocly/cli@${REDOCLY_VERSION} lint api/openapi.yaml api/oidc.yaml
       - name: go mod tidy is clean
         run: |
           go mod tidy

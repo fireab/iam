@@ -1,18 +1,23 @@
 # 07: Management API
 
-REST/JSON at `https://iam.example.com/api/v1`. The contract-first spec is `api/openapi.yaml` (OpenAPI 3.1). Request handlers are generated with `oapi-codegen`.
+REST/JSON at `https://iam.example.com/api/v1`. The contract-first spec is `api/openapi.yaml` (OpenAPI 3.1). The server interface, routes and types in `internal/httpapi/apigen` are generated from it with `oapi-codegen` (`make generate`; CI refuses a difference); the handlers implement that interface.
+
+The spec has the exact schemas, errors and examples; this page has the rules behind them. `x-status: planned` marks an endpoint that is not served yet, `x-ticket` the ticket that delivers it (decided in 123ru7v3k7a).
 
 ## 1. Authentication & scoping
 
 - **Tenant callers:** a Service Client gets a token with `client_credentials` (`private_key_jwt` preferred). **`tenant_id` comes from the token only.** A path or body that names another Tenant gets `404` (not `403`, so the response doesn't reveal that the Tenant exists).
-- **Tenant Admins in the console** and **Platform Admins** go through the same API layer, using session-bound internal tokens. Platform calls are under `/api/v1/platform/*`, need the `platform:*` scopes, and **require an `X-IAM-Reason` header** (ADR 0005).
-- Every write: requires an `Idempotency-Key` header on POST, writes an audit event and an outbox event in the same transaction, and supports optimistic concurrency via `If-Match: <etag>` on PATCH.
+- **Tenant Admins in the console** and **Platform Admins** go through the same API layer, using session-bound internal tokens. Platform calls are under `/api/v1/platform/*`, need the `platform:*` scopes ([03](03-protocols.md) §6), and **require an `X-IAM-Reason` header**, on reads too (ADR 0005).
+- Every write: requires an `Idempotency-Key` header on POST, writes an audit event and an outbox event in the same transaction, and requires `If-Match: <etag>` on PATCH and PUT, for optimistic concurrency. Without it the answer is `400`, with an older version `412`. The entity tag is the `ETag` header and the `etag` member of the resource, so a list gives it too.
+- An `Idempotency-Key` belongs to the caller. The first request still running: `409 idempotency_in_progress`. Used before with another request: `422 idempotency_key_reused`. The answer is kept for 24 hours, encrypted, because some show a secret once (a Client secret, recovery codes) and a retry must get the same answer.
 
 ## 2. Conventions
 
-- IDs are prefixed (`acc_`, `mem_`, `inv_`, `rol_`, `cli_`, `ses_`, `grt_`, `whk_`, `evt_`).
+- IDs are a prefix and a UUID (`mem_0192f0c1-...`): `acc_`, `mem_`, `inv_`, `rol_`, `prm_`, `cli_`, `ses_`, `grt_`, `whk_`, `whd_` (webhook delivery), `evt_`, `ten_`, `atr_` (Tenant Attribute definition), `ast_`, `idf_` (Identifier), `crd_` (Credential).
 - Pagination is cursor-based: `?limit=50&cursor=...` → `{ "data": [...], "next_cursor": "..." }`.
-- Errors use RFC 9457 `application/problem+json` with a stable `type`, e.g. `https://iam.example.com/errors/onboarding_method_not_allowed`.
+- Errors use RFC 9457 `application/problem+json` with a stable `type`, e.g. `https://iam.example.com/errors/onboarding_method_not_allowed`. The `Problem` schema in the spec lists every code.
+- An action on one resource is a verb after a colon: `POST /tenants/{ten}:suspend`. Three keep a path segment: `/invitations/{inv}/resend`, `/webhooks/{whk}/test` and `/webhooks/deliveries/{whd}/replay`.
+- An unknown member of a body is refused (`400`), so `tenant_id` or `first_party` in a tenant request is never ignored silently.
 - Rate limits are per Service Client and are reported in `RateLimit-*` headers; when exceeded the response is `429` with `Retry-After`.
 
 ## 3. Tenant-scoped endpoints
@@ -40,6 +45,14 @@ REST/JSON at `https://iam.example.com/api/v1`. The contract-first spec is `api/o
 | `GET/PUT /branding`, `POST /assets` | `branding:manage` | Logo, colours, name |
 | `GET/PUT /templates/{kind}/{channel}/{locale}` | `branding:manage` | Email/SMS templates |
 
+What can be changed with PATCH also has `GET .../{id}`, with its `ETag`. Besides the table: `POST /clients/{cli}:reset-secret` (new secret, shown once; the earlier one stops at once) and `GET /webhooks/{whk}/deliveries` (the delivery log, which gives the ID to replay).
+
+**A pending Member** shows only what the request that created it gave, and no `account_id`. Otherwise reading it would tell what `POST /users` keeps quiet: that the person already had an Account. The same goes for the Tenant's audit log, for webhook payloads (the Account ID is left out while the Membership is `pending`) and for the `identifier` filter, which matches only the Identifier of the request. One thing is accepted: `409 already_member` tells a Tenant that a second Identifier belongs to one of its own Members.
+
+**Platform Clients in a Tenant.** A Tenant reads their Roles and Permissions and sets its own Claim Mapping and Client Policy for them. It cannot change their Roles (`403 not_owner`).
+
+**Role names** are unique per Client, not per Tenant. `roles[]` of `POST /users` takes a Role ID, or a name when only one Client in the Tenant defines it (`422 role_ambiguous` otherwise).
+
 ## 4. Platform endpoints (`/api/v1/platform`, reason header required)
 
 | Method & path | Purpose |
@@ -48,13 +61,21 @@ REST/JSON at `https://iam.example.com/api/v1`. The contract-first spec is `api/o
 | `POST /tenants/{ten}/members` | Direct Membership assignment (ADR 0005) |
 | `GET /accounts/{acc}`, `POST /accounts/{acc}:disable`, `:enable`, `:reset-mfa`, `:revoke-sessions` | Account support (`:reset-mfa` calls `mfa.Service.Reset`, docs/04 F12) |
 | `GET/POST/PATCH /clients` (owner = platform), `PATCH /clients/{cli}/first-party` | Platform Clients |
-| `GET/POST/DELETE /admins` | Platform Admins |
+| `GET/POST /admins`, `DELETE /admins/{acc}` | Platform Admins |
 | `POST /keys:rotate`, `GET /keys` | Signing keys |
 | `GET /audit-events` | Global audit (reading it is itself audited) |
 
 ## 5. Account (self-service) endpoints
 
-Used by the account portal (session cookie + CSRF token): `/api/v1/me`, `/me/identifiers`, `/me/credentials/*`, `/me/sessions`, `/me/memberships`, `/me/invitations/{inv}:accept|decline`, `/me/activity`, `/me:delete`. `/me/sessions` returns `session.Store.Devices` (label, user agent, IP, last use per active IAM Session; built in 123ru7v3chv, the endpoint comes with M5).
+Used by the account portal (session cookie + CSRF token): `/api/v1/me`, `/me/identifiers`, `/me/credentials/*`, `/me/sessions`, `/me/memberships`, `/me/invitations/{inv}:accept|decline`, `/me/activity`, `/me:delete`. `/me/sessions` returns `session.Store.Devices` (label, user agent, IP, last use per active IAM Session; built in 123ru7v3chv).
+
+Below them: add, verify, make primary and remove an Identifier; change the password; add and remove authenticator apps, passkeys and the SMS factor; new recovery codes; end one IAM Session; change the Tenant Attributes the Tenant marked `user_editable`. A new Identifier is stored only once its code is entered (docs/06), so adding one neither reserves it nor tells whether it is taken. Adding or removing a way to sign in needs a recent sign-in (`403 reauthentication_required`). A `pending` Membership carries the `invitation_id` to accept or decline.
+
+### Not covered yet
+
+- Nothing here defines the Roles and Permissions of a Platform Client, or its Client Policy for every Tenant. Both exist in the code (`clients.DefineRole`, `policy.SetClient`) and need platform endpoints.
+- An Account's deletion can be cancelled during the 14 days (docs/04 F15), but not through this API: the Account has no session left. 123ru7v3chk decides how.
+- `temp_password` is refused until the Policy's `onboarding.allowed_methods` can list it (123ru7v3k7d).
 
 ## 6. Example
 
@@ -75,5 +96,5 @@ Content-Type: application/json
 
 ```http
 HTTP/1.1 202 Accepted
-{ "invitation_id": "inv_01J...", "membership_id": "mem_01J...", "status": "pending" }
+{ "invitation_id": "inv_0192f0c1-...", "membership_id": "mem_0192f0c1-...", "status": "pending" }
 ```

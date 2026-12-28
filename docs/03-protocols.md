@@ -123,7 +123,8 @@ Details (decided in 123ru7v3k75):
 | `roles` | `roles`, `permissions` for the requested audience, in the access token and the introspection answer |
 | `tenant:attributes` | Tenant Attributes mapped by the Client's Claim Mapping (the usual gate; a mapping may name another scope) |
 | custom (`inventory:read`, ...) | API Permissions; included only if the Member holds them |
-| Management API: `users:read`, `users:create`, `users:update`, `memberships:manage`, `roles:assign`, `sessions:revoke`, `attributes:write`, `clients:manage`, `policy:manage`, `branding:manage`, `audit:read`, `webhooks:manage` | Service Clients only (see [07](07-management-api.md)) |
+| Management API: `users:read`, `users:create`, `users:update`, `memberships:manage`, `roles:assign`, `sessions:revoke`, `attributes:write`, `clients:manage`, `policy:manage`, `branding:manage`, `audit:read`, `webhooks:manage` | Service Clients and the tenant console (see [07](07-management-api.md)) |
+| Platform API: `platform:tenants`, `platform:accounts`, `platform:clients`, `platform:admins`, `platform:keys`, `platform:audit` | The Platform Admin console only, never a Service Client (see [07](07-management-api.md) §4) |
 
 **Roles and Permissions** (decided in 123ru7v3cje): with the `roles` scope (the Client must be registered for it) the access token carries the names of the Roles the Member holds in the Active Tenant for the audience Client, and the Permissions they bundle. Both are sorted lists, `[]` when there are none; Roles of other Clients are never included. The audience is the requesting Client until `resource` arrives. They are read at the code exchange and again at every refresh, so a change shows at the next refresh; on a refresh the read is part of the rotation's transaction, so a failed read leaves the refresh token usable. Userinfo and the ID token do not carry them, unless Claim Mapping places them there.
 
