@@ -106,18 +106,7 @@ func RevokeAccountGrantsInTenant(ctx context.Context, tx pgx.Tx, tenantID, accou
 // reason) cuts the Account off in the Tenant. Its Grants there are revoked
 // (RevokeAccountGrantsInTenant), audited as grants.revoked on the Tenant's
 // chain, in one transaction. It returns how many Grants were revoked.
-func (s *Store) RevokeInTenant(ctx context.Context, tenantID, accountID uuid.UUID, by audit.Actor) (int, error) {
-	var n int
-	err := s.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		var err error
-		n, err = RevokeInTenantTx(ctx, tx, tenantID, accountID, by)
-		return err
-	})
-	return n, err
-}
-
-// RevokeInTenantTx is RevokeInTenant inside tx, scoped to the Tenant.
-func RevokeInTenantTx(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID, by audit.Actor) (int, error) {
+func RevokeInTenant(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID, by audit.Actor) (int, error) {
 	if err := RequireReason(by); err != nil {
 		return 0, err
 	}

@@ -348,6 +348,19 @@ func (q *Queries) ListSessionsInScope(ctx context.Context, arg ListSessionsInSco
 	return items, nil
 }
 
+const lockRefreshTokenGrant = `-- name: LockRefreshTokenGrant :exec
+SELECT g.id FROM grants g
+WHERE g.id = (SELECT rt.grant_id FROM refresh_tokens rt WHERE rt.token_hash = $1)
+FOR NO KEY UPDATE
+`
+
+// Before GetRefreshTokenForUpdate: a revocation locks the Grant before its
+// refresh tokens, and the other order could deadlock with it.
+func (q *Queries) LockRefreshTokenGrant(ctx context.Context, tokenHash []byte) error {
+	_, err := q.db.Exec(ctx, lockRefreshTokenGrant, tokenHash)
+	return err
+}
+
 const lockSessionLimit = `-- name: LockSessionLimit :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 `
@@ -672,6 +685,29 @@ func (q *Queries) RevokeTenantClientGrants(ctx context.Context, arg RevokeTenant
 		return nil, err
 	}
 	return items, nil
+}
+
+const revokedInTenantSinceAuth = `-- name: RevokedInTenantSinceAuth :one
+SELECT EXISTS (
+  SELECT 1 FROM grants g
+  JOIN iam_sessions s ON s.id = g.session_id
+  WHERE g.session_id = $1 AND g.tenant_id = $2 AND g.status = 'revoked'
+    AND g.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
+    AND g.revoked_at >= s.auth_time)
+`
+
+type RevokedInTenantSinceAuthParams struct {
+	SessionID uuid.UUID
+	TenantID  uuid.UUID
+}
+
+// Whether any of the session's Grants in the Tenant was revoked there (see
+// GetTenantRevocation) since it last authenticated.
+func (q *Queries) RevokedInTenantSinceAuth(ctx context.Context, arg RevokedInTenantSinceAuthParams) (bool, error) {
+	row := q.db.QueryRow(ctx, revokedInTenantSinceAuth, arg.SessionID, arg.TenantID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const touchGrant = `-- name: TouchGrant :exec

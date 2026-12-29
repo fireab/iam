@@ -49,11 +49,8 @@ func (s *Server) ListInvitations(ctx context.Context, r apigen.ListInvitationsRe
 	if err != nil {
 		return nil, err
 	}
-	out := apigen.ListInvitations200JSONResponse{Data: []apigen.Invitation{}, NextCursor: nullable.NewNullNullable[string]()}
-	if len(rows) > limit {
-		rows = rows[:limit]
-		out.NextCursor = nullable.NewNullableWithValue(cursorAfter(rows[limit-1].ID))
-	}
+	rows, next := page(rows, limit, func(i tenancy.InvitationDetails) uuid.UUID { return i.ID })
+	out := apigen.ListInvitations200JSONResponse{Data: []apigen.Invitation{}, NextCursor: next}
 	for _, i := range rows {
 		out.Data = append(out.Data, invitation(i))
 	}
@@ -205,8 +202,15 @@ func pageOf(limit *apigen.Limit, cursor *apigen.Cursor) (int, uuid.UUID, error) 
 	return 0, uuid.Nil, badQuery("cursor", "invalid_value", "Not a valid cursor")
 }
 
-// cursorAfter is the cursor of the page after the item with this ID.
-func cursorAfter(id uuid.UUID) string { return base64.RawURLEncoding.EncodeToString(id[:]) }
+// page cuts rows, read with one more than limit, to the page and returns the
+// cursor of the next one: null on the last page.
+func page[T any](rows []T, limit int, id func(T) uuid.UUID) ([]T, nullable.Nullable[string]) {
+	if len(rows) <= limit {
+		return rows, nullable.NewNullNullable[string]()
+	}
+	last := id(rows[limit-1])
+	return rows[:limit], nullable.NewNullableWithValue(base64.RawURLEncoding.EncodeToString(last[:]))
+}
 
 // badQuery is invalid_request for a query parameter.
 func badQuery(name, code, detail string) *Error {

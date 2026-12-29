@@ -169,7 +169,7 @@ paths:
       description: |
         Lists the Members of this Tenant, oldest first. Filters combine with AND. A
         `pending` Member matches `identifier` only by the one the request that
-        created it gave, and an active one by the primary email and phone it shows.
+        created it gave, and any other by the primary email and phone it shows.
         An attribute the Tenant does not define, or a value of the wrong type, is
         `400 invalid_request`.
 
@@ -338,6 +338,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -453,6 +455,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':

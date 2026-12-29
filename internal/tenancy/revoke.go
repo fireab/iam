@@ -43,7 +43,8 @@ func SuspendMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID
 // RemoveMember deletes an Account's Membership inside tx (scoped to the
 // Tenant) and revokes its Grants in that Tenant, like SuspendMember.
 // Its Role assignments go with it: the membership.removed audit event lists
-// them (roles_unassigned, as client_id/role); no role.unassigned is written.
+// them (roles_unassigned, as client_id/role) and the status it had; no
+// role.unassigned is written.
 // Published as membership.removed. ErrMembershipNotFound if there is none.
 func RemoveMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID, by audit.Actor) (Membership, error) {
 	return removeMember(ctx, tx, tenantID, accountID, removedByAdmin, map[string]any{}, by)
@@ -75,7 +76,7 @@ func removeMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID,
 	if err != nil {
 		return Membership{}, err
 	}
-	details["roles_unassigned"], details["reason"] = roles, reason
+	details["roles_unassigned"], details["reason"], details["status"] = roles, reason, m.Status
 	return m, membershipEnded(ctx, tx, m, "membership.removed", session.ReasonMembershipRemoved, by, details)
 }
 

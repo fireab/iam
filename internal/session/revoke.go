@@ -85,6 +85,9 @@ func (s *Store) RevokeRefresh(ctx context.Context, token, clientID string, actor
 	}
 	return s.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+		if err := q.LockRefreshTokenGrant(ctx, tokenHash(token)); err != nil {
+			return fmt.Errorf("session: lock grant: %w", err)
+		}
 		row, err := q.GetRefreshTokenForUpdate(ctx, tokenHash(token))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil

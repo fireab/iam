@@ -156,6 +156,9 @@ type Querier interface {
 	// As GetConsent, and keeps a withdrawal waiting until the transaction ends,
 	// so it sees (and revokes) the Grant made in it.
 	HoldConsent(ctx context.Context, arg HoldConsentParams) ([]string, error)
+	// Keeps an active Membership from being suspended or removed until the
+	// transaction ends.
+	HoldMembership(ctx context.Context, arg HoldMembershipParams) (uuid.UUID, error)
 	// Keeps a passkey from being removed until the transaction ends.
 	HoldPasskey(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
@@ -282,6 +285,9 @@ type Querier interface {
 	// When the password was set, held until the transaction ends: a change
 	// waits for it, or is seen by it.
 	LockPasswordSetAt(ctx context.Context, accountID uuid.UUID) (pgtype.Timestamptz, error)
+	// Before GetRefreshTokenForUpdate: a revocation locks the Grant before its
+	// refresh tokens, and the other order could deadlock with it.
+	LockRefreshTokenGrant(ctx context.Context, tokenHash []byte) error
 	// Serialises changes of one Role's Permissions.
 	LockRole(ctx context.Context, arg LockRoleParams) (Role, error)
 	// Serialises Grant creation for one Account in one Tenant (F11), so two
@@ -347,6 +353,9 @@ type Querier interface {
 	// Every active Grant of a Client in one Tenant (tenant scope), with their
 	// refresh tokens below.
 	RevokeTenantClientGrants(ctx context.Context, arg RevokeTenantClientGrantsParams) ([]RevokeTenantClientGrantsRow, error)
+	// Whether any of the session's Grants in the Tenant was revoked there (see
+	// GetTenantRevocation) since it last authenticated.
+	RevokedInTenantSinceAuth(ctx context.Context, arg RevokedInTenantSinceAuthParams) (bool, error)
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
 	// A new link; the earlier one stops working.

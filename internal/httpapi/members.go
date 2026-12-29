@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/oapi-codegen/nullable"
 
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/httpapi/apigen"
@@ -58,11 +57,8 @@ func (s *Server) ListMembers(ctx context.Context, r apigen.ListMembersRequestObj
 	if err != nil {
 		return nil, err
 	}
-	out := apigen.ListMembers200JSONResponse{Data: []apigen.Member{}, NextCursor: nullable.NewNullNullable[string]()}
-	if len(rows) > limit {
-		rows = rows[:limit]
-		out.NextCursor = nullable.NewNullableWithValue(cursorAfter(rows[limit-1].ID))
-	}
+	rows, next := page(rows, limit, func(m tenancy.Member) uuid.UUID { return m.ID })
+	out := apigen.ListMembers200JSONResponse{Data: []apigen.Member{}, NextCursor: next}
 	for _, m := range rows {
 		out.Data = append(out.Data, member(m))
 	}
@@ -83,7 +79,7 @@ func memberQuery(p apigen.ListMembersParams) (tenancy.MemberQuery, error) {
 		if err != nil {
 			return q, badQuery("role", "invalid_value", "Must be a Role ID")
 		}
-		q.RoleID = id
+		q.RoleID = uuid.NullUUID{UUID: id, Valid: true}
 	}
 	if p.Attribute != nil {
 		key, value, ok := strings.Cut(*p.Attribute, ":")
@@ -216,7 +212,7 @@ func (s *Server) RemoveMember(ctx context.Context, r apigen.RemoveMemberRequestO
 		return nil, err
 	}
 	if err := s.inMember(ctx, r.Mem, func(tx pgx.Tx, m tenancy.Member) error {
-		return tenancy.RemoveMembership(ctx, tx, c.TenantID, m.ID, clientActor(c.ID))
+		return tenancy.RemoveMemberByID(ctx, tx, c.TenantID, m.ID, clientActor(c.ID))
 	}); err != nil {
 		return nil, err
 	}
@@ -295,11 +291,8 @@ func (s *Server) ListMemberGrants(ctx context.Context, r apigen.ListMemberGrants
 	}); err != nil {
 		return nil, err
 	}
-	out := apigen.ListMemberGrants200JSONResponse{Data: []apigen.Grant{}, NextCursor: nullable.NewNullNullable[string]()}
-	if len(rows) > limit {
-		rows = rows[:limit]
-		out.NextCursor = nullable.NewNullableWithValue(cursorAfter(rows[limit-1].ID))
-	}
+	rows, next := page(rows, limit, func(g session.TenantGrant) uuid.UUID { return g.ID })
+	out := apigen.ListMemberGrants200JSONResponse{Data: []apigen.Grant{}, NextCursor: next}
 	for _, g := range rows {
 		out.Data = append(out.Data, apigen.Grant{
 			Id: "grt_" + g.ID.String(), ClientId: "cli_" + g.ClientID.String(), ClientName: g.ClientName, Scopes: g.Scopes,
@@ -317,11 +310,8 @@ func (s *Server) RevokeMemberGrants(ctx context.Context, r apigen.RevokeMemberGr
 	}
 	var n int
 	if err := s.inMember(ctx, r.Mem, func(tx pgx.Tx, m tenancy.Member) error {
-		if m.AccountID == uuid.Nil {
-			return nil // pending: nothing to revoke, and an audit event would name the Account
-		}
 		var err error
-		n, err = session.RevokeInTenantTx(ctx, tx, m.TenantID, m.AccountID, clientActor(c.ID))
+		n, err = tenancy.RevokeMemberGrants(ctx, tx, c.TenantID, m.ID, clientActor(c.ID))
 		return err
 	}); err != nil {
 		return nil, err

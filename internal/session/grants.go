@@ -78,6 +78,10 @@ type GrantInput struct {
 	// NeedsConsent: a Third-party Client, whose Scopes the Account's
 	// Consent must cover.
 	NeedsConsent bool
+	// Hold, if set, runs first in the Grant's transaction. It keeps what the
+	// Grant rests on in the Tenant (the Membership) from ending before the
+	// Grant is there to be revoked with it; false is ErrNotEligible.
+	Hold func(ctx context.Context, tx pgx.Tx) (bool, error)
 }
 
 // Authorize creates (or renews) the Grant for a code exchange and, when
@@ -95,7 +99,24 @@ func (s *Store) Authorize(ctx context.Context, in GrantInput, withRefresh bool) 
 	denied := false
 	err := s.pool.InTenantTx(ctx, in.TenantID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		// A code issued just before a logout must not outlive it.
+		if in.Hold != nil {
+			switch ok, err := in.Hold(ctx, tx); {
+			case err != nil:
+				return err
+			case !ok:
+				return ErrNotEligible
+			}
+		}
+		// A code must not outlive a revocation in the Tenant (F10), for any
+		// Client: the session has to authenticate again first.
+		revoked, err := q.RevokedInTenantSinceAuth(ctx, dbgen.RevokedInTenantSinceAuthParams{SessionID: in.SessionID, TenantID: in.TenantID})
+		if err != nil {
+			return fmt.Errorf("session: revocations in tenant: %w", err)
+		}
+		if revoked {
+			return ErrGrantRevoked
+		}
+		// Nor may a code issued just before a logout outlive it.
 		status, err := q.GetSessionStatus(ctx, in.SessionID)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != dbgen.SessionStatusActive) {
 			return ErrGrantRevoked
@@ -212,8 +233,8 @@ func (s *Store) LookupRefresh(ctx context.Context, token string) (RefreshInfo, e
 	return info, err
 }
 
-// ErrNotEligible is returned by Rotate when the Grant's Tenant is no longer
-// open to the Account and Client (RotateCheck said no). Nothing changed.
+// ErrNotEligible is returned when the Grant's Tenant is no longer open to
+// the Account and Client (RotateCheck or GrantInput.Hold said no). Nothing changed.
 var ErrNotEligible = errors.New("session: grant no longer eligible in its tenant")
 
 // RotateCheck is the caller's re-check of a refresh token's Grant (F5: the
@@ -242,6 +263,9 @@ func (s *Store) Rotate(ctx context.Context, token string, actor audit.Actor, che
 	var evict string // session cache key to delete after a reuse revocation
 	err := s.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+		if err := q.LockRefreshTokenGrant(ctx, tokenHash(token)); err != nil {
+			return fmt.Errorf("session: lock grant: %w", err)
+		}
 		row, err := q.GetRefreshTokenForUpdate(ctx, tokenHash(token))
 		if errors.Is(err, pgx.ErrNoRows) {
 			result = ErrInvalidRefresh

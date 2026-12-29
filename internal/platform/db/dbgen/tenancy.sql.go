@@ -87,6 +87,24 @@ func (q *Queries) GetTenant(ctx context.Context, id uuid.UUID) (Tenant, error) {
 	return i, err
 }
 
+const holdMembership = `-- name: HoldMembership :one
+SELECT id FROM memberships WHERE tenant_id = $1 AND account_id = $2 AND status = 'active' FOR SHARE
+`
+
+type HoldMembershipParams struct {
+	TenantID  uuid.UUID
+	AccountID uuid.UUID
+}
+
+// Keeps an active Membership from being suspended or removed until the
+// transaction ends.
+func (q *Queries) HoldMembership(ctx context.Context, arg HoldMembershipParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, holdMembership, arg.TenantID, arg.AccountID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const insertMembership = `-- name: InsertMembership :one
 INSERT INTO memberships (id, tenant_id, account_id, status, added_by, added_via, attributes)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -448,4 +466,19 @@ func (q *Queries) SetMembershipStatus(ctx context.Context, arg SetMembershipStat
 		&i.Version,
 	)
 	return i, err
+}
+
+const touchMembership = `-- name: TouchMembership :exec
+UPDATE memberships SET version = version + 1, updated_at = now() WHERE id = $1 AND tenant_id = $2
+`
+
+type TouchMembershipParams struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+}
+
+// Its Roles changed, so it has a new version.
+func (q *Queries) TouchMembership(ctx context.Context, arg TouchMembershipParams) error {
+	_, err := q.db.Exec(ctx, touchMembership, arg.ID, arg.TenantID)
+	return err
 }

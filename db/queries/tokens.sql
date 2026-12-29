@@ -53,6 +53,13 @@ JOIN clients c ON c.id = g.client_id
 JOIN iam_sessions s ON s.id = g.session_id
 WHERE rt.token_hash = @token_hash;
 
+-- name: LockRefreshTokenGrant :exec
+-- Before GetRefreshTokenForUpdate: a revocation locks the Grant before its
+-- refresh tokens, and the other order could deadlock with it.
+SELECT g.id FROM grants g
+WHERE g.id = (SELECT rt.grant_id FROM refresh_tokens rt WHERE rt.token_hash = @token_hash)
+FOR NO KEY UPDATE;
+
 -- name: GetRefreshTokenForUpdate :one
 -- The same, locked for rotation.
 SELECT rt.id, rt.grant_id, rt.used_at, rt.revoked_at, rt.expires_at, rt.idle_expires_at,
@@ -157,6 +164,16 @@ RETURNING id, session_id;
 SELECT max(revoked_at)::timestamptz AS revoked_at FROM grants
 WHERE session_id = @session_id AND tenant_id = @tenant_id AND status = 'revoked'
   AND revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled');
+
+-- name: RevokedInTenantSinceAuth :one
+-- Whether any of the session's Grants in the Tenant was revoked there (see
+-- GetTenantRevocation) since it last authenticated.
+SELECT EXISTS (
+  SELECT 1 FROM grants g
+  JOIN iam_sessions s ON s.id = g.session_id
+  WHERE g.session_id = @session_id AND g.tenant_id = @tenant_id AND g.status = 'revoked'
+    AND g.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
+    AND g.revoked_at >= s.auth_time);
 
 -- name: ListAccountGrantsInTenant :many
 -- The active Grants of an Account in one Tenant (tenant scope), oldest

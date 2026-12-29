@@ -73,6 +73,15 @@ func (se stepUpEnv) store() *session.Store { return session.NewStore(se.d.Pool, 
 
 var system = audit.Actor{Type: audit.ActorSystem}
 
+func (e *env) revokeIn(tenantID, accountID uuid.UUID, by audit.Actor) (n int, err error) {
+	ctx := context.Background()
+	err = e.d.Pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		n, err = session.RevokeInTenant(ctx, tx, tenantID, accountID, by)
+		return err
+	})
+	return n, err
+}
+
 // TestTenantRevocation (F10): revoking the Account in Tenant Login ends its
 // Grants there, refresh tokens included, and leaves its IAM Session and
 // its Tenant Beta Grants working. A Platform Admin revocation needs a
@@ -83,7 +92,7 @@ func TestTenantRevocation(t *testing.T) {
 	ctx := context.Background()
 	a := se.signIn(t, "login", "beta")
 
-	n, err := se.store().RevokeInTenant(ctx, se.login.ID, se.acct.ID, system)
+	n, err := se.revokeIn(se.login.ID, se.acct.ID, system)
 	if err != nil || n != 1 {
 		t.Fatalf("RevokeInTenant = %d, %v; want 1 Grant", n, err)
 	}
@@ -122,12 +131,12 @@ func TestTenantRevocation(t *testing.T) {
 	if err := se.store().RevokeSession(ctx, a.sid, noReason); !errors.Is(err, session.ErrReasonRequired) {
 		t.Fatalf("RevokeSession without a reason = %v", err)
 	}
-	if _, err := se.store().RevokeInTenant(ctx, se.login.ID, se.acct.ID, noReason); !errors.Is(err, session.ErrReasonRequired) {
+	if _, err := se.revokeIn(se.login.ID, se.acct.ID, noReason); !errors.Is(err, session.ErrReasonRequired) {
 		t.Fatalf("RevokeInTenant by a Platform Admin without a reason = %v", err)
 	}
 	withReason := noReason
 	withReason.Reason = "ticket 4711: stolen laptop"
-	if _, err := se.store().RevokeInTenant(ctx, se.beta.ID, se.acct.ID, withReason); err != nil {
+	if _, err := se.revokeIn(se.beta.ID, se.acct.ID, withReason); err != nil {
 		t.Fatal(err)
 	}
 	if a.refreshes(t, "beta") || se.outbox(t, "account.security_notice", withReason.Reason) != 1 {

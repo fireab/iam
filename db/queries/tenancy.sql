@@ -89,6 +89,15 @@ UPDATE memberships SET status = @status, version = version + 1, updated_at = now
 WHERE tenant_id = @tenant_id AND account_id = @account_id AND status <> @status
 RETURNING *;
 
+-- name: TouchMembership :exec
+-- Its Roles changed, so it has a new version.
+UPDATE memberships SET version = version + 1, updated_at = now() WHERE id = @id AND tenant_id = @tenant_id;
+
+-- name: HoldMembership :one
+-- Keeps an active Membership from being suspended or removed until the
+-- transaction ends.
+SELECT id FROM memberships WHERE tenant_id = @tenant_id AND account_id = @account_id AND status = 'active' FOR SHARE;
+
 -- name: LockMembership :one
 -- Holds off Role assignments (they lock the row too) until the
 -- Membership is gone.

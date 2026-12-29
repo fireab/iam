@@ -11,11 +11,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/clients"
+	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
 )
 
@@ -255,6 +257,7 @@ func TestListMembers(t *testing.T) {
 		"status=pending":                      {},
 		"role=" + role:                        {ids[3]},
 		"role=rol_" + uuid.NewString():        {},
+		"role=rol_" + uuid.Nil.String():       {},
 		"attribute=region:Oro:mia":            {ids[1], ids[2]},
 		"attribute=region:Oro:mia&limit=1":    {ids[1], ids[2]},
 		"attribute=region:oro:mia":            {},
@@ -377,7 +380,7 @@ func TestUpdateMemberAtOnce(t *testing.T) {
 		if !slices.Equal(got, []int{200, 412, 412, 412, 412, 412}) {
 			t.Fatalf("round %d: %v", round, got)
 		}
-		// Roles, status and removal wait for each other and never deadlock.
+		// Changes of Roles and attributes wait for each other.
 		tag = a.want(t, 200, "", "GET", path, "").etag
 		for i := range 6 {
 			wg.Go(func() {
@@ -524,6 +527,137 @@ func TestMemberSessions(t *testing.T) {
 	a.want(t, 404, "not_found", "DELETE", path, "")
 	if n := se.count(t, `SELECT count(*) FROM accounts WHERE id = $1 AND status = 'active'`, se.acct.ID); n != 1 {
 		t.Error("removing the Member changed the Account")
+	}
+}
+
+// TestRevokeWhileRefreshing: suspending with an attribute change and
+// revoking, while the Member refreshes and signs in, neither deadlock nor
+// leave a Grant behind.
+func TestRevokeWhileRefreshing(t *testing.T) {
+	se := newStepUpEnv(t)
+	a := se.memberAPI(t, se.login.ID)
+	se.inTenantID(t, se.login.ID, func(ctx context.Context, tx pgx.Tx) error {
+		return tenancy.DefineAttribute(ctx, tx, se.login.ID, tenancy.AttributeDef{Key: "region", Type: tenancy.AttributeString}, system)
+	})
+	path := "/" + se.memberID(t, se.login.ID, se.acct.ID)
+	for round := range 6 {
+		tag := a.want(t, 200, "", "PATCH", path, `{"status":"active"}`, "If-Match", a.want(t, 200, "", "GET", path, "").etag).etag
+		devices := make([]signedIn, 3)
+		for i := range devices {
+			devices[i] = se.signIn(t, "login")
+		}
+		var wg sync.WaitGroup
+		for i := range devices {
+			wg.Go(func() {
+				for range 300 {
+					tr := devices[i].b.refresh(t, devices[i].rt["login"])
+					if tr.status != http.StatusOK {
+						if tr.status != http.StatusBadRequest || tr.Error != "invalid_grant" {
+							t.Errorf("round %d: refresh = %d %s", round, tr.status, tr.Error)
+						}
+						return
+					}
+					devices[i].rt["login"] = tr.RefreshToken
+				}
+			})
+		}
+		wg.Go(func() {
+			if got := a.call(t, "POST", path+"/sessions:revoke", ""); got.status != 200 {
+				t.Errorf("round %d: revoke = %d %s", round, got.status, got.body)
+			}
+		})
+		wg.Go(func() {
+			got := a.call(t, "PATCH", path, fmt.Sprintf(`{"status":"suspended","attributes":{"region":"r%d"}}`, round), "If-Match", tag)
+			if got.status != 200 {
+				t.Errorf("round %d: suspend = %d %s", round, got.status, got.body)
+			}
+		})
+		wg.Wait()
+		if n := se.count(t, `SELECT count(*) FROM grants WHERE tenant_id = $1 AND account_id = $2 AND status = 'active'`, se.login.ID, se.acct.ID); n != 0 {
+			t.Fatalf("round %d: %d Grants left", round, n)
+		}
+	}
+}
+
+// TestCodeDoesNotOutliveRevocation: a code from before the Member was
+// suspended, removed or cut off gives no tokens after it, not even when the
+// Member is active again.
+func TestCodeDoesNotOutliveRevocation(t *testing.T) {
+	se := newStepUpEnv(t)
+	a := se.memberAPI(t, se.login.ID)
+	path := "/" + se.memberID(t, se.login.ID, se.acct.ID)
+	set := func(status string) {
+		t.Helper()
+		tag := a.want(t, 200, "", "GET", path, "").etag
+		a.want(t, 200, "", "PATCH", path, `{"status":"`+status+`"}`, "If-Match", tag)
+	}
+	for name, end := range map[string]func(){
+		"revoked":                  func() { a.want(t, 200, "", "POST", path+"/sessions:revoke", "") },
+		"suspended":                func() { set("suspended") },
+		"suspended and back again": func() { set("suspended"); set("active") },
+	} {
+		s := se.signIn(t, "login")
+		_, loc := se.enter(t, s.b, "login", offline)
+		back, err := url.Parse(s.b.do(t, "GET", loc, nil, nil).header.Get("Location"))
+		if err != nil || back.Query().Get("code") == "" {
+			t.Fatalf("%s: no code: %v %v", name, back, err)
+		}
+		// Its Grants were for another Client: this code would make the first
+		// for its own.
+		se.exec(t, `UPDATE grants SET client_id = $1 WHERE session_id = $2`, a.svc.client.ID, s.sid)
+		end()
+		if tr := s.b.exchange(t, back.Query().Get("code")); tr.status != http.StatusBadRequest || tr.Error != "invalid_grant" {
+			t.Errorf("%s: the code gave %d %s", name, tr.status, tr.Error)
+		}
+		if name == "suspended" {
+			set("active")
+		}
+	}
+}
+
+// TestHeldMembership: a revocation waits for the exchange that holds the
+// Membership, and takes its Grant.
+func TestHeldMembership(t *testing.T) {
+	se := newStepUpEnv(t)
+	a := se.memberAPI(t, se.login.ID)
+	path := "/" + se.memberID(t, se.login.ID, se.acct.ID)
+	s := se.signIn(t, "login")
+	held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	in := session.GrantInput{
+		SessionID: s.sid, AccountID: se.acct.ID, TenantID: se.login.ID, Scopes: []string{"openid"},
+		Hold: func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			err := tenancy.HoldMembership(ctx, tx, se.login.ID, se.acct.ID)
+			close(held)
+			<-release
+			return err == nil, err
+		},
+	}
+	if err := se.d.Pool.InPlatformTx(t.Context(), func(tx pgx.Tx) error {
+		return tx.QueryRow(t.Context(), `SELECT client_id FROM grants WHERE session_id = $1`, s.sid).Scan(&in.ClientID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_, err := se.store().Authorize(context.Background(), in, true)
+		done <- err
+	}()
+	<-held
+	revoked := make(chan answered, 1)
+	go func() { revoked <- a.call(t, "POST", path+"/sessions:revoke", "") }()
+	select {
+	case got := <-revoked:
+		t.Errorf("revoked while the exchange held the Membership: %+v", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Errorf("the exchange: %v", err)
+	}
+	if got := <-revoked; got.status != 200 {
+		t.Errorf("revoke = %+v", got)
+	}
+	if n := se.count(t, `SELECT count(*) FROM grants WHERE tenant_id = $1 AND status = 'active'`, se.login.ID); n != 0 {
+		t.Errorf("%d Grants left", n)
 	}
 }
 

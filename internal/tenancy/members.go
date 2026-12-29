@@ -13,6 +13,7 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
+	"github.com/fireab/iam/internal/session"
 )
 
 // Errors of UpdateMember.
@@ -50,7 +51,7 @@ type MemberQuery struct {
 	After      uuid.UUID        // the last Membership ID of the page before; uuid.Nil for the first
 	PageSize   int32            // 1-201
 	Status     MembershipStatus // "" for any
-	RoleID     uuid.UUID        // only Members with this Role, if set
+	RoleID     uuid.NullUUID    // only Members with this Role
 	Attributes Attributes       // only Members that have all these values
 	Identifier string           // only the Member shown with this one, normalised, if set
 }
@@ -73,7 +74,7 @@ func ListMembers(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, page Member
 		return nil, err
 	}
 	return listMembers(ctx, tx, dbgen.ListMembersParams{
-		TenantID: tenantID, After: page.After, PageSize: page.PageSize, Attributes: filter, RoleID: optional(page.RoleID),
+		TenantID: tenantID, After: page.After, PageSize: page.PageSize, Attributes: filter, RoleID: page.RoleID,
 		Status:     dbgen.NullMembershipStatus{MembershipStatus: page.Status, Valid: page.Status != ""},
 		Identifier: pgtype.Text{String: page.Identifier, Valid: page.Identifier != ""},
 	})
@@ -150,21 +151,32 @@ func UpdateMember(ctx context.Context, tx pgx.Tx, tenantID, membershipID uuid.UU
 	case m.Status == MembershipPending:
 		return ErrMembershipPending
 	}
-	if len(change.Attributes) > 0 { // first: see UpdateAttributes
-		if _, err := updateAttributes(ctx, tx, m, change.Attributes, false, by); err != nil {
+	// Locks are taken in the order all transactions take them: definitions,
+	// Grants, audit chain. So the definitions are held before the status
+	// changes, and the attributes, which are audited, change after it.
+	if len(change.Attributes) > 0 {
+		if _, err := heldDefinitions(ctx, q, tenantID); err != nil {
 			return err
 		}
 	}
 	switch change.Status {
 	case "", m.Status:
-		return nil
 	case MembershipSuspended:
-		_, err := SuspendMember(ctx, tx, tenantID, m.AccountID, by)
-		return err
+		if _, err := SuspendMember(ctx, tx, tenantID, m.AccountID, by); err != nil {
+			return err
+		}
 	case MembershipActive:
-		return resumeMember(ctx, tx, m, by)
+		if err := resumeMember(ctx, tx, m, by); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("tenancy: a member cannot be set to %q", change.Status)
 	}
-	return fmt.Errorf("tenancy: a member cannot be set to %q", change.Status)
+	if len(change.Attributes) == 0 {
+		return nil
+	}
+	_, err = updateAttributes(ctx, tx, m, change.Attributes, false, by)
+	return err
 }
 
 // resumeMember makes a suspended Membership, whose row tx has locked,
@@ -195,15 +207,51 @@ func membershipUpdated(ctx context.Context, tx pgx.Tx, m Membership, what string
 	return nil
 }
 
-// RemoveMembership is RemoveMember by the Membership's ID. A pending one
+// RemoveMemberByID is RemoveMember by the Membership's ID. A pending one
 // goes with its Invitation.
-func RemoveMembership(ctx context.Context, tx pgx.Tx, tenantID, membershipID uuid.UUID, by audit.Actor) error {
+func RemoveMemberByID(ctx context.Context, tx pgx.Tx, tenantID, membershipID uuid.UUID, by audit.Actor) error {
 	m, err := lockedMembership(dbgen.New(tx).LockMembershipByID(ctx, dbgen.LockMembershipByIDParams{ID: membershipID, TenantID: tenantID}))
 	if err != nil {
 		return err
 	}
 	_, err = RemoveMember(ctx, tx, tenantID, m.AccountID, by)
 	return err
+}
+
+// RevokeMemberGrants revokes a Member's Grants in the Tenant (docs/04 F10)
+// inside tx, scoped to the Tenant, and returns how many. It waits for a code
+// exchange that holds the Membership (HoldMembership), whose Grant it then
+// revokes too. A pending Member has none, and nothing is audited: the record
+// would name the Account.
+func RevokeMemberGrants(ctx context.Context, tx pgx.Tx, tenantID, membershipID uuid.UUID, by audit.Actor) (int, error) {
+	m, err := lockedMembership(dbgen.New(tx).LockMembershipByID(ctx, dbgen.LockMembershipByIDParams{ID: membershipID, TenantID: tenantID}))
+	if err != nil || m.Status == MembershipPending {
+		return 0, err
+	}
+	return session.RevokeInTenant(ctx, tx, tenantID, m.AccountID, by)
+}
+
+// HoldMembership keeps the Account's active Membership from being suspended
+// or removed until tx, scoped to the Tenant, ends. ErrMembershipNotFound if
+// there is none.
+func HoldMembership(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID) error {
+	_, err := dbgen.New(tx).HoldMembership(ctx, dbgen.HoldMembershipParams{TenantID: tenantID, AccountID: accountID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrMembershipNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("tenancy: hold membership: %w", err)
+	}
+	return nil
+}
+
+// RolesChanged gives a Membership, whose row tx has locked, a new version:
+// its Roles, which internal/clients keeps, are part of it.
+func RolesChanged(ctx context.Context, tx pgx.Tx, tenantID, membershipID uuid.UUID) error {
+	if err := dbgen.New(tx).TouchMembership(ctx, dbgen.TouchMembershipParams{ID: membershipID, TenantID: tenantID}); err != nil {
+		return fmt.Errorf("tenancy: touch membership: %w", err)
+	}
+	return nil
 }
 
 // AttributeFromText reads a value of a Tenant Attribute written as text, as
