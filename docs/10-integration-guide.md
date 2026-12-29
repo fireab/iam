@@ -86,7 +86,7 @@ It sends good and bad tokens and fails if the service accepts any of: wrong `aud
 
 ## 6. Webhooks (receiver)
 
-1. Verify `X-IAM-Signature` = `v1=HMAC_SHA256(secret, timestamp + "." + raw_body)` with a constant-time comparison.
+1. Verify `X-IAM-Signature` = `v1=hex(HMAC_SHA256(secret, timestamp + "." + raw_body))` with a constant-time comparison. The secret is the whole text you were shown, `whsec_` included.
 2. Reject a timestamp more than 5 minutes off.
 3. Deduplicate on `X-IAM-Event-Id` (delivery is at least once).
-4. Respond `2xx` quickly and process asynchronously.
+4. Respond `2xx` within 10 seconds and process asynchronously. Events can arrive out of order.

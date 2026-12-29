@@ -40,7 +40,7 @@ func (e *TooManyAttemptsError) Error() string {
 }
 
 // Audit actions and event types. mfa.enrolled and mfa.removed are also
-// outbox events (webhooks); verification is audited only.
+// outbox events; verification is audited only.
 const (
 	ActionEnrolled         = "mfa.enrolled"
 	ActionRemoved          = "mfa.removed"
@@ -491,7 +491,7 @@ func record(ctx context.Context, tx pgx.Tx, by audit.Actor, accountID uuid.UUID,
 	return nil
 }
 
-// announce writes the outbox event (webhook) for an enrolled or removed
+// announce writes the outbox event for an enrolled or removed
 // factor.
 func announce(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, action string, details map[string]any) error {
 	payload := map[string]any{"account_id": accountID}

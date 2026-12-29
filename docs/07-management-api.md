@@ -67,6 +67,8 @@ Tenant configuration (built in 123ru7v3k7g):
 
 What can be changed with PATCH also has `GET .../{id}`, with its `ETag`. Besides the table: `POST /clients/{cli}:reset-secret` (new secret, shown once; the earlier one stops at once) and `GET /webhooks/{whk}/deliveries` (the delivery log, which gives the ID to replay).
 
+**Webhooks (built in 123ru7v3k7h).** The signing secret is only in the answer that registers the endpoint. `test` queues a `webhook.test` event whatever the endpoint subscribes to. `replay` takes a delivery that ended, delivered or failed; a pending one, or one of a disabled endpoint, is `409 invalid_state`. What is sent, and which events: [03 §9](03-protocols.md).
+
 **A pending Member** shows only what the request that created it gave, and no `account_id`. Otherwise reading it would tell what `POST /users` keeps quiet: that the person already had an Account. The same goes for the Tenant's audit log (`membership.removed` records the `status` the Membership had, so its subject can be hidden too), for webhook payloads (the Account ID is left out while the Membership is `pending`) and for the `identifier` filter, which matches only the Identifier of the request. One thing is accepted: `409 already_member` tells a Tenant that a second Identifier belongs to one of its own Members.
 
 **Platform Clients in a Tenant.** A Tenant reads their Roles and Permissions and sets its own Claim Mapping and Client Policy for them. It cannot change their Roles (`403 not_owner`).

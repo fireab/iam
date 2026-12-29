@@ -15,20 +15,22 @@ import (
 
 	"github.com/fireab/iam/internal/backchannel"
 	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/events/webhooks"
 	"github.com/fireab/iam/internal/notice"
 	"github.com/fireab/iam/internal/onboarding"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/crypto"
 	"github.com/fireab/iam/internal/platform/db"
+	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
 	"github.com/fireab/iam/internal/token"
 )
 
-// Run runs the outbox dispatcher, the scheduled jobs and the internal
+// Run runs the outbox dispatcher, the webhook sender, the scheduled jobs and the internal
 // listener (/metrics, /health/*) until ctx is cancelled. It then lets the
-// dispatcher finish its current batch and waits for running jobs, so the
+// first two finish their current batch and waits for running jobs, so the
 // database pool is not closed under them.
 func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool, keyring *crypto.Keyring, notices *notice.Sender, invitations *onboarding.Sender, args []string) error {
 	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
@@ -38,15 +40,13 @@ func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool
 	}
 
 	dispatcher := newDispatcher(pool, backchannel.New(pool, token.NewKeyStore(pool, keyring), cfg.Issuer), notices, invitations)
-	deps.Metrics.Registry.MustRegister(dispatcher.Collectors()...)
+	hooks := webhooks.NewSender(pool, keyring, cfg.Env == config.EnvDev)
+	deps.Metrics.Registry.MustRegister(append(dispatcher.Collectors(), hooks.Collectors()...)...)
 
 	slog.InfoContext(ctx, "worker started")
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		dispatcher.Run(ctx)
-	}()
+	wg.Go(func() { dispatcher.Run(ctx) })
+	wg.Go(func() { hooks.Run(ctx) })
 	waitJobs := runScheduler(ctx, pool, defaultJobs())
 
 	err := server.RunInternal(ctx, *metricsAddr, deps)
@@ -57,12 +57,13 @@ func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool
 }
 
 // newDispatcher returns the outbox dispatcher with every handler registered.
-// Handlers (webhooks, notifications) are added here as their milestones
-// land. Until webhook fan-out exists (M5), events with no consumer yet are
-// acknowledged, so they do not retry for a day and dead-letter; an
-// unlisted type still fails loudly ("no handler").
+// A type without one fails loudly ("no handler") and is dead-lettered after
+// a day, so every published type is listed here or in webhooks.EventTypes.
 func newDispatcher(pool *db.Pool, logout *backchannel.Sender, notices *notice.Sender, invitations *onboarding.Sender) *events.Dispatcher {
 	dispatcher := events.NewDispatcher(pool)
+	for _, t := range webhooks.EventTypes {
+		dispatcher.Handle(t, webhooks.FanOut)
+	}
 	for _, t := range unconsumedEventTypes {
 		dispatcher.Handle(t, acknowledge)
 	}
@@ -72,16 +73,15 @@ func newDispatcher(pool *db.Pool, logout *backchannel.Sender, notices *notice.Se
 	return dispatcher
 }
 
-// unconsumedEventTypes are published today but have no consumer yet; the
-// webhook fan-out (M5) replaces acknowledge for them.
+// unconsumedEventTypes are published but nothing outside the module that
+// publishes them reacts to them yet. Those about an Account belong to no
+// Tenant, so no webhook gets them (webhooks.EventTypes).
 var unconsumedEventTypes = []string{
-	"account.created",
-	"tenant.created", "membership.invited", "membership.created", "membership.suspended", "membership.removed",
-	"client.created", "client.updated", "client.secret_reset",
-	"credential.changed", "mfa.enrolled", "mfa.removed",
-	"login.succeeded", "login.failed",
-	"security.refresh_reuse_detected",
-	"session.revoked", "grant.revoked",
+	"account.created", "credential.changed", "mfa.enrolled", "mfa.removed",
+	"login.succeeded", "login.failed", "session.revoked",
+	"tenant.created", // no endpoint can exist yet
+	policy.ActionTenantPolicyUpdated, policy.ActionClientPolicyUpdated,
+	webhooks.EventTest, // queued to its endpoint already
 }
 
 // acknowledge marks an event delivered without doing anything.

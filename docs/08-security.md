@@ -64,7 +64,7 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
   - Each SMS handed to the gateway is audited, before the call, as `sms.sent` on the Tenant's chain with its country, never the number, and counted in `iam_sms_total{result,country}`.
   - Password reset sends to someone who has not signed in. Each kind of message counts per number, Account and IP on its own, and reset SMS stop at half the country limit and half the Tenant's daily budget, so flooding resets leaves the other half to sign-ins.
   - The challenge is not built yet: it needs a CAPTCHA provider to be chosen.
-- Webhook URLs and `backchannel_logout_uri` are checked against SSRF on registration and at each connection, after DNS resolution (`internal/platform/safehttp`): no private, loopback, link-local, CGNAT or multicast addresses, no proxy, and redirects are not followed. Development Clients may use http on loopback.
+- Webhook URLs and `backchannel_logout_uri` are checked against SSRF on registration and at each connection, after DNS resolution (`internal/platform/safehttp`): no private, loopback, link-local, CGNAT or multicast addresses, no proxy, and redirects are not followed. Development Clients, and webhooks when `IAM_ENV=dev`, may use http on loopback.
 
 ## 6. Platform Admin safeguards (ADR 0005)
 

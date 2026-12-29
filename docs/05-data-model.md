@@ -619,25 +619,29 @@ CREATE TABLE webhook_endpoints (
   id           uuid PRIMARY KEY,
   tenant_id    uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   url          text NOT NULL,
-  event_types  text[] NOT NULL,
+  event_types  text[] NOT NULL CHECK (cardinality(event_types) > 0),
   secret_enc   bytea NOT NULL,
   key_version  int NOT NULL,
   enabled      boolean NOT NULL DEFAULT true,
+  version      bigint NOT NULL DEFAULT 1,  -- the ETag
   created_at   timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE webhook_deliveries (
   id            uuid PRIMARY KEY,
-  endpoint_id   uuid NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,
-  tenant_id     uuid NOT NULL,
+  endpoint_id   uuid NOT NULL,             -- no foreign key: a dispatch batch would hold the endpoint against its deletion
+  tenant_id     uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   event_id      uuid NOT NULL REFERENCES outbox_events(id),
-  attempt       int NOT NULL DEFAULT 0,
-  status        text NOT NULL,              -- pending | delivered | failed
-  next_attempt_at timestamptz,
+  attempt       int NOT NULL DEFAULT 0,    -- since queued_at
+  status        text NOT NULL,             -- pending | delivered | failed
+  next_attempt_at timestamptz,             -- only while pending; during an attempt, the end of its lease
   last_status_code int,
-  last_error    text,
+  last_error    text,                      -- one of a few fixed texts, or the status
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  queued_at     timestamptz NOT NULL DEFAULT now(),  -- the 24 h of retries start here; a replay renews it
   UNIQUE (endpoint_id, event_id)
 );
+-- RLS on both: standard tenant_isolation policy. The worker works in platform scope.
 
 CREATE TABLE notification_templates (
   id         uuid PRIMARY KEY,
@@ -751,7 +755,7 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | `sms_usage` | delete days older than 90 days |
 | `outbox_events` processed | delete after 7 days; while a `webhook_deliveries` row refers to it, with that row (a replay needs the payload) |
 | `outbox_events` dead-lettered | delete after 30 days (replay before then) |
-| `webhook_deliveries` | keep 30 days |
+| `webhook_deliveries` | keep 30 days after it was last queued, longer while `pending` |
 | `audit_events` | drop monthly partitions older than retention (default 12 months) |
 | Tenants `suspended` > 30 days | purge (F15) |
 | Accounts `pending_deletion` > 14 days | purge, scrub personal data from audit rows |

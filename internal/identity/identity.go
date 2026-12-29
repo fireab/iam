@@ -131,7 +131,7 @@ func CreateAccount(ctx context.Context, tx pgx.Tx, in NewAccount, by audit.Actor
 	return acc, ident, nil
 }
 
-// accountCreated is the account.created event payload (docs/03 §webhooks).
+// accountCreated is the account.created event payload.
 type accountCreated struct {
 	AccountID uuid.UUID `json:"account_id"`
 	Status    string    `json:"status"`

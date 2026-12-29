@@ -233,12 +233,29 @@ type BackchannelLogout struct {
 	Reason      string    `json:"reason"`
 }
 
+// ReasonSessionEnded is what grant.revoked gives a Tenant for a reason that
+// is about the Account, not about the Tenant.
+const ReasonSessionEnded = "session_ended"
+
+// tenantReason is the reason a Tenant may read in a webhook. An Account can
+// be a Member of several Tenants: that its password changed, its factors
+// were reset or it was disabled is not told to each of them (docs/03 §9).
+// Only the reasons listed are passed on, so a new one is not told by mistake.
+func tenantReason(reason string) string {
+	switch reason {
+	case ReasonLogout, ReasonClientRevoked, ReasonRevokedByAdmin, ReasonMembershipSuspended, ReasonMembershipRemoved,
+		ReasonClientDisabled, ReasonConsentWithdrawn, ReasonSessionLimit:
+		return reason
+	}
+	return ReasonSessionEnded
+}
+
 // publishGrantRevoked emits grant.revoked to the Grant's Tenant (docs/03
 // webhook event types) and, unless the Client revoked the Grant itself,
 // logout.backchannel, so the Client hears that the session ended for it
 // (F9, F10). The worker skips Clients without a backchannel_logout_uri.
 func publishGrantRevoked(ctx context.Context, tx pgx.Tx, g grantRevoked) error {
-	payload := map[string]any{"grant_id": g.grantID, "account_id": g.accountID, "reason": g.reason}
+	payload := map[string]any{"grant_id": g.grantID, "account_id": g.accountID, "reason": tenantReason(g.reason)}
 	if g.clientRef != "" {
 		payload["client_id"] = g.clientRef
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/fireab/iam/internal/events/webhooks"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 	"github.com/fireab/iam/internal/tenancy"
@@ -127,6 +128,9 @@ func defaultJobs() []Job {
 				_, err := tenancy.ExpireInvitations(ctx, tx)
 				return err
 			},
+		},
+		{
+			Name: "webhook_purge", LockKey: db.LockJobWebhookPurge, Interval: time.Hour, Run: webhooks.Purge,
 		},
 		{
 			Name: "outbox_purge", LockKey: db.LockJobOutboxPurge, Interval: time.Hour,

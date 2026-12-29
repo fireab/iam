@@ -163,9 +163,10 @@ func (q *Queries) OutboxLagSeconds(ctx context.Context) (float64, error) {
 }
 
 const purgeProcessedOutbox = `-- name: PurgeProcessedOutbox :execrows
-DELETE FROM outbox_events
-WHERE processed_at < now() - make_interval(secs => $1::float8)
-   OR dead_at < now() - make_interval(secs => $2::float8)
+DELETE FROM outbox_events o
+WHERE (o.processed_at < now() - make_interval(secs => $1::float8)
+    OR o.dead_at < now() - make_interval(secs => $2::float8))
+  AND NOT EXISTS (SELECT 1 FROM webhook_deliveries d WHERE d.event_id = o.id)
 `
 
 type PurgeProcessedOutboxParams struct {
@@ -174,7 +175,8 @@ type PurgeProcessedOutboxParams struct {
 }
 
 // Retention (docs/05 §5): processed events after the first age, dead-lettered
-// events after the second.
+// events after the second. One a webhook delivery refers to stays with it: a
+// replay needs the payload.
 func (q *Queries) PurgeProcessedOutbox(ctx context.Context, arg PurgeProcessedOutboxParams) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeProcessedOutbox, arg.ProcessedOlderThanSeconds, arg.DeadOlderThanSeconds)
 	if err != nil {

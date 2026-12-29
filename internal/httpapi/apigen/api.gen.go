@@ -650,8 +650,6 @@ func (e WebhookDeliveryStatus) Valid() bool {
 
 // Defines values for WebhookEventType.
 const (
-	WebhookEventTypeAccountCreated               WebhookEventType = "account.created"
-	WebhookEventTypeAccountDeleted               WebhookEventType = "account.deleted"
 	WebhookEventTypeClientCreated                WebhookEventType = "client.created"
 	WebhookEventTypeClientDeleted                WebhookEventType = "client.deleted"
 	WebhookEventTypeClientDisabled               WebhookEventType = "client.disabled"
@@ -659,33 +657,22 @@ const (
 	WebhookEventTypeClientUpdated                WebhookEventType = "client.updated"
 	WebhookEventTypeConsentGiven                 WebhookEventType = "consent.given"
 	WebhookEventTypeConsentWithdrawn             WebhookEventType = "consent.withdrawn"
-	WebhookEventTypeCredentialChanged            WebhookEventType = "credential.changed"
 	WebhookEventTypeGrantRevoked                 WebhookEventType = "grant.revoked"
-	WebhookEventTypeLoginFailed                  WebhookEventType = "login.failed"
-	WebhookEventTypeLoginSucceeded               WebhookEventType = "login.succeeded"
 	WebhookEventTypeMembershipCreated            WebhookEventType = "membership.created"
 	WebhookEventTypeMembershipInvited            WebhookEventType = "membership.invited"
 	WebhookEventTypeMembershipRemoved            WebhookEventType = "membership.removed"
 	WebhookEventTypeMembershipSuspended          WebhookEventType = "membership.suspended"
 	WebhookEventTypeMembershipUpdated            WebhookEventType = "membership.updated"
-	WebhookEventTypeMfaEnrolled                  WebhookEventType = "mfa.enrolled"
-	WebhookEventTypeMfaRemoved                   WebhookEventType = "mfa.removed"
 	WebhookEventTypeRoleAssigned                 WebhookEventType = "role.assigned"
 	WebhookEventTypeRoleDeleted                  WebhookEventType = "role.deleted"
 	WebhookEventTypeRoleUnassigned               WebhookEventType = "role.unassigned"
 	WebhookEventTypeSecurityRefreshReuseDetected WebhookEventType = "security.refresh_reuse_detected"
-	WebhookEventTypeSessionRevoked               WebhookEventType = "session.revoked"
-	WebhookEventTypeTenantCreated                WebhookEventType = "tenant.created"
 	WebhookEventTypeTenantSuspended              WebhookEventType = "tenant.suspended"
 )
 
 // Valid indicates whether the value is a known member of the WebhookEventType enum.
 func (e WebhookEventType) Valid() bool {
 	switch e {
-	case WebhookEventTypeAccountCreated:
-		return true
-	case WebhookEventTypeAccountDeleted:
-		return true
 	case WebhookEventTypeClientCreated:
 		return true
 	case WebhookEventTypeClientDeleted:
@@ -700,13 +687,7 @@ func (e WebhookEventType) Valid() bool {
 		return true
 	case WebhookEventTypeConsentWithdrawn:
 		return true
-	case WebhookEventTypeCredentialChanged:
-		return true
 	case WebhookEventTypeGrantRevoked:
-		return true
-	case WebhookEventTypeLoginFailed:
-		return true
-	case WebhookEventTypeLoginSucceeded:
 		return true
 	case WebhookEventTypeMembershipCreated:
 		return true
@@ -718,10 +699,6 @@ func (e WebhookEventType) Valid() bool {
 		return true
 	case WebhookEventTypeMembershipUpdated:
 		return true
-	case WebhookEventTypeMfaEnrolled:
-		return true
-	case WebhookEventTypeMfaRemoved:
-		return true
 	case WebhookEventTypeRoleAssigned:
 		return true
 	case WebhookEventTypeRoleDeleted:
@@ -729,10 +706,6 @@ func (e WebhookEventType) Valid() bool {
 	case WebhookEventTypeRoleUnassigned:
 		return true
 	case WebhookEventTypeSecurityRefreshReuseDetected:
-		return true
-	case WebhookEventTypeSessionRevoked:
-		return true
-	case WebhookEventTypeTenantCreated:
 		return true
 	case WebhookEventTypeTenantSuspended:
 		return true
@@ -2412,6 +2385,7 @@ type PolicyChange struct {
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
 // | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
+// | 409 | `limit_reached` | The Tenant has as many as it can have |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
 // | 412 | `precondition_failed` | `If-Match` names an older version |
@@ -2960,15 +2934,16 @@ type WebhookCreated struct {
 	// Examples: whk_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c07
 	Id WebhookId `json:"id"`
 
-	// Secret Key of the `X-IAM-Signature` HMAC. Shown in this response only.
+	// Secret Key of the `X-IAM-Signature` HMAC, with its prefix `whsec_`. Shown in this response only.
 	Secret string `json:"secret"`
 
 	// Url HTTPS, never a private or loopback address.
 	Url string `json:"url"`
 }
 
-// WebhookDelivery The delivery of one event to one endpoint. Kept 30 days.
+// WebhookDelivery The delivery of one event to one endpoint. Kept 30 days after it was last queued.
 type WebhookDelivery struct {
+	// Attempts Since it was queued; a replay starts again at 0.
 	Attempts int `json:"attempts"`
 
 	// EventId Sent as `X-IAM-Event-Id`. A replay keeps it, so a receiver can deduplicate.
@@ -2990,10 +2965,10 @@ type WebhookDelivery struct {
 	// LastStatusCode The receiver's last answer.
 	LastStatusCode nullable.Nullable[int] `json:"last_status_code"`
 
-	// NextAttemptAt When it is tried again; `null` when it is not.
+	// NextAttemptAt When it is tried again; `null` when it is not. While an attempt runs, when that counts as lost.
 	NextAttemptAt nullable.Nullable[time.Time] `json:"next_attempt_at"`
 
-	// Status `failed` after 24 hours of retries.
+	// Status `failed` after 24 hours of retries, or when due while the endpoint was disabled.
 	Status WebhookDeliveryStatus `json:"status"`
 
 	// WebhookId A webhook endpoint.
@@ -3002,7 +2977,7 @@ type WebhookDelivery struct {
 	WebhookId WebhookId `json:"webhook_id"`
 }
 
-// WebhookDeliveryStatus `failed` after 24 hours of retries.
+// WebhookDeliveryStatus `failed` after 24 hours of retries, or when due while the endpoint was disabled.
 type WebhookDeliveryStatus string
 
 // WebhookDeliveryId The delivery of one event to one webhook endpoint.
@@ -3018,7 +2993,30 @@ type WebhookDeliveryPage struct {
 	NextCursor nullable.Nullable[string] `json:"next_cursor"`
 }
 
-// WebhookEventType An event type (docs/03 §9). New ones may be added.
+// WebhookEvent What an endpoint receives. It is the same at every attempt and replay.
+type WebhookEvent struct {
+	// Data IDs and what changed (a Role by its name), never personal data. `client_id` is
+	// the public one. `account_id` is left out while the Membership is `pending`.
+	Data map[string]any `json:"data"`
+
+	// Id An audit or webhook event.
+	//
+	// Examples: evt_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c08
+	Id         EventId   `json:"id"`
+	OccurredAt time.Time `json:"occurred_at"`
+
+	// TenantId A Tenant, as in the `tenant_id` claim.
+	//
+	// Examples: ten_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c09
+	TenantId TenantId `json:"tenant_id"`
+
+	// Type An event type, or `webhook.test`.
+	Type string `json:"type"`
+}
+
+// WebhookEventType An event of the Tenant (docs/03 §9). New ones may be added. What happens to an
+// Account as a whole (sign-ins, credentials, factors) is not among them: an
+// Account can be in several Tenants. A global sign-out shows as `grant.revoked`.
 type WebhookEventType string
 
 // WebhookId A webhook endpoint.
@@ -3206,6 +3204,7 @@ type WebhookIdPath = WebhookId
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
 // | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
+// | 409 | `limit_reached` | The Tenant has as many as it can have |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
 // | 412 | `precondition_failed` | `If-Match` names an older version |
@@ -3254,6 +3253,7 @@ type BadRequest = Problem
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
 // | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
+// | 409 | `limit_reached` | The Tenant has as many as it can have |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
 // | 412 | `precondition_failed` | `If-Match` names an older version |
@@ -3302,6 +3302,7 @@ type Conflict = Problem
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
 // | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
+// | 409 | `limit_reached` | The Tenant has as many as it can have |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
 // | 412 | `precondition_failed` | `If-Match` names an older version |
@@ -3350,6 +3351,7 @@ type Forbidden = Problem
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
 // | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
+// | 409 | `limit_reached` | The Tenant has as many as it can have |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
 // | 412 | `precondition_failed` | `If-Match` names an older version |
@@ -3398,6 +3400,7 @@ type InternalError = Problem
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
 // | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
+// | 409 | `limit_reached` | The Tenant has as many as it can have |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
 // | 412 | `precondition_failed` | `If-Match` names an older version |
@@ -3446,6 +3449,7 @@ type NotFound = Problem
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
 // | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
+// | 409 | `limit_reached` | The Tenant has as many as it can have |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
 // | 412 | `precondition_failed` | `If-Match` names an older version |
@@ -3494,6 +3498,7 @@ type PayloadTooLarge = Problem
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
 // | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
+// | 409 | `limit_reached` | The Tenant has as many as it can have |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
 // | 412 | `precondition_failed` | `If-Match` names an older version |
@@ -3542,6 +3547,7 @@ type PreconditionFailed = Problem
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
 // | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
+// | 409 | `limit_reached` | The Tenant has as many as it can have |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
 // | 412 | `precondition_failed` | `If-Match` names an older version |
@@ -3590,6 +3596,7 @@ type TooManyRequests = Problem
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
 // | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
+// | 409 | `limit_reached` | The Tenant has as many as it can have |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
 // | 412 | `precondition_failed` | `If-Match` names an older version |
@@ -3638,6 +3645,7 @@ type Unauthorized = Problem
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
 // | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
+// | 409 | `limit_reached` | The Tenant has as many as it can have |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
 // | 412 | `precondition_failed` | `If-Match` names an older version |
@@ -3686,6 +3694,7 @@ type UnprocessableContent = Problem
 // | 409 | `invalid_state` | The resource is in a state that does not allow it |
 // | 409 | `identifier_taken` | Another Account has the Identifier |
 // | 409 | `in_use` | Something still depends on it |
+// | 409 | `limit_reached` | The Tenant has as many as it can have |
 // | 409 | `invitation_expired` | The Invitation is no longer open |
 // | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
 // | 412 | `precondition_failed` | `If-Match` names an older version |
@@ -4801,6 +4810,19 @@ type TestWebhookParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// ReceiveEventParams defines parameters for ReceiveEvent.
+type ReceiveEventParams struct {
+	// XIAMEventId The same at every attempt and replay.
+	XIAMEventId   EventId `json:"X-IAM-Event-Id"`
+	XIAMEventType string  `json:"X-IAM-Event-Type"`
+
+	// XIAMTimestamp When this attempt was signed, in Unix seconds.
+	XIAMTimestamp string `json:"X-IAM-Timestamp"`
+
+	// XIAMSignature `v1=` and the hex HMAC-SHA256, keyed with the secret, of the timestamp, a dot and the raw body.
+	XIAMSignature string `json:"X-IAM-Signature"`
+}
+
 // CreateAttributeDefinitionJSONRequestBody defines body for CreateAttributeDefinition for application/json ContentType.
 type CreateAttributeDefinitionJSONRequestBody = AttributeDefinitionCreate
 
@@ -4905,6 +4927,9 @@ type CreateWebhookJSONRequestBody = WebhookCreate
 
 // UpdateWebhookJSONRequestBody defines body for UpdateWebhook for application/json ContentType.
 type UpdateWebhookJSONRequestBody = WebhookUpdate
+
+// ReceiveEventJSONRequestBody defines body for ReceiveEvent for application/json ContentType.
+type ReceiveEventJSONRequestBody = WebhookEvent
 
 // Getter for additional properties for Jwk. Returns the specified
 // element and whether it was found
@@ -11802,6 +11827,135 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 
 	return r
+}
+
+// WebhookReceiverInterface represents handlers for receiving inbound
+// webhook requests. Each webhook becomes a Handle*Webhook
+// method that the implementation fills in. The caller mounts the per-
+// webhook http.Handler returned by {Op}WebhookHandler at
+// whatever URL path they advertise to senders.
+type WebhookReceiverInterface interface {
+	// An event of the Tenant
+	// HandleReceiveEventWebhook handles the POST webhook for event.
+	HandleReceiveEventWebhook(w http.ResponseWriter, r *http.Request, params ReceiveEventParams)
+}
+
+// WebhookReceiverMiddlewareFunc wraps an http.Handler with cross-
+// cutting behavior (signature verification, logging, rate limiting, ...).
+type WebhookReceiverMiddlewareFunc func(http.Handler) http.Handler
+
+// ReceiveEventWebhookHandler returns the http.Handler for the event webhook.
+// Mount this at the URL path advertised to webhook senders. errHandler
+// may be nil; if so, parameter-binding errors return 400 with the error
+// message. Middlewares are applied in the order provided -- the last
+// argument becomes the outermost wrapper.
+func ReceiveEventWebhookHandler(si WebhookReceiverInterface, errHandler func(w http.ResponseWriter, r *http.Request, err error), middlewares ...WebhookReceiverMiddlewareFunc) http.Handler {
+	if errHandler == nil {
+		errHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		}
+	}
+	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		_ = err
+
+		// Parameter object where we will unmarshal all parameters from the request.
+		var params ReceiveEventParams
+
+		// ------------- Required header parameter "X-IAM-Event-Id" -------------
+		if valueList, found := r.Header[http.CanonicalHeaderKey("X-IAM-Event-Id")]; found {
+			var XIAMEventId EventId
+			n := len(valueList)
+			if n != 1 {
+				errHandler(w, r, &TooManyValuesForParamError{ParamName: "X-IAM-Event-Id", Count: n})
+				return
+			}
+
+			err = runtime.BindStyledParameterWithOptions("simple", "X-IAM-Event-Id", valueList[0], &XIAMEventId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+			if err != nil {
+				errHandler(w, r, &InvalidParamFormatError{ParamName: "X-IAM-Event-Id", Err: err})
+				return
+			}
+			params.XIAMEventId = XIAMEventId
+
+		} else {
+			err := fmt.Errorf("Header parameter X-IAM-Event-Id is required, but not found")
+			errHandler(w, r, &RequiredHeaderError{ParamName: "X-IAM-Event-Id", Err: err})
+			return
+		}
+
+		// ------------- Required header parameter "X-IAM-Event-Type" -------------
+		if valueList, found := r.Header[http.CanonicalHeaderKey("X-IAM-Event-Type")]; found {
+			var XIAMEventType string
+			n := len(valueList)
+			if n != 1 {
+				errHandler(w, r, &TooManyValuesForParamError{ParamName: "X-IAM-Event-Type", Count: n})
+				return
+			}
+
+			err = runtime.BindStyledParameterWithOptions("simple", "X-IAM-Event-Type", valueList[0], &XIAMEventType, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+			if err != nil {
+				errHandler(w, r, &InvalidParamFormatError{ParamName: "X-IAM-Event-Type", Err: err})
+				return
+			}
+			params.XIAMEventType = XIAMEventType
+
+		} else {
+			err := fmt.Errorf("Header parameter X-IAM-Event-Type is required, but not found")
+			errHandler(w, r, &RequiredHeaderError{ParamName: "X-IAM-Event-Type", Err: err})
+			return
+		}
+
+		// ------------- Required header parameter "X-IAM-Timestamp" -------------
+		if valueList, found := r.Header[http.CanonicalHeaderKey("X-IAM-Timestamp")]; found {
+			var XIAMTimestamp string
+			n := len(valueList)
+			if n != 1 {
+				errHandler(w, r, &TooManyValuesForParamError{ParamName: "X-IAM-Timestamp", Count: n})
+				return
+			}
+
+			err = runtime.BindStyledParameterWithOptions("simple", "X-IAM-Timestamp", valueList[0], &XIAMTimestamp, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+			if err != nil {
+				errHandler(w, r, &InvalidParamFormatError{ParamName: "X-IAM-Timestamp", Err: err})
+				return
+			}
+			params.XIAMTimestamp = XIAMTimestamp
+
+		} else {
+			err := fmt.Errorf("Header parameter X-IAM-Timestamp is required, but not found")
+			errHandler(w, r, &RequiredHeaderError{ParamName: "X-IAM-Timestamp", Err: err})
+			return
+		}
+
+		// ------------- Required header parameter "X-IAM-Signature" -------------
+		if valueList, found := r.Header[http.CanonicalHeaderKey("X-IAM-Signature")]; found {
+			var XIAMSignature string
+			n := len(valueList)
+			if n != 1 {
+				errHandler(w, r, &TooManyValuesForParamError{ParamName: "X-IAM-Signature", Count: n})
+				return
+			}
+
+			err = runtime.BindStyledParameterWithOptions("simple", "X-IAM-Signature", valueList[0], &XIAMSignature, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+			if err != nil {
+				errHandler(w, r, &InvalidParamFormatError{ParamName: "X-IAM-Signature", Err: err})
+				return
+			}
+			params.XIAMSignature = XIAMSignature
+
+		} else {
+			err := fmt.Errorf("Header parameter X-IAM-Signature is required, but not found")
+			errHandler(w, r, &RequiredHeaderError{ParamName: "X-IAM-Signature", Err: err})
+			return
+		}
+
+		si.HandleReceiveEventWebhook(w, r, params)
+	})
+	for _, mw := range middlewares {
+		h = mw(h)
+	}
+	return h
 }
 
 type BadRequestApplicationProblemPlusJSONResponse Problem
@@ -28062,6 +28216,22 @@ func (response CreateWebhook409ApplicationProblemPlusJSONResponse) VisitCreateWe
 	return err
 }
 
+type CreateWebhook413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response CreateWebhook413ApplicationProblemPlusJSONResponse) VisitCreateWebhookResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateWebhook415ApplicationProblemPlusJSONResponse struct {
 	UnsupportedMediaTypeApplicationProblemPlusJSONResponse
 }
@@ -28711,6 +28881,22 @@ func (response UpdateWebhook412ApplicationProblemPlusJSONResponse) VisitUpdateWe
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateWebhook413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateWebhook413ApplicationProblemPlusJSONResponse) VisitUpdateWebhookResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }

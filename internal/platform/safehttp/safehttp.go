@@ -1,5 +1,5 @@
 // Package safehttp makes outbound HTTP requests to URLs that Clients and
-// Tenants register (back-channel logout now, webhooks in M5) without
+// Tenants register (back-channel logout, webhooks) without
 // letting them reach the IAM's own network (docs/08: no private, loopback
 // or link-local addresses; redirects are not followed).
 package safehttp
@@ -35,7 +35,8 @@ var blocked = []netip.Prefix{
 }
 
 // Allowed reports whether an outbound request may connect to ip. Loopback
-// is allowed only when allowLoopback is set (development Clients).
+// is allowed only when allowLoopback is set (development Clients, and
+// webhooks when IAM_ENV is dev).
 func Allowed(ip netip.Addr, allowLoopback bool) bool {
 	ip = ip.Unmap()
 	if ip.IsLoopback() {
@@ -76,7 +77,7 @@ func CheckURL(raw string, development bool) error {
 	}
 	switch {
 	case loopback && !development:
-		return fmt.Errorf("%w: %q: loopback is allowed only for development Clients", ErrBlockedAddress, raw)
+		return fmt.Errorf("%w: %q: loopback is allowed only for development", ErrBlockedAddress, raw)
 	case u.Scheme == "https", u.Scheme == "http" && development && loopback:
 		return nil
 	default:
@@ -99,7 +100,7 @@ func LoopbackHost(host string) bool {
 // NewClient returns an HTTP client for registered URLs: every connection's
 // resolved address is checked (so a host name cannot be pointed at the
 // internal network later), redirects are not followed, and each request
-// is bounded by timeout. allowLoopback is for development Clients.
+// is bounded by timeout. allowLoopback is as in Allowed.
 func NewClient(timeout time.Duration, allowLoopback bool) *http.Client {
 	dialer := &net.Dialer{
 		Timeout: timeout,

@@ -41,10 +41,12 @@ WHERE processed_at IS NULL AND dead_at IS NULL;
 
 -- name: PurgeProcessedOutbox :execrows
 -- Retention (docs/05 §5): processed events after the first age, dead-lettered
--- events after the second.
-DELETE FROM outbox_events
-WHERE processed_at < now() - make_interval(secs => @processed_older_than_seconds::float8)
-   OR dead_at < now() - make_interval(secs => @dead_older_than_seconds::float8);
+-- events after the second. One a webhook delivery refers to stays with it: a
+-- replay needs the payload.
+DELETE FROM outbox_events o
+WHERE (o.processed_at < now() - make_interval(secs => @processed_older_than_seconds::float8)
+    OR o.dead_at < now() - make_interval(secs => @dead_older_than_seconds::float8))
+  AND NOT EXISTS (SELECT 1 FROM webhook_deliveries d WHERE d.event_id = o.id);
 
 -- name: JobLastRun :one
 SELECT last_run_at FROM worker_job_runs WHERE name = @name;

@@ -2164,7 +2164,7 @@ paths:
       description: |
         Sets the new password (docs/08 §2: length, breached-password check) and
         in the same transaction ends every IAM Session of the Account, audits
-        `credential.changed`, publishes it as a webhook event and has the worker
+        `credential.changed`, publishes it as an outbox event and has the worker
         notify the Account. It does not sign the user in. At the next sign-in an
         enrolled second factor must be passed, whatever the Tenant's Policy asks.
 
