@@ -656,11 +656,15 @@ paths:
       operationId: listInvitations
       summary: List Invitations
       description: |
-        Lists the open Invitations of this Tenant, newest first.
+        Lists the open and expired Invitations of this Tenant, newest first. They show
+        the identifier the request gave, never anything of the person's Account.
+        Answered and cancelled Invitations are not listed.
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7e
       security:
         - managementToken: ['memberships:manage']
@@ -701,8 +705,12 @@ paths:
       operationId: resendInvitation
       summary: Send an Invitation again
       description: |
-        Sends a new link or code; the earlier one stops working. The Tenant Policy
-        limits how often per day (`onboarding.resend_limit_per_day`).
+        Sends a new link, by the same channel, with a new lifetime
+        (`onboarding.link_ttl`). The earlier link stops working at once. An expired
+        Invitation is open again. The Tenant Policy limits how often per UTC day
+        (`onboarding.resend_limit_per_day`).
+
+        The message is sent after the answer. `last_sent_at` changes once it is out.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
@@ -710,7 +718,11 @@ paths:
         Errors of its own:
 
         - `429 resend_limit_reached`: the daily limit of this Invitation is used up.
-      x-status: planned
+          `Retry-After` lasts until the next UTC day.
+        - `404 not_found`: also when it was accepted, declined or cancelled.
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7e
       security:
         - managementToken: ['memberships:manage']
@@ -756,11 +768,17 @@ paths:
       operationId: cancelInvitation
       summary: Cancel an Invitation
       description: |
-        Removes the Invitation and its `pending` Membership. The link stops working.
+        Removes the Invitation and its `pending` Membership, with its Roles. The link
+        stops working. An expired Invitation can be cancelled too; an accepted one
+        answers `404`: remove the Member instead.
+
+        Webhook: `membership.removed` with reason `invitation_cancelled`.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7e
       security:
         - managementToken: ['memberships:manage']
@@ -5552,14 +5570,21 @@ paths:
       operationId: acceptMyInvitation
       summary: Accept an Invitation
       description: |
-        The Membership becomes `active`.
+        The Membership becomes `active`. A second factor the Tenant asks for is set up at
+        the first sign-in there.
 
-        Always the signed-in Account; an ID of another Account answers `404`. No `tenant_id` applies.
+        Webhook: `membership.created`, with the `account_id`.
+
+        Always the signed-in Account; an ID of another Account answers `404`, and so does
+        one of a suspended Tenant. No `tenant_id` applies.
 
         Errors of its own:
 
-        - `409 invitation_expired`: the Invitation is no longer open.
-      x-status: planned
+        - `409 invitation_expired`: the Invitation is no longer open: expired or already
+          answered, or the Account no longer has the invited identifier.
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7e
       security:
         - sessionCookie: []
@@ -5606,14 +5631,20 @@ paths:
       operationId: declineMyInvitation
       summary: Decline an Invitation
       description: |
-        The Membership is removed.
+        The Membership is removed, and the Invitation with it.
 
-        Always the signed-in Account; an ID of another Account answers `404`. No `tenant_id` applies.
+        Webhook: `membership.removed` with reason `declined`, without an `account_id`.
+
+        Always the signed-in Account; an ID of another Account answers `404`, and so does
+        one of a suspended Tenant. No `tenant_id` applies.
 
         Errors of its own:
 
-        - `409 invitation_expired`: the Invitation is no longer open.
-      x-status: planned
+        - `409 invitation_expired`: the Invitation is no longer open: expired or accepted.
+        - `404 not_found`: also when it was declined already.
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7e
       security:
         - sessionCookie: []
@@ -6805,8 +6836,8 @@ components:
           minLength: 8
           maxLength: 256
           description: |
-            Required with `temp_password`, refused with another method. The person must
-            change it at the first sign-in. It is never returned, and it is discarded
+            Required with `temp_password`, refused with another method. The person enters
+            it once, on the page of the link, and replaces it there. It is never returned, and it is discarded
             when the Account already exists.
     UserCreated:
       type: object
@@ -6855,13 +6886,13 @@ components:
           format: date-time
           description: When it was created.
         last_sent_at:
-          type: string
+          type: [string, 'null']
           format: date-time
-          description: When the last message was sent.
+          description: When the last message was sent; `null` until the first one is.
         expires_at:
           type: string
           format: date-time
-          description: When the link or code stops working.
+          description: When the link stops working.
     Grant:
       type: object
       description: |

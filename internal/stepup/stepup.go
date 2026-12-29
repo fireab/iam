@@ -30,7 +30,8 @@ const (
 	// LoginIdentifier: the session signed in with an Identifier kind the
 	// Policy does not allow for login; verify an allowed one (rule 5).
 	LoginIdentifier Kind = "login_identifier"
-	// ChangePassword: the password is shorter than the minimum (rule 6).
+	// ChangePassword: the password is shorter than the minimum, or a
+	// temporary one (rule 6).
 	ChangePassword Kind = "change_password"
 	// SessionLimit: too many active sessions (rule 7, F11).
 	SessionLimit Kind = "session_limit"
@@ -92,6 +93,8 @@ type Input struct {
 	HasPasskey     bool
 	VerifiedKinds  []string // Identifier kinds with a verified Identifier
 	PasswordLength int      // length at set time; 0: no password
+	// MustChangePassword: the password is a temporary one (docs/04 F7).
+	MustChangePassword bool
 	// MFAPending: the password was reset and no second factor was passed
 	// since (docs/04 F12).
 	MFAPending bool
@@ -200,8 +203,10 @@ func Evaluate(in Input) (Step, bool) {
 		}
 	}
 
-	// 6. A password set before the minimum grew, once the session used it.
-	if slices.Contains(in.AMR, token.AMRPassword) && p.Password != nil && p.Password.MinLength != nil && in.PasswordLength > 0 && in.PasswordLength < *p.Password.MinLength {
+	// 6. A password set before the minimum grew, or a temporary one, once
+	// the session used it.
+	if slices.Contains(in.AMR, token.AMRPassword) && p.Password != nil && p.Password.MinLength != nil && in.PasswordLength > 0 &&
+		(in.MustChangePassword || in.PasswordLength < *p.Password.MinLength) {
 		return Step{Kind: ChangePassword, MinLength: *p.Password.MinLength, Supported: true}, true
 	}
 

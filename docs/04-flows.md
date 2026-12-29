@@ -195,21 +195,34 @@ The `temp_password` method is only possible for **new** Accounts. For an existin
 
 Decided in 123ru7v3k7d (`internal/onboarding`):
 
-- **Every method sends an Invitation** to the Identifier in the request, with the same text for a new and an existing Account. `email_link` needs an email address and `sms_code` a phone number (it sends a link by SMS); `temp_password` works with both. The person activates or accepts through the link (F8). The temporary password is checked and stored with `must_change`, and is used once the Account is active.
+- **Every method sends an Invitation** to the Identifier in the request, with the same text for a new and an existing Account. `email_link` needs an email address and `sms_code` a phone number (it sends a link by SMS); `temp_password` works with both. The person activates or accepts through the link (F8). The temporary password is checked and stored with `must_change`; the person enters it once, on the link's page, and replaces it (F8).
 - **Same work in both cases.** The temporary password is checked and hashed before the lookup. For an existing Account the writes that create one are made for a random address and rolled back. Both take the platform audit chain's lock before the lookup and hold it to the end, so creates run one after another and a second request sent meanwhile waits, and is answered, the same way in both cases. Every check that can refuse the request ignores whether the Account exists, or gives the same answer either way.
 - **What the Tenant can see.** `membership.invited` and the `role.assigned` of a pending Member have no `account_id` in the outbox payload: the same one twice would reveal an earlier Account. The Tenant's audit rows do hold it, so an API that reads them must leave it out while the Membership is pending (123ru7v3k7k). The Invitation keeps the Identifier and profile as given, to show those instead of the Account's.
 - **Already in the Tenant**, in any state: `409 already_member`. This is about the caller's own Tenant only.
-- **The link's token** is made by the worker when it sends (`invitation.send`, an internal event), so it is never stored: only its SHA-256 is. Every send, also a retry, makes a new token and ends the earlier link. A message held back by a limit or the SMS budget leaves the earlier link working. A closed or expired Invitation is not sent. Each try is audited in the Tenant (`invitation.sent`, `invitation.send_failed`).
+- **The link's token** is made by the worker when it sends (`invitation.send`, an internal event), so it is never stored: only its SHA-256 is. Every send, also a retry, makes a new token and ends the earlier link. A retry held back by a limit or the SMS budget leaves the earlier link working; asking to send it again (F8) ends it at once. A closed or expired Invitation is not sent. Each try is audited in the Tenant (`invitation.sent`, `invitation.send_failed`).
 
 ---
 
 ## F8. Invitation acceptance
 
-1. The Account receives a link `/invite/{token}` (single use, expires).
-2. If not logged in, they log in, or activate if the Account is new (set password, enroll MFA if Tenant Policy requires it).
+1. The Account receives a link `/invite/{token}` (works until it is answered or expires).
+2. If not logged in, they log in, or activate if the Account is new (set password; MFA, if the Tenant Policy requires it, is enrolled at the first sign-in).
 3. The page shows the Tenant name, the inviter and the Roles. The user accepts or declines.
 4. Accept: Membership `pending → active`, audit, `membership.created` webhook. Decline: Membership deleted, `membership.removed` (reason `declined`).
 5. Platform Admin direct assignments (ADR 0005) skip this step: the Membership is `active` immediately, with notifications sent to the Tenant's admins and to the Account.
+
+Decided in 123ru7v3k7e (`internal/web/invite.go`, `internal/onboarding`, `internal/tenancy/answers.go`):
+
+- **Opening the link changes nothing**, since mail scanners open links too. Activating, signing in and answering are form posts. The link works until the Invitation is answered, so a person can come back to it.
+- **A new Account** sets its password on the link's page. The link proves the Identifier, which becomes verified, and the Account becomes `active` (`account.activated`). With `temp_password` the temporary password is asked for too, and must be replaced by another one. It is asked for only by the Invitation it came with: another Tenant's Invitation cannot know it. It never signs in by itself, because the Account is `pending` until then; Step-up also asks for a new password (rule 6) should `must_change` ever be set on an active Account.
+- **MFA** is enrolled by Step-up (F2) when the person first signs in to the Tenant, before any token is issued, not on the link's page. Accepting gives no session in a Tenant and no token, so nothing is reachable without the second factor. The page says that it will be asked for.
+- **An existing Account** signs in on the link's page with its password. Someone who uses only a passkey signs in to an application first and opens the link again. A browser signed in to another Account is told so, and can switch.
+- **Who can answer:** only the invited Account, signed in, with the invited Identifier verified. The one exception is that a new person may decline with the link alone, so nobody has to make an Account to say no.
+- **Declining or cancelling deletes the Membership, and the Invitation with it.** The audit log keeps what happened. `membership.removed` has a `reason` (`declined`, `invitation_cancelled`, or `removed` for a Member), and no `account_id` if the Membership was `pending`. `membership.created` is the first event that names the Account.
+- **One answer for every link that does not work** (used, replaced, cancelled, expired, a suspended Tenant, a disabled Account, or made up): `410` and the same page. Opening an expired one is audited in the Tenant (`invitation.refused`), at most once an hour per Invitation.
+- **Sending again** gives a new lifetime and a new link; the earlier link stops at once. The Tenant Policy's `resend_limit_per_day` counts per Invitation and UTC day. An expired Invitation can be sent again or cancelled; its Membership stays `pending` until then.
+- **Expiry** is by time. A worker job marks expired Invitations every 15 minutes and audits each (`invitation.expired`).
+- Links are not traced: a span would record the path. A proxy in front of the IAM must not log the path of `/invite/` either.
 
 ---
 

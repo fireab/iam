@@ -25,6 +25,9 @@ var ErrWrongPassword = errors.New("identity: current password is wrong")
 // checked it or proved a reset.
 var ErrPasswordChanged = errors.New("identity: the password was changed meanwhile")
 
+// ErrPasswordReused means the new password is the temporary one it replaces.
+var ErrPasswordReused = errors.New("identity: the new password is the temporary one")
+
 // credentialPassword names the password credential in audit details and
 // event payloads.
 const credentialPassword = "password"
@@ -35,8 +38,8 @@ const rehashTimeout = 10 * time.Second
 // PasswordInfo describes an Account's password without the hash.
 type PasswordInfo struct {
 	LengthAtSet int // compared with a stricter policy minimum for Step-up (F2)
-	// MustChange marks a temporary password. It is set by onboarding (M5);
-	// Set always clears it.
+	// MustChange marks a temporary password, which Step-up and the
+	// activation of an Account have replaced. Set always clears it.
 	MustChange bool
 	SetAt      time.Time
 }
@@ -155,9 +158,10 @@ type passwordChange struct {
 	password  string
 	minLength int
 	by        audit.Actor
-	keep      uuid.UUID   // the IAM Session that stays, if any
-	seen      *time.Time  // refuse if the password was set at another time than this
-	reset     *ResetProof // set for a reset only
+	keep      uuid.UUID          // the IAM Session that stays, if any
+	seen      *time.Time         // refuse if the password was set at another time than this
+	reset     *ResetProof        // set for a reset only
+	first     func(pgx.Tx) error // runs first in the transaction
 }
 
 // Unchanged returns ErrPasswordChanged if the Account's password is not the
@@ -194,6 +198,11 @@ func (p *Passwords) set(ctx context.Context, c passwordChange) error {
 	}
 	reset := c.reset != nil
 	return p.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		if c.first != nil {
+			if err := c.first(tx); err != nil {
+				return err
+			}
+		}
 		if c.seen != nil {
 			if err := p.Unchanged(ctx, tx, accountID, *c.seen); err != nil {
 				return err

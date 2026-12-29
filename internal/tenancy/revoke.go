@@ -46,6 +46,12 @@ func SuspendMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID
 // them (roles_unassigned, as client_id/role); no role.unassigned is written.
 // Published as membership.removed. ErrMembershipNotFound if there is none.
 func RemoveMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID, by audit.Actor) (Membership, error) {
+	return removeMember(ctx, tx, tenantID, accountID, removedByAdmin, map[string]any{}, by)
+}
+
+// removeMember is RemoveMember with the reason that goes in the event and
+// the audit log, and details for the latter. An Invitation goes with it.
+func removeMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID, reason string, details map[string]any, by audit.Actor) (Membership, error) {
 	if err := session.RequireReason(by); err != nil {
 		return Membership{}, err
 	}
@@ -69,12 +75,13 @@ func RemoveMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID,
 	if err != nil {
 		return Membership{}, err
 	}
-	return m, membershipEnded(ctx, tx, m, "membership.removed", session.ReasonMembershipRemoved, by, map[string]any{"roles_unassigned": roles})
+	details["roles_unassigned"], details["reason"] = roles, reason
+	return m, membershipEnded(ctx, tx, m, "membership.removed", session.ReasonMembershipRemoved, by, details)
 }
 
 // membershipEnded revokes the Account's Grants in the Tenant, then audits
 // and publishes the Membership change (action) with how many were revoked
-// and the given audit details, and notifies the Account when a Platform Admin did it.
+// and the given audit details (a "reason" goes into the event too), and notifies the Account when a Platform Admin did it.
 func membershipEnded(ctx context.Context, tx pgx.Tx, m Membership, action, reason string, by audit.Actor, details map[string]any) error {
 	n, err := session.RevokeAccountGrantsInTenant(ctx, tx, m.TenantID, m.AccountID, reason)
 	if err != nil {
@@ -87,9 +94,14 @@ func membershipEnded(ctx context.Context, tx pgx.Tx, m Membership, action, reaso
 	}); err != nil {
 		return fmt.Errorf("tenancy: %w", err)
 	}
-	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &m.TenantID, Type: action, Payload: map[string]any{
-		"membership_id": m.ID, "account_id": m.AccountID,
-	}}); err != nil {
+	payload := map[string]any{"membership_id": m.ID}
+	if m.Status != MembershipPending { // see AddMember
+		payload["account_id"] = m.AccountID
+	}
+	if r, ok := details["reason"]; ok {
+		payload["reason"] = r
+	}
+	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &m.TenantID, Type: action, Payload: payload}); err != nil {
 		return fmt.Errorf("tenancy: %w", err)
 	}
 	return session.NotifyAccount(ctx, tx, &m.TenantID, m.AccountID, action, by, nil)

@@ -12,6 +12,19 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const activateAccount = `-- name: ActivateAccount :execrows
+UPDATE accounts SET status = 'active', updated_at = now() WHERE id = $1 AND status = 'pending'
+`
+
+// No row when the Account is not pending.
+func (q *Queries) ActivateAccount(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, activateAccount, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const clearPrimaryIdentifier = `-- name: ClearPrimaryIdentifier :exec
 UPDATE account_identifiers
 SET is_primary = false

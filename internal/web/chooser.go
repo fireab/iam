@@ -21,11 +21,7 @@ type tenantOption struct {
 // uuid.Nil without one. The chooser only answers the session the login was
 // recorded with, so a leaked request ID is useless to another browser.
 func (l *Login) browserSession(r *http.Request) (uuid.UUID, error) {
-	c, err := r.Cookie(session.CookieName)
-	if err != nil {
-		return uuid.Nil, nil
-	}
-	sess, err := l.cfg.Sessions.Lookup(r.Context(), c.Value)
+	sess, err := l.RequestSession(r)
 	if errors.Is(err, session.ErrNotFound) {
 		return uuid.Nil, nil
 	}

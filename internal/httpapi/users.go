@@ -24,7 +24,7 @@ import (
 // CreateUser adds a person to the caller's Tenant (docs/04 F7). Nothing it
 // answers depends on whether they had an Account.
 func (s *Server) CreateUser(ctx context.Context, r apigen.CreateUserRequestObject) (apigen.CreateUserResponseObject, error) {
-	c, err := caller(ctx)
+	c, err := onboarder(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -32,7 +32,7 @@ func (s *Server) CreateUser(ctx context.Context, r apigen.CreateUserRequestObjec
 	if err != nil {
 		return nil, err
 	}
-	out, err := s.Onboarding.Create(ctx, onboarding.Caller{TenantID: c.TenantID, ClientID: c.ID, Methods: c.OnboardingMethods}, in, actor(c))
+	out, err := s.Onboarding.Create(ctx, c, in, clientActor(c.ClientID))
 	if err != nil {
 		return nil, userError(err)
 	}

@@ -172,18 +172,20 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		if err != nil {
 			return err
 		}
+		people := onboarding.New(infra.pool, passwords, codes.Sends)
 		login, err := web.NewLogin(web.LoginConfig{
 			Requests: provider, Pool: infra.pool, Passwords: passwords,
 			Sessions: sessions, MFA: mfa.NewService(infra.pool, infra.keyring, limiter, mfaIssuer, sessions),
 			Passkeys: passkeys, Issuer: issuer, CSRFKey: csrfKey,
 			Limits: loginLimits, Contact: codes, Recovery: resets, PhoneRegion: cfg.Notify.PhoneRegion,
+			Invitations: people,
 		})
 		if err != nil {
 			return err
 		}
 		deps.OIDC = provider.Handler()
 		deps.Login = login.Handler()
-		if deps.API, err = newAPI(issuer, provider, infra, passwords, codes); err != nil {
+		if deps.API, err = newAPI(issuer, provider, infra, people, login); err != nil {
 			return err
 		}
 		return server.Run(ctx, cfg, deps, args)
@@ -192,15 +194,16 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 
 // newAPI builds the Management API: the operations of api/openapi.yaml whose
 // x-status is implemented.
-func newAPI(issuer string, provider *oidcprovider.Provider, in infra, passwords *identity.Passwords, codes *contact.Service) (http.Handler, error) {
+func newAPI(issuer string, provider *oidcprovider.Provider, in infra, people *onboarding.Service, login *web.Login) (http.Handler, error) {
 	ops, err := httpapi.ContractOperations()
 	if err != nil {
 		return nil, err
 	}
 	return httpapi.NewHandler(httpapi.Config{
 		Issuer: issuer, Verify: provider.VerifyServiceToken, Operations: ops,
-		Server:      &httpapi.Server{Onboarding: onboarding.New(in.pool, passwords, codes.Sends)},
+		Server:      &httpapi.Server{Onboarding: people},
 		Idempotency: httpapi.NewIdempotency(in.pool, in.keyring),
+		Session:     login.RequestSession, CSRF: login.CheckAPICSRF,
 	})
 }
 

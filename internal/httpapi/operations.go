@@ -18,8 +18,8 @@ type Operation struct {
 	// Served: x-status is implemented. A planned operation answers 404.
 	Served bool
 	// Scopes are the alternatives: a bearer token needs every scope of one
-	// of them. None when the operation takes no token (the /me endpoints,
-	// which use the IAM Session cookie): no token opens those.
+	// of them. None when the operation takes no token: the /me endpoints use
+	// the IAM Session cookie, and no token opens those.
 	Scopes [][]string
 	// Accepts are the content types of its body; none when it takes no body.
 	Accepts []string
@@ -102,6 +102,9 @@ func tokenScopes(security []map[string][]string) ([][]string, error) {
 	}
 	return out, nil
 }
+
+// forAccount reports whether the operation is for the signed-in Account.
+func (o Operation) forAccount() bool { return len(o.Scopes) == 0 }
 
 // allows reports whether a token with these scopes may call the operation.
 func (o Operation) allows(granted []string) bool {

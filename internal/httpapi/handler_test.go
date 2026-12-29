@@ -19,6 +19,7 @@ import (
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/oidcprovider"
+	"github.com/fireab/iam/internal/session"
 )
 
 // stub implements the operations the tests serve; any other call panics.
@@ -37,6 +38,11 @@ func (s *stub) GetMember(ctx context.Context, _ apigen.GetMemberRequestObject) (
 }
 
 // served returns the contract's operations with the named ones served.
+// noSession is the session check of a browser that is not signed in.
+func noSession(*http.Request) (session.Session, error) { return session.Session{}, session.ErrNotFound }
+
+func noCSRF(*http.Request, uuid.UUID) bool { return false }
+
 func served(t *testing.T, names ...string) Operations {
 	t.Helper()
 	ops, err := ContractOperations()
@@ -80,7 +86,7 @@ func TestAuthorize(t *testing.T) {
 		return oidcprovider.ServiceCaller{}, oidcprovider.ErrTokenRefused
 	}
 	s := &stub{err: ErrNotFound}
-	h, err := NewHandler(Config{Issuer: "https://iam.example.com/", Verify: verify, Server: s, Idempotency: NewIdempotency(nil, nil), Operations: served(t,
+	h, err := NewHandler(Config{Issuer: "https://iam.example.com/", Verify: verify, Server: s, Session: noSession, CSRF: noCSRF, Idempotency: NewIdempotency(nil, nil), Operations: served(t,
 		"GET /api/v1/members/{mem}", "DELETE /api/v1/members/{mem}", "GET /api/v1/platform/keys", "GET /api/v1/me")})
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +104,7 @@ func TestAuthorize(t *testing.T) {
 		{"scope missing", "DELETE", member, "Bearer reader", 403, "insufficient_scope", ""},
 		// Before the parameters are read: X-IAM-Reason is missing too.
 		{"platform operation", "GET", "/api/v1/platform/keys", "Bearer all", 403, "insufficient_scope", ""},
-		{"account operation", "GET", "/api/v1/me", "Bearer all", 401, "unauthenticated", `Bearer realm="iam"`},
+		{"account operation", "GET", "/api/v1/me", "Bearer all", 401, "unauthenticated", ""},
 		{"planned", "GET", "/api/v1/policy", "Bearer all", 404, "not_found", ""},
 		{"unknown path", "GET", "/api/v1/nope", "Bearer all", 404, "not_found", ""},
 		{"unknown method", "PUT", member, "Bearer all", 404, "not_found", ""},
@@ -131,7 +137,7 @@ func TestEveryOperationIsGuarded(t *testing.T) {
 		op.Served = true
 		ops[name] = op
 	}
-	h, err := NewHandler(Config{Issuer: "https://iam.example.com", Operations: ops, Server: &stub{}, Idempotency: NewIdempotency(nil, nil),
+	h, err := NewHandler(Config{Issuer: "https://iam.example.com", Operations: ops, Server: &stub{}, Session: noSession, CSRF: noCSRF, Idempotency: NewIdempotency(nil, nil),
 		Verify: func(context.Context, string) (oidcprovider.ServiceCaller, error) {
 			return oidcprovider.ServiceCaller{TenantID: uuid.New()}, nil // valid, no scope
 		}})
@@ -165,6 +171,10 @@ func TestNewHandlerNeedsAnImplementation(t *testing.T) {
 	c.Operations, c.Server = served(t, "POST /api/v1/users"), &stub{}
 	if _, err := NewHandler(c); err == nil {
 		t.Error("a POST is served without a store for its Idempotency-Key")
+	}
+	c.Operations, c.Server, c.Idempotency = Operations{"GET /api/v1/me": {Served: true}}, &stub{}, NewIdempotency(nil, nil)
+	if _, err := NewHandler(c); err == nil {
+		t.Error("a /me operation is served without a session check")
 	}
 }
 

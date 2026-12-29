@@ -53,3 +53,7 @@ SELECT status FROM accounts WHERE id = @id FOR SHARE;
 -- name: LockAccountStatus :one
 -- As HoldAccountStatus, one transaction at a time.
 SELECT status FROM accounts WHERE id = @id FOR NO KEY UPDATE;
+
+-- name: ActivateAccount :execrows
+-- No row when the Account is not pending.
+UPDATE accounts SET status = 'active', updated_at = now() WHERE id = @id AND status = 'pending';

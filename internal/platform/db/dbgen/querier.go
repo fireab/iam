@@ -12,6 +12,9 @@ import (
 )
 
 type Querier interface {
+	AcceptInvitation(ctx context.Context, arg AcceptInvitationParams) error
+	// No row when the Account is not pending.
+	ActivateAccount(ctx context.Context, id uuid.UUID) (int64, error)
 	// Adds the scopes to those the Account agreed to before.
 	AddConsent(ctx context.Context, arg AddConsentParams) ([]string, error)
 	// An Identifier was proved with a code during the session (Step-up rules 4
@@ -75,10 +78,14 @@ type Querier interface {
 	// token hashes so the cache entries can be deleted.
 	EndSessions(ctx context.Context, arg EndSessionsParams) ([]EndSessionsRow, error)
 	EnsureAuditPartitions(ctx context.Context, monthsAhead int32) error
+	// Those being answered or sent at this moment wait for the next run.
+	ExpireInvitations(ctx context.Context, batch int32) ([]ExpireInvitationsRow, error)
 	// The Roles a Tenant can give, by ID or by name: its own Clients' and those
 	// of the Platform Clients it has enabled.
 	FindTenantRoles(ctx context.Context, arg FindTenantRolesParams) ([]FindTenantRolesRow, error)
 	GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
+	// The Tenant of an Account's own Invitation (account scope).
+	GetAccountInvitationTenant(ctx context.Context, arg GetAccountInvitationTenantParams) (uuid.UUID, error)
 	GetActiveSession(ctx context.Context, id uuid.UUID) (IamSession, error)
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash []byte) (IamSession, error)
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
@@ -96,6 +103,11 @@ type Querier interface {
 	GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyParams) (IdempotencyKey, error)
 	GetIdentifier(ctx context.Context, id uuid.UUID) (AccountIdentifier, error)
 	GetIdentifierByValue(ctx context.Context, arg GetIdentifierByValueParams) (AccountIdentifier, error)
+	// What the page of a link shows, whatever the Invitation's state. Account
+	// scope: the Tenant is not known before. asks_temporary: the Account still
+	// has the temporary password this Invitation came with (both were written by
+	// one transaction, so at the same now()).
+	GetInvitationByToken(ctx context.Context, tokenHash []byte) (GetInvitationByTokenRow, error)
 	// An open Invitation with what its message needs; no row once it is closed.
 	GetInvitationToSend(ctx context.Context, arg GetInvitationToSendParams) (GetInvitationToSendRow, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
@@ -133,6 +145,7 @@ type Querier interface {
 	// since the Grant was last renewed after a revocation (iat has whole
 	// seconds). No row: there is no such Grant.
 	GrantIsLive(ctx context.Context, arg GrantIsLiveParams) (bool, error)
+	HasVerifiedIdentifier(ctx context.Context, arg HasVerifiedIdentifierParams) (bool, error)
 	// The status stays as it is until the transaction ends. Lock order: the
 	// Account, then its Credentials, then its IAM Sessions.
 	HoldAccountStatus(ctx context.Context, id uuid.UUID) (AccountStatus, error)
@@ -200,6 +213,9 @@ type Querier interface {
 	// Client is the Tenant's own (Tenant Client) or enabled there (Platform
 	// Client). Account scope.
 	ListEligibleTenants(ctx context.Context, arg ListEligibleTenantsParams) ([]ListEligibleTenantsRow, error)
+	// Open and expired Invitations, newest first (uuid v7 IDs). expired is
+	// computed: the worker marks them a little later.
+	ListInvitations(ctx context.Context, arg ListInvitationsParams) ([]ListInvitationsRow, error)
 	// The Roles an active Member holds in the Tenant for one audience Client,
 	// with each Role's Permissions (the roles and permissions claims).
 	ListMemberRoles(ctx context.Context, arg ListMemberRolesParams) ([]ListMemberRolesRow, error)
@@ -213,6 +229,7 @@ type Querier interface {
 	// Keys whose public part belongs in JWKS: announced, signing, or retired
 	// within the window in which tokens they signed can still be valid.
 	ListPublishedSigningKeys(ctx context.Context, retiredWindowSeconds float64) ([]ListPublishedSigningKeysRow, error)
+	ListRolesOfMemberships(ctx context.Context, arg ListRolesOfMembershipsParams) ([]ListRolesOfMembershipsRow, error)
 	// The Account's active IAM Sessions holding an active Grant in a session
 	// limit's scope (F11): the Tenant, or one Client in it when the Client
 	// Policy sets its own limit. Oldest first.
@@ -242,6 +259,10 @@ type Querier interface {
 	// Serialises appends to one chain for the rest of the transaction. Chains
 	// live in their own lock namespace; a 32-bit hash collision only adds waiting.
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
+	LockInvitation(ctx context.Context, arg LockInvitationParams) (LockInvitationRow, error)
+	// The Membership is locked first, then the Invitation (LockInvitation): the
+	// order in which removing a Member takes them.
+	LockInvitedMembership(ctx context.Context, arg LockInvitedMembershipParams) (Membership, error)
 	// Holds off Role assignments (they lock the row FOR KEY SHARE) until the
 	// Membership is gone.
 	LockMembership(ctx context.Context, arg LockMembershipParams) (uuid.UUID, error)
@@ -288,6 +309,10 @@ type Querier interface {
 	RehashPasswordCredential(ctx context.Context, arg RehashPasswordCredentialParams) (int64, error)
 	// After a failure on our side: a retry runs again.
 	ReleaseIdempotencyKey(ctx context.Context, arg ReleaseIdempotencyKeyParams) error
+	// For sending again: a new lifetime, and no link until the message is sent.
+	// No row when the day's limit is used up, or the Invitation is not open or
+	// expired.
+	ReopenInvitation(ctx context.Context, arg ReopenInvitationParams) (int64, error)
 	// Puts a dead-lettered event back in the queue (03 §9: "can be replayed").
 	ReplayOutboxEvent(ctx context.Context, id uuid.UUID) (int64, error)
 	// Counts one SMS against the Tenant's budget for the UTC day, atomically.

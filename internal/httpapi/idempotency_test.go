@@ -52,7 +52,7 @@ func newPoster(t *testing.T, s *creator) (post func(auth, key, contentType, body
 		t.Fatal(err)
 	}
 	callers := map[string]uuid.UUID{"one": uuid.New(), "two": uuid.New()}
-	h, err := NewHandler(Config{
+	h, err := NewHandler(Config{Session: noSession, CSRF: noCSRF,
 		Issuer: "https://iam.example.com", Server: s, Operations: served(t), Idempotency: NewIdempotency(d.Pool, keyring),
 		Verify: func(_ context.Context, raw string) (oidcprovider.ServiceCaller, error) {
 			return oidcprovider.ServiceCaller{ID: callers[raw], TenantID: uuid.New(), Scopes: []string{"users:create"}}, nil

@@ -32,7 +32,7 @@ The spec has the exact schemas, errors and examples; this page has the rules beh
 | `PATCH /members/{mem}` | `users:update` / `attributes:write` | Update Tenant Attributes, status (`suspended`/`active`) |
 | `DELETE /members/{mem}` | `memberships:manage` | Remove the Membership (revokes that Tenant's Grants) |
 | `POST /members/{mem}/roles` / `DELETE .../roles/{rol}` | `roles:assign` | Assign or unassign a Role |
-| `GET /invitations`, `POST /invitations/{inv}/resend`, `DELETE /invitations/{inv}` | `memberships:manage` | Manage Invitations |
+| `GET /invitations`, `POST /invitations/{inv}/resend`, `DELETE /invitations/{inv}` | `memberships:manage` | List the open and expired Invitations, send one again (a new link and lifetime; `onboarding.resend_limit_per_day`), cancel one with its `pending` Membership (123ru7v3k7e) |
 | `GET /members/{mem}/sessions` | `sessions:revoke` | Active Grants in this Tenant |
 | `POST /members/{mem}/sessions:revoke` | `sessions:revoke` | Revoke this Tenant's Grants (F10) |
 | `GET/PUT /policy` | `policy:manage` | Tenant Policy (validated; returns a diff) |
@@ -72,6 +72,8 @@ What can be changed with PATCH also has `GET .../{id}`, with its `ETag`. Besides
 Used by the account portal (session cookie + CSRF token): `/api/v1/me`, `/me/identifiers`, `/me/credentials/*`, `/me/sessions`, `/me/memberships`, `/me/invitations/{inv}:accept|decline`, `/me/activity`, `/me:delete`. `/me/sessions` returns `session.Store.Devices` (label, user agent, IP, last use per active IAM Session; built in 123ru7v3chv).
 
 Below them: add, verify, make primary and remove an Identifier; change the password; add and remove authenticator apps, passkeys and the SMS factor; new recovery codes; end one IAM Session; change the Tenant Attributes the Tenant marked `user_editable`. A new Identifier is stored only once its code is entered (docs/06), so adding one neither reserves it nor tells whether it is taken. Adding or removing a way to sign in needs a recent sign-in (`403 reauthentication_required`). A `pending` Membership carries the `invitation_id` to accept or decline.
+
+**Authentication** (built in 123ru7v3k7e): the IAM Session cookie. A bearer token opens nothing here. A write also needs `Origin` equal to the issuer's origin (or `Sec-Fetch-Site: same-origin`) and `X-CSRF-Token`, an HMAC of the browser's `__Host-iam_csrf` cookie and the IAM Session, which the portal's pages will carry (M6); otherwise `403 csrf_invalid`. An `Idempotency-Key` belongs to the Account.
 
 ### Not covered yet
 

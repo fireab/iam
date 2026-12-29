@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/httpapi"
@@ -23,6 +24,7 @@ import (
 	"github.com/fireab/iam/internal/platform/spectest"
 	"github.com/fireab/iam/internal/platform/telemetry"
 	"github.com/fireab/iam/internal/server"
+	"github.com/fireab/iam/internal/session"
 )
 
 const specFile = "../../api/openapi.yaml"
@@ -384,6 +386,8 @@ func TestSpecStatusMatchesServer(t *testing.T) {
 		Verify: func(context.Context, string) (oidcprovider.ServiceCaller, error) {
 			return oidcprovider.ServiceCaller{}, oidcprovider.ErrTokenRefused
 		},
+		Session: func(*http.Request) (session.Session, error) { return session.Session{}, session.ErrNotFound },
+		CSRF:    func(*http.Request, uuid.UUID) bool { return false },
 	})
 	if err != nil {
 		t.Fatal(err)

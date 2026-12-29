@@ -6,6 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"net/http"
+
+	"github.com/google/uuid"
+
+	"github.com/fireab/iam/internal/session"
 )
 
 // csrfCookie holds a random per-browser value. A form's token is the HMAC of
@@ -43,6 +47,14 @@ func (l *Login) csrfToken(cookieValue, authRequestID string) string {
 // (Origin header, or Sec-Fetch-Site when a browser sends no Origin) and
 // with the token for this browser and sign-in request.
 func (l *Login) checkCSRF(r *http.Request, authRequestID string) bool {
+	got := r.PostFormValue("csrf")
+	if got == "" {
+		got = r.Header.Get(csrfHeader)
+	}
+	return l.validCSRF(r, authRequestID, got)
+}
+
+func (l *Login) validCSRF(r *http.Request, id, got string) bool {
 	switch origin := r.Header.Get("Origin"); {
 	case origin != "":
 		if origin != l.origin {
@@ -52,12 +64,25 @@ func (l *Login) checkCSRF(r *http.Request, authRequestID string) bool {
 		return false
 	}
 	c, err := r.Cookie(csrfCookie)
-	if err != nil || c.Value == "" {
-		return false
-	}
-	got := r.PostFormValue("csrf")
-	if got == "" {
-		got = r.Header.Get(csrfHeader)
-	}
-	return hmac.Equal([]byte(got), []byte(l.csrfToken(c.Value, authRequestID)))
+	return err == nil && c.Value != "" && hmac.Equal([]byte(got), []byte(l.csrfToken(c.Value, id)))
 }
+
+// RequestSession returns the browser's IAM Session, for the /me endpoints of
+// the Management API; session.ErrNotFound if there is none.
+func (l *Login) RequestSession(r *http.Request) (session.Session, error) {
+	c, err := r.Cookie(session.CookieName)
+	if err != nil {
+		return session.Session{}, session.ErrNotFound
+	}
+	return l.cfg.Sessions.Lookup(r.Context(), c.Value)
+}
+
+// CheckAPICSRF reports whether a /me request comes from our own pages: the
+// origin check, and the X-CSRF-Token for this browser and IAM Session.
+func (l *Login) CheckAPICSRF(r *http.Request, sessionID uuid.UUID) bool {
+	return l.validCSRF(r, apiCSRF(sessionID), r.Header.Get(csrfHeader))
+}
+
+// apiCSRF is what the token of the /me endpoints is bound to. The account
+// portal's pages carry it (M6).
+func apiCSRF(sessionID uuid.UUID) string { return "api:" + sessionID.String() }

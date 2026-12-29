@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/audit"
-	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 )
 
@@ -55,11 +54,7 @@ func Invite(ctx context.Context, tx pgx.Tx, in NewInvitation, by audit.Actor) (u
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("tenancy: insert invitation: %w", err)
 	}
-	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &row.TenantID, Type: EventInvitationSend,
-		Payload: map[string]any{"invitation_id": row.ID}}); err != nil {
-		return uuid.Nil, fmt.Errorf("tenancy: %w", err)
-	}
-	return row.ID, nil
+	return row.ID, queueInvitation(ctx, tx, row.TenantID, row.ID)
 }
 
 // InvitationMessage is what sending an Invitation needs.

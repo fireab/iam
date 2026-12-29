@@ -12,6 +12,135 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const acceptInvitation = `-- name: AcceptInvitation :exec
+UPDATE invitations SET status = 'accepted', token_hash = NULL WHERE id = $1 AND tenant_id = $2
+`
+
+type AcceptInvitationParams struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+}
+
+func (q *Queries) AcceptInvitation(ctx context.Context, arg AcceptInvitationParams) error {
+	_, err := q.db.Exec(ctx, acceptInvitation, arg.ID, arg.TenantID)
+	return err
+}
+
+const expireInvitations = `-- name: ExpireInvitations :many
+UPDATE invitations SET status = 'expired'
+WHERE id IN (
+  SELECT i.id FROM invitations i WHERE i.status = 'pending' AND i.expires_at <= now()
+  ORDER BY i.expires_at LIMIT $1 FOR UPDATE SKIP LOCKED
+)
+RETURNING id, tenant_id
+`
+
+type ExpireInvitationsRow struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+}
+
+// Those being answered or sent at this moment wait for the next run.
+func (q *Queries) ExpireInvitations(ctx context.Context, batch int32) ([]ExpireInvitationsRow, error) {
+	rows, err := q.db.Query(ctx, expireInvitations, batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ExpireInvitationsRow{}
+	for rows.Next() {
+		var i ExpireInvitationsRow
+		if err := rows.Scan(&i.ID, &i.TenantID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getAccountInvitationTenant = `-- name: GetAccountInvitationTenant :one
+SELECT i.tenant_id
+FROM invitations i
+JOIN memberships m ON m.id = i.membership_id AND m.tenant_id = i.tenant_id
+JOIN tenants t ON t.id = i.tenant_id
+WHERE i.id = $1 AND m.account_id = $2 AND t.status = 'active'
+`
+
+type GetAccountInvitationTenantParams struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+}
+
+// The Tenant of an Account's own Invitation (account scope).
+func (q *Queries) GetAccountInvitationTenant(ctx context.Context, arg GetAccountInvitationTenantParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getAccountInvitationTenant, arg.ID, arg.AccountID)
+	var tenant_id uuid.UUID
+	err := row.Scan(&tenant_id)
+	return tenant_id, err
+}
+
+const getInvitationByToken = `-- name: GetInvitationByToken :one
+SELECT i.id, i.tenant_id, i.membership_id, i.identifier, i.channel, i.status, (i.expires_at <= now())::boolean AS past,
+       m.account_id, m.status AS membership_status, a.status AS account_status,
+       t.name AS tenant_name, t.status AS tenant_status,
+       coalesce(c.name, inviter.display_name, '')::text AS inviter,
+       (p.must_change IS TRUE AND p.set_at = i.created_at)::boolean AS asks_temporary
+FROM invitations i
+JOIN memberships m ON m.id = i.membership_id AND m.tenant_id = i.tenant_id
+JOIN accounts a ON a.id = m.account_id
+JOIN tenants t ON t.id = i.tenant_id
+LEFT JOIN clients c ON c.id = i.invited_by
+LEFT JOIN accounts inviter ON inviter.id = i.invited_by
+LEFT JOIN password_credentials p ON p.account_id = m.account_id
+WHERE i.token_hash = $1
+`
+
+type GetInvitationByTokenRow struct {
+	ID               uuid.UUID
+	TenantID         uuid.UUID
+	MembershipID     uuid.UUID
+	Identifier       string
+	Channel          string
+	Status           InvitationStatus
+	Past             bool
+	AccountID        uuid.UUID
+	MembershipStatus MembershipStatus
+	AccountStatus    AccountStatus
+	TenantName       string
+	TenantStatus     TenantStatus
+	Inviter          string
+	AsksTemporary    bool
+}
+
+// What the page of a link shows, whatever the Invitation's state. Account
+// scope: the Tenant is not known before. asks_temporary: the Account still
+// has the temporary password this Invitation came with (both were written by
+// one transaction, so at the same now()).
+func (q *Queries) GetInvitationByToken(ctx context.Context, tokenHash []byte) (GetInvitationByTokenRow, error) {
+	row := q.db.QueryRow(ctx, getInvitationByToken, tokenHash)
+	var i GetInvitationByTokenRow
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.MembershipID,
+		&i.Identifier,
+		&i.Channel,
+		&i.Status,
+		&i.Past,
+		&i.AccountID,
+		&i.MembershipStatus,
+		&i.AccountStatus,
+		&i.TenantName,
+		&i.TenantStatus,
+		&i.Inviter,
+		&i.AsksTemporary,
+	)
+	return i, err
+}
+
 const getInvitationToSend = `-- name: GetInvitationToSend :one
 SELECT i.id, i.tenant_id, i.channel, i.identifier, i.expires_at, m.account_id, a.locale, t.name AS tenant_name
 FROM invitations i
@@ -54,11 +183,29 @@ func (q *Queries) GetInvitationToSend(ctx context.Context, arg GetInvitationToSe
 	return i, err
 }
 
+const hasVerifiedIdentifier = `-- name: HasVerifiedIdentifier :one
+SELECT EXISTS (
+  SELECT 1 FROM account_identifiers WHERE account_id = $1 AND value_norm = $2 AND verified_at IS NOT NULL
+)::boolean
+`
+
+type HasVerifiedIdentifierParams struct {
+	AccountID uuid.UUID
+	ValueNorm string
+}
+
+func (q *Queries) HasVerifiedIdentifier(ctx context.Context, arg HasVerifiedIdentifierParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasVerifiedIdentifier, arg.AccountID, arg.ValueNorm)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertInvitation = `-- name: InsertInvitation :one
 INSERT INTO invitations (id, tenant_id, membership_id, channel, onboarding_method, identifier, profile, expires_at, invited_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
         now() + make_interval(secs => $8::float8), $9)
-RETURNING id, tenant_id, membership_id, token_hash, channel, onboarding_method, identifier, profile, status, expires_at, last_sent_at, invited_by, created_at
+RETURNING id, tenant_id, membership_id, token_hash, channel, onboarding_method, identifier, profile, status, expires_at, last_sent_at, invited_by, created_at, resends, resends_on
 `
 
 type InsertInvitationParams struct {
@@ -100,6 +247,177 @@ func (q *Queries) InsertInvitation(ctx context.Context, arg InsertInvitationPara
 		&i.LastSentAt,
 		&i.InvitedBy,
 		&i.CreatedAt,
+		&i.Resends,
+		&i.ResendsOn,
+	)
+	return i, err
+}
+
+const listInvitations = `-- name: ListInvitations :many
+SELECT i.id, i.membership_id, i.identifier, i.channel, i.onboarding_method, i.created_at, i.last_sent_at, i.expires_at,
+       (i.status = 'expired' OR i.expires_at <= now())::boolean AS expired
+FROM invitations i
+WHERE i.tenant_id = $1 AND i.status IN ('pending', 'expired')
+  AND ($2::uuid IS NULL OR i.id = $2)
+  AND ($3::uuid IS NULL OR i.id < $3)
+  AND ($4::boolean IS NULL OR (i.status = 'expired' OR i.expires_at <= now()) = $4)
+ORDER BY i.id DESC
+LIMIT $5
+`
+
+type ListInvitationsParams struct {
+	TenantID uuid.UUID
+	ID       uuid.NullUUID
+	Before   uuid.NullUUID
+	Expired  pgtype.Bool
+	PageSize int32
+}
+
+type ListInvitationsRow struct {
+	ID               uuid.UUID
+	MembershipID     uuid.UUID
+	Identifier       string
+	Channel          string
+	OnboardingMethod string
+	CreatedAt        pgtype.Timestamptz
+	LastSentAt       pgtype.Timestamptz
+	ExpiresAt        pgtype.Timestamptz
+	Expired          bool
+}
+
+// Open and expired Invitations, newest first (uuid v7 IDs). expired is
+// computed: the worker marks them a little later.
+func (q *Queries) ListInvitations(ctx context.Context, arg ListInvitationsParams) ([]ListInvitationsRow, error) {
+	rows, err := q.db.Query(ctx, listInvitations,
+		arg.TenantID,
+		arg.ID,
+		arg.Before,
+		arg.Expired,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListInvitationsRow{}
+	for rows.Next() {
+		var i ListInvitationsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MembershipID,
+			&i.Identifier,
+			&i.Channel,
+			&i.OnboardingMethod,
+			&i.CreatedAt,
+			&i.LastSentAt,
+			&i.ExpiresAt,
+			&i.Expired,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRolesOfMemberships = `-- name: ListRolesOfMemberships :many
+SELECT mr.membership_id, r.id, r.name, r.client_id
+FROM membership_roles mr
+JOIN roles r ON r.id = mr.role_id
+WHERE mr.tenant_id = $1 AND mr.membership_id = ANY($2::uuid[])
+ORDER BY r.name, r.id
+`
+
+type ListRolesOfMembershipsParams struct {
+	TenantID      uuid.UUID
+	MembershipIds []uuid.UUID
+}
+
+type ListRolesOfMembershipsRow struct {
+	MembershipID uuid.UUID
+	ID           uuid.UUID
+	Name         string
+	ClientID     uuid.UUID
+}
+
+func (q *Queries) ListRolesOfMemberships(ctx context.Context, arg ListRolesOfMembershipsParams) ([]ListRolesOfMembershipsRow, error) {
+	rows, err := q.db.Query(ctx, listRolesOfMemberships, arg.TenantID, arg.MembershipIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRolesOfMembershipsRow{}
+	for rows.Next() {
+		var i ListRolesOfMembershipsRow
+		if err := rows.Scan(
+			&i.MembershipID,
+			&i.ID,
+			&i.Name,
+			&i.ClientID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockInvitation = `-- name: LockInvitation :one
+SELECT i.identifier, i.status, (i.status = 'pending' AND i.expires_at > now())::boolean AS open
+FROM invitations i WHERE i.id = $1 AND i.tenant_id = $2
+FOR UPDATE
+`
+
+type LockInvitationParams struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+}
+
+type LockInvitationRow struct {
+	Identifier string
+	Status     InvitationStatus
+	Open       bool
+}
+
+func (q *Queries) LockInvitation(ctx context.Context, arg LockInvitationParams) (LockInvitationRow, error) {
+	row := q.db.QueryRow(ctx, lockInvitation, arg.ID, arg.TenantID)
+	var i LockInvitationRow
+	err := row.Scan(&i.Identifier, &i.Status, &i.Open)
+	return i, err
+}
+
+const lockInvitedMembership = `-- name: LockInvitedMembership :one
+SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at FROM memberships m
+WHERE m.tenant_id = $1 AND m.id = (SELECT i.membership_id FROM invitations i WHERE i.id = $2 AND i.tenant_id = $1)
+FOR UPDATE
+`
+
+type LockInvitedMembershipParams struct {
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
+
+// The Membership is locked first, then the Invitation (LockInvitation): the
+// order in which removing a Member takes them.
+func (q *Queries) LockInvitedMembership(ctx context.Context, arg LockInvitedMembershipParams) (Membership, error) {
+	row := q.db.QueryRow(ctx, lockInvitedMembership, arg.TenantID, arg.ID)
+	var i Membership
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.AccountID,
+		&i.Status,
+		&i.Attributes,
+		&i.AddedBy,
+		&i.AddedVia,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -116,6 +434,38 @@ type MarkInvitationSentParams struct {
 func (q *Queries) MarkInvitationSent(ctx context.Context, arg MarkInvitationSentParams) error {
 	_, err := q.db.Exec(ctx, markInvitationSent, arg.ID, arg.TenantID)
 	return err
+}
+
+const reopenInvitation = `-- name: ReopenInvitation :execrows
+UPDATE invitations
+SET status = 'pending', token_hash = NULL, expires_at = now() + make_interval(secs => $1::float8),
+    resends = CASE WHEN resends_on = (now() AT TIME ZONE 'UTC')::date THEN resends + 1 ELSE 1 END,
+    resends_on = (now() AT TIME ZONE 'UTC')::date
+WHERE id = $2 AND tenant_id = $3 AND status IN ('pending', 'expired')
+  AND CASE WHEN resends_on = (now() AT TIME ZONE 'UTC')::date THEN resends ELSE 0 END < $4::int
+`
+
+type ReopenInvitationParams struct {
+	TtlSeconds float64
+	ID         uuid.UUID
+	TenantID   uuid.UUID
+	DailyLimit int32
+}
+
+// For sending again: a new lifetime, and no link until the message is sent.
+// No row when the day's limit is used up, or the Invitation is not open or
+// expired.
+func (q *Queries) ReopenInvitation(ctx context.Context, arg ReopenInvitationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reopenInvitation,
+		arg.TtlSeconds,
+		arg.ID,
+		arg.TenantID,
+		arg.DailyLimit,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setInvitationToken = `-- name: SetInvitationToken :execrows

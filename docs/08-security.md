@@ -23,7 +23,7 @@
 | Recovery codes | 10 × 10 characters (32-symbol alphabet, 50 bits each), stored as HMAC-SHA256 under a key derived (HKDF) from the master key version recorded on the row, single use; wrong codes share the TOTP attempt limit |
 | Email/SMS OTP | 6 digits (8 for a password reset), stored in Redis only as HMAC-SHA256 under a key derived (HKDF) from the master key and bound to purpose + Identifier (a sign-in code also to the Account that asked), 5 attempts then locked until expiry, 10 min TTL (15 for a password reset), resend throttled (1 per minute, 5 per entry); sent directly, never through the outbox, so the plain code is never written to PostgreSQL |
 | Client secrets | 256-bit random, shown once, SHA-256 stored, optional expiry |
-| Refresh tokens / codes / invitation tokens | 256-bit random, SHA-256 stored |
+| Refresh tokens / codes / invitation tokens | 256-bit random, SHA-256 stored. The path of an Invitation's link is a secret: it is not traced or logged |
 
 ## 3. Key management (no KMS in v1)
 

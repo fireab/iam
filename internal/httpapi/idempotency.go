@@ -70,13 +70,13 @@ func (h *handler) idempotent(next http.Handler) http.Handler {
 			h.writeError(w, r, errKeyMissing)
 			return
 		}
-		c, ok := CallerFrom(r.Context())
-		if !ok || h.Idempotency == nil {
+		who := keyOwner(r.Context())
+		if who == "" || h.Idempotency == nil {
 			h.writeError(w, r, errors.New("httpapi: a POST without a caller or a key store"))
 			return
 		}
 		raw, _ := r.Context().Value(bodyKey{}).([]byte)
-		claim, err := h.Idempotency.claim(r.Context(), "client:"+c.ID.String(), key, requestBytes(r, raw))
+		claim, err := h.Idempotency.claim(r.Context(), who, key, requestBytes(r, raw))
 		if err != nil {
 			h.writeError(w, r, err)
 			return
@@ -110,6 +110,17 @@ func (h *handler) idempotent(next http.Handler) http.Handler {
 		w.WriteHeader(rec.status)
 		_, _ = w.Write(a.Body)
 	})
+}
+
+// keyOwner names the caller whose key it is; empty if there is none.
+func keyOwner(ctx context.Context) string {
+	if c, ok := CallerFrom(ctx); ok {
+		return "client:" + c.ID.String()
+	}
+	if c, ok := AccountFrom(ctx); ok {
+		return "account:" + c.AccountID.String()
+	}
+	return ""
 }
 
 func validKey(key string) bool {
@@ -229,7 +240,9 @@ func (c *claim) release(ctx context.Context) {
 }
 
 func (a *answer) write(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", a.ContentType)
+	if a.ContentType != "" { // a 204 has none
+		w.Header().Set("Content-Type", a.ContentType)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(a.Status)
 	_, _ = w.Write(a.Body)
