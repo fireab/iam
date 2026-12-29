@@ -69,11 +69,12 @@ const (
 	RateLimitIP         RateLimitScope = "ip"
 	RateLimitIdentifier RateLimitScope = "identifier"
 	RateLimitClient     RateLimitScope = "client"
+	RateLimitAccount    RateLimitScope = "account"
 	RateLimitCountry    RateLimitScope = "country"
 )
 
 // RateLimitKey holds a sliding window for one rule (name, e.g. "token") and
-// subject: an IP, a Client ID, or the pseudonym of an Identifier, never a
+// subject: an IP, a Client ID, an Account ID, or the pseudonym of an Identifier, never a
 // raw email or phone number. The subject is hashed: IPv6 addresses contain
 // ':' and Client IDs come from the request, so the key stays well-formed
 // and short whatever is sent.

@@ -40,6 +40,13 @@ const callTimeout = 200 * time.Millisecond
 type Decision struct {
 	Allowed    bool
 	RetryAfter time.Duration // when not allowed
+	// Limit is the rule's, and Remaining what is left of it after this event;
+	// Reset is when the oldest counted event leaves the window, which frees
+	// one more. Allow and Check set them; Limit is 0 when nothing was counted
+	// (no limiter, or Redis unavailable).
+	Limit     int
+	Remaining int
+	Reset     time.Duration
 }
 
 var allowed = Decision{Allowed: true}
@@ -79,23 +86,25 @@ func (l *Limiter) off() bool { return l == nil || l.rdb == nil }
 
 // window runs the sliding-window script. KEYS[1] the sorted set; ARGV now
 // (ms), window (ms), limit, member ("" = only check, do not record).
-// Returns 0 when there is room (and records the member if given), else the
-// milliseconds until the oldest event leaves the window. Refused events are
-// not added, so a set never holds more than limit members.
+// Returns {refused, remaining, reset}: refused is 0 when there is room (and
+// the member is recorded if given), reset the milliseconds until the oldest
+// event leaves the window (0: there is none). Refused events are not added,
+// so a set never holds more than limit members.
 var window = goredis.NewScript(`
 local now, win, limit = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - win)
-if redis.call('ZCARD', KEYS[1]) < limit then
+local n, refused = redis.call('ZCARD', KEYS[1]), 1
+if n < limit then
+  refused = 0
   if ARGV[4] ~= '' then
     redis.call('ZADD', KEYS[1], now, ARGV[4])
     redis.call('PEXPIRE', KEYS[1], win)
+    n = n + 1
   end
-  return 0
 end
-local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
-local wait = tonumber(oldest[2]) + win - now
-if wait < 1 then wait = 1 end
-return wait
+local oldest, reset = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES'), 0
+if oldest[2] then reset = math.max(tonumber(oldest[2]) + win - now, 1) end
+return {refused, math.max(limit - n, 0), reset}
 `)
 
 // Allow records one event for (scope, name, subject) under rule and reports
@@ -155,6 +164,9 @@ func (l *Limiter) run(ctx context.Context, scope redis.RateLimitScope, name, sub
 }
 
 func (l *Limiter) ask(ctx context.Context, scope redis.RateLimitScope, name, subject string, rule Rule, record bool) (Decision, error) {
+	if rule.Limit <= 0 { // not configured: as when Redis cannot be asked
+		return Decision{}, fmt.Errorf("the rule %q has no limit", name)
+	}
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	now := l.now().UnixMilli()
@@ -162,16 +174,20 @@ func (l *Limiter) ask(ctx context.Context, scope redis.RateLimitScope, name, sub
 	if record {
 		m = member(now)
 	}
-	wait, err := window.Run(ctx, l.rdb, []string{redis.RateLimitKey(scope, name, subject)},
-		now, rule.Window.Milliseconds(), rule.Limit, m).Int64()
+	res, err := window.Run(ctx, l.rdb, []string{redis.RateLimitKey(scope, name, subject)},
+		now, rule.Window.Milliseconds(), rule.Limit, m).Int64Slice()
+	if err == nil && len(res) != 3 {
+		err = fmt.Errorf("unexpected reply %v", res)
+	}
 	if err != nil {
 		return Decision{}, err
 	}
-	if wait > 0 {
+	d := Decision{Allowed: res[0] == 0, Limit: rule.Limit, Remaining: int(res[1]), Reset: time.Duration(res[2]) * time.Millisecond}
+	if !d.Allowed {
 		l.limited.WithLabelValues(string(scope)).Inc()
-		return Decision{RetryAfter: time.Duration(wait) * time.Millisecond}, nil
+		d.RetryAfter = d.Reset
 	}
-	return allowed, nil
+	return d, nil
 }
 
 func (l *Limiter) failOpen(ctx context.Context, err error) {

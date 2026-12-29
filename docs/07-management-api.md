@@ -20,7 +20,7 @@ The spec has the exact schemas, errors and examples; this page has the rules beh
 - `422` answers list the invalid parts in `errors`, each with a JSON Pointer; no answer repeats a value of the request.
 - An action on one resource is a verb after a colon: `POST /tenants/{ten}:suspend`. Three keep a path segment: `/invitations/{inv}/resend`, `/webhooks/{whk}/test` and `/webhooks/deliveries/{whd}/replay`.
 - An unknown member of a body is refused (`400`), so `tenant_id` or `first_party` in a tenant request is never ignored silently. So is `null` where the spec does not allow it (`422`), and a NUL character anywhere (`400`). Bodies are at most 1 MB (`413`), of the content type in the spec (`415`).
-- Rate limits are per Service Client and are reported in `RateLimit-*` headers (not sent yet: 123ru7v3k7j); when exceeded the response is `429` with `Retry-After`.
+- Rate limits (123ru7v3k7j, defaults in [08](08-security.md) §5) are per Service Client, and per Account under `/me`. Every authenticated request counts, also one that is then refused (a missing scope, a bad body) or answered from its `Idempotency-Key`. `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` are on every answer to an authenticated caller, errors included; `RateLimit-Reset` is the seconds until one more request is allowed (the window slides). When exceeded the response is `429 rate_limited` with `Retry-After`; nothing was done, and the `Idempotency-Key` is still unused. Without Redis nothing is limited and the headers are absent (ADR 0006).
 
 ## 3. Tenant-scoped endpoints
 

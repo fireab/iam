@@ -29,6 +29,8 @@ import (
 	"github.com/fireab/iam/internal/isolation/isolationtest"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/onboarding"
+	"github.com/fireab/iam/internal/platform/spectest"
+	"github.com/fireab/iam/internal/ratelimit"
 	"github.com/fireab/iam/internal/tenancy"
 	"github.com/fireab/iam/internal/token"
 )
@@ -130,8 +132,18 @@ func (e *env) wantRefused(t *testing.T, name string, form url.Values, status int
 	}
 }
 
-// api is the Management API.
+// api is the Management API. Every answer is checked against the contract.
 func (e *env) api(t *testing.T) http.Handler {
+	t.Helper()
+	return e.limitedAPI(t, httpapi.Limits{Limiter: ratelimit.New(e.rdb), PerClient: roomy, PerAccount: roomy})
+}
+
+func (e *env) limitedAPI(t *testing.T, limits httpapi.Limits) http.Handler {
+	t.Helper()
+	return spectest.CheckAnswers(t, "../../api/openapi.yaml", e.uncheckedAPI(t, limits))
+}
+
+func (e *env) uncheckedAPI(t *testing.T, limits httpapi.Limits) http.Handler {
 	t.Helper()
 	ops, err := httpapi.ContractOperations()
 	if err != nil {
@@ -140,7 +152,7 @@ func (e *env) api(t *testing.T) http.Handler {
 	h, err := httpapi.NewHandler(httpapi.Config{Issuer: e.srv.URL, Verify: e.provider.VerifyServiceToken, Operations: ops,
 		Server:      &httpapi.Server{Onboarding: onboarding.New(e.d.Pool, e.passwords, e.contact.Sends), Pool: e.d.Pool, Webhooks: webhooks.New(e.keyring, false)},
 		Idempotency: httpapi.NewIdempotency(e.d.Pool, e.keyring),
-		Session:     e.login.RequestSession, CSRF: e.login.CheckAPICSRF,
+		Session:     e.login.RequestSession, CSRF: e.login.CheckAPICSRF, Limits: limits,
 	})
 	if err != nil {
 		t.Fatal(err)
