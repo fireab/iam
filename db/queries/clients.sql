@@ -61,10 +61,15 @@ ORDER BY id LIMIT @page_size;
 -- row to stay).
 SELECT * FROM clients WHERE id = @id AND owner_tenant_id = @tenant_id::uuid FOR NO KEY UPDATE;
 
--- name: HoldClientForDelete :exec
--- Waits for the transactions that refer to the Client. Take it before the
--- audit chain, which they may be waiting for.
-SELECT 1 FROM clients WHERE id = @id FOR UPDATE;
+-- name: HoldTenantClient :one
+-- Keeps an enabled Client the Tenant owns from being changed until the
+-- transaction ends.
+SELECT id FROM clients WHERE id = @id AND owner_tenant_id = @tenant_id::uuid AND enabled FOR SHARE;
+
+-- name: HoldEnablement :one
+-- The same for a Platform Client's enablement in the Tenant.
+SELECT client_id FROM tenant_client_enablements
+WHERE tenant_id = @tenant_id AND client_id = @client_id AND enabled FOR SHARE;
 
 -- name: UpdateClient :exec
 UPDATE clients

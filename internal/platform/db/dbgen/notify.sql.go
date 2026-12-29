@@ -12,35 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const getNotificationTemplate = `-- name: GetNotificationTemplate :one
-SELECT subject, body FROM notification_templates
-WHERE tenant_id = $1 AND kind = $2 AND channel = $3 AND locale = $4
-`
-
-type GetNotificationTemplateParams struct {
-	TenantID uuid.UUID
-	Kind     string
-	Channel  string
-	Locale   string
-}
-
-type GetNotificationTemplateRow struct {
-	Subject pgtype.Text
-	Body    string
-}
-
-func (q *Queries) GetNotificationTemplate(ctx context.Context, arg GetNotificationTemplateParams) (GetNotificationTemplateRow, error) {
-	row := q.db.QueryRow(ctx, getNotificationTemplate,
-		arg.TenantID,
-		arg.Kind,
-		arg.Channel,
-		arg.Locale,
-	)
-	var i GetNotificationTemplateRow
-	err := row.Scan(&i.Subject, &i.Body)
-	return i, err
-}
-
 const getStoredTemplate = `-- name: GetStoredTemplate :one
 SELECT subject, body, version, updated_at FROM notification_templates
 WHERE tenant_id = $1 AND kind = $2 AND channel = $3 AND locale = $4

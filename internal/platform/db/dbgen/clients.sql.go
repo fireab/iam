@@ -208,15 +208,40 @@ func (q *Queries) GetTenantBySlug(ctx context.Context, slug string) (Tenant, err
 	return i, err
 }
 
-const holdClientForDelete = `-- name: HoldClientForDelete :exec
-SELECT 1 FROM clients WHERE id = $1 FOR UPDATE
+const holdEnablement = `-- name: HoldEnablement :one
+SELECT client_id FROM tenant_client_enablements
+WHERE tenant_id = $1 AND client_id = $2 AND enabled FOR SHARE
 `
 
-// Waits for the transactions that refer to the Client. Take it before the
-// audit chain, which they may be waiting for.
-func (q *Queries) HoldClientForDelete(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, holdClientForDelete, id)
-	return err
+type HoldEnablementParams struct {
+	TenantID uuid.UUID
+	ClientID uuid.UUID
+}
+
+// The same for a Platform Client's enablement in the Tenant.
+func (q *Queries) HoldEnablement(ctx context.Context, arg HoldEnablementParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, holdEnablement, arg.TenantID, arg.ClientID)
+	var client_id uuid.UUID
+	err := row.Scan(&client_id)
+	return client_id, err
+}
+
+const holdTenantClient = `-- name: HoldTenantClient :one
+SELECT id FROM clients WHERE id = $1 AND owner_tenant_id = $2::uuid AND enabled FOR SHARE
+`
+
+type HoldTenantClientParams struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+}
+
+// Keeps an enabled Client the Tenant owns from being changed until the
+// transaction ends.
+func (q *Queries) HoldTenantClient(ctx context.Context, arg HoldTenantClientParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, holdTenantClient, arg.ID, arg.TenantID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const insertClient = `-- name: InsertClient :one

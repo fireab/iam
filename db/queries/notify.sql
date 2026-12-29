@@ -7,10 +7,6 @@ ON CONFLICT (tenant_id, day) DO UPDATE SET sent = sms_usage.sent + 1
 WHERE sms_usage.sent < sqlc.arg(budget)::int
 RETURNING sent;
 
--- name: GetNotificationTemplate :one
-SELECT subject, body FROM notification_templates
-WHERE tenant_id = @tenant_id AND kind = @kind AND channel = @channel AND locale = @locale;
-
 -- name: GetStoredTemplate :one
 SELECT subject, body, version, updated_at FROM notification_templates
 WHERE tenant_id = @tenant_id AND kind = @kind AND channel = @channel AND locale = @locale;

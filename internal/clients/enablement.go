@@ -97,6 +97,23 @@ func LockEnablement(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (Cli
 	return c, st, nil
 }
 
+// Hold keeps a Client the Tenant uses from being disabled or deleted until
+// tx, scoped to the Tenant, ends. ErrNotFound if the Tenant does not use it.
+// Take it before any other lock (docs/04 F10).
+func Hold(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, c Client) error {
+	q := dbgen.New(tx)
+	var err error
+	if c.IsPlatform() {
+		_, err = q.HoldEnablement(ctx, dbgen.HoldEnablementParams{TenantID: tenantID, ClientID: c.ID})
+	} else {
+		_, err = q.HoldTenantClient(ctx, dbgen.HoldTenantClientParams{ID: c.ID, TenantID: tenantID})
+	}
+	if err != nil {
+		return dbErr("hold", err)
+	}
+	return nil
+}
+
 // GetUsable returns a Client the Tenant uses: its own, or a Platform Client
 // it has enabled. Any other is ErrNotFound.
 func GetUsable(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (Client, error) {

@@ -309,6 +309,27 @@ func (e InvitationStatus) Valid() bool {
 	}
 }
 
+// Defines values for JwkAlg.
+const (
+	JwkAlgES256 JwkAlg = "ES256"
+	JwkAlgPS256 JwkAlg = "PS256"
+	JwkAlgRS256 JwkAlg = "RS256"
+)
+
+// Valid indicates whether the value is a known member of the JwkAlg enum.
+func (e JwkAlg) Valid() bool {
+	switch e {
+	case JwkAlgES256:
+		return true
+	case JwkAlgPS256:
+		return true
+	case JwkAlgRS256:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for JwkKty.
 const (
 	EC  JwkKty = "EC"
@@ -446,16 +467,16 @@ func (e ProfileUpdateLocale) Valid() bool {
 
 // Defines values for SigningKeyAlg.
 const (
-	ES256 SigningKeyAlg = "ES256"
-	RS256 SigningKeyAlg = "RS256"
+	SigningKeyAlgES256 SigningKeyAlg = "ES256"
+	SigningKeyAlgRS256 SigningKeyAlg = "RS256"
 )
 
 // Valid indicates whether the value is a known member of the SigningKeyAlg enum.
 func (e SigningKeyAlg) Valid() bool {
 	switch e {
-	case ES256:
+	case SigningKeyAlgES256:
 		return true
-	case RS256:
+	case SigningKeyAlgRS256:
 		return true
 	default:
 		return false
@@ -1895,11 +1916,17 @@ type InvitationPage struct {
 
 // Jwk A public JSON Web Key (RFC 7517) with a `kid`. A private key is refused.
 type Jwk struct {
-	Alg                  *string        `json:"alg,omitempty"`
+	// Alg `ES256` for an EC key on P-256; `RS256` or `PS256` for an RSA key of 2048 to
+	// 4096 bits.
+	Alg                  JwkAlg         `json:"alg"`
 	Kid                  string         `json:"kid"`
 	Kty                  JwkKty         `json:"kty"`
 	AdditionalProperties map[string]any `json:"-"`
 }
+
+// JwkAlg `ES256` for an EC key on P-256; `RS256` or `PS256` for an RSA key of 2048 to
+// 4096 bits.
+type JwkAlg string
 
 // JwkKty defines model for Jwk.Kty.
 type JwkKty string
@@ -2559,7 +2586,8 @@ type ServiceSettings struct {
 	// ApiScopes The scopes the Service Client may request.
 	ApiScopes []TenantScope `json:"api_scopes"`
 
-	// OnboardingMethods The Onboarding Methods it may use, a subset of the Tenant Policy's. `null`: all of those.
+	// OnboardingMethods The Onboarding Methods it may use, a subset of the Tenant Policy's. `null`: all of
+	// those. Left out it is `null` at registration, and stays as it is in an update.
 	OnboardingMethods nullable.Nullable[[]OnboardingMethod] `json:"onboarding_methods,omitempty"`
 }
 
@@ -4946,11 +4974,9 @@ func (a Jwk) MarshalJSON() ([]byte, error) {
 	var err error
 	object := make(map[string]json.RawMessage)
 
-	if a.Alg != nil {
-		object["alg"], err = runtime.JSONMarshal(a.Alg)
-		if err != nil {
-			return nil, fmt.Errorf("error marshaling 'alg': %w", err)
-		}
+	object["alg"], err = runtime.JSONMarshal(a.Alg)
+	if err != nil {
+		return nil, fmt.Errorf("error marshaling 'alg': %w", err)
 	}
 
 	object["kid"], err = runtime.JSONMarshal(a.Kid)

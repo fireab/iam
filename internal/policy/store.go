@@ -36,8 +36,6 @@ var (
 	// ErrPlatformOnly: a Platform Client's row for every Tenant is written
 	// in platform scope only.
 	ErrPlatformOnly = errors.New("policy: a Platform Client's policy for every Tenant needs platform scope")
-	// ErrVersionConflict: another change came in between.
-	ErrVersionConflict = errors.New("policy: the policy was changed meanwhile")
 )
 
 // The audit actions and event types of policy changes.
@@ -138,6 +136,11 @@ func SetClient(ctx context.Context, tx pgx.Tx, by audit.Actor, clientID string, 
 	if tenantID != nil {
 		tenantArg = uuid.NullUUID{UUID: *tenantID, Valid: true}
 	}
+	if tenantID != nil {
+		if _, err := LockTenant(ctx, tx, *tenantID); err != nil {
+			return 0, err
+		}
+	}
 	before, err := q.GetClientPolicyForUpdate(ctx, dbgen.GetClientPolicyForUpdateParams{ClientID: c.ID, TenantID: tenantArg})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("policy: lock client policy: %w", err)
@@ -162,7 +165,7 @@ func SetClient(ctx context.Context, tx pgx.Tx, by audit.Actor, clientID string, 
 			return 0, err
 		}
 	}
-	next, err := save(ctx, tx, by, before.Policy, before.Version, p, change{
+	return save(ctx, tx, by, before.Policy, before.Version, p, change{
 		action: ActionClientPolicyUpdated, tenantID: tenantID, targetType: "client", targetID: c.ID,
 		details: map[string]any{"client_id": c.ClientID},
 		write: func(stored []byte) (int32, error) {
@@ -171,12 +174,6 @@ func SetClient(ctx context.Context, tx pgx.Tx, by audit.Actor, clientID string, 
 			})
 		},
 	})
-	// Without a row there was nothing to lock: another transaction may have
-	// written the first one meanwhile.
-	if err == nil && before.Version == 0 && next > 1 {
-		return 0, ErrVersionConflict
-	}
-	return next, err
 }
 
 // Stored is a policy document as saved: only the settings it sets.
@@ -187,6 +184,9 @@ type Stored struct {
 }
 
 func stored(raw []byte, version int32, at pgtype.Timestamptz, err error) (Stored, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Stored{}, ErrNotFound
+	}
 	if err != nil {
 		return Stored{}, fmt.Errorf("policy: get stored policy: %w", err)
 	}
@@ -204,7 +204,8 @@ func GetTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (Stored, erro
 	return stored(r.Policy, r.Version, r.UpdatedAt, err)
 }
 
-// LockTenant is GetTenant for a change.
+// LockTenant is GetTenant for a change. It serialises every policy change in
+// the Tenant: the Tenant Policy and the Client Policies must fit each other.
 func LockTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (Stored, error) {
 	r, err := dbgen.New(tx).GetTenantPolicyForUpdate(ctx, tenantID)
 	return stored(r.Policy, r.Version, r.UpdatedAt, err)
@@ -220,16 +221,12 @@ func GetClient(ctx context.Context, tx pgx.Tx, tenantID, clientID uuid.UUID) (St
 	return stored(r.Policy, r.Version, r.UpdatedAt, err)
 }
 
-// LockClient is GetClient for a change. With no row there is nothing to
-// lock; SetClient then refuses to overwrite one that appeared meanwhile.
+// LockClient is GetClient for a change.
 func LockClient(ctx context.Context, tx pgx.Tx, tenantID, clientID uuid.UUID) (Stored, error) {
-	r, err := dbgen.New(tx).GetClientPolicyForUpdate(ctx, dbgen.GetClientPolicyForUpdateParams{
-		ClientID: clientID, TenantID: uuid.NullUUID{UUID: tenantID, Valid: true},
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Stored{}, nil
+	if _, err := LockTenant(ctx, tx, tenantID); err != nil {
+		return Stored{}, err
 	}
-	return stored(r.Policy, r.Version, r.UpdatedAt, err)
+	return GetClient(ctx, tx, tenantID, clientID)
 }
 
 // layersAbove is the effective policy over a Client's row for tenantID:

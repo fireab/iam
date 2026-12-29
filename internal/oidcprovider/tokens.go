@@ -201,8 +201,11 @@ func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bo
 		NeedsConsent: !c.FirstParty,
 		// Checked above, but it may have ended since.
 		Hold: func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			err := tenancy.HoldMembership(ctx, tx, ar.TenantID, accountID)
-			if errors.Is(err, tenancy.ErrMembershipNotFound) {
+			err := clients.Hold(ctx, tx, ar.TenantID, c)
+			if err == nil {
+				err = tenancy.HoldMembership(ctx, tx, ar.TenantID, accountID)
+			}
+			if errors.Is(err, clients.ErrNotFound) || errors.Is(err, tenancy.ErrMembershipNotFound) {
 				return false, nil
 			}
 			return err == nil, err

@@ -291,19 +291,6 @@ func DeleteAttribute(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, key str
 	return recordDefinition(ctx, tx, tenantID, row.ID, "attribute.deleted", definitionDetails(definitionFromRow(row)), by)
 }
 
-// ListAttributes lists the Tenant's definitions by key.
-func ListAttributes(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) ([]AttributeDef, error) {
-	rows, err := dbgen.New(tx).ListAttributeDefs(ctx, tenantID)
-	if err != nil {
-		return nil, fmt.Errorf("tenancy: list attribute definitions: %w", err)
-	}
-	out := make([]AttributeDef, len(rows))
-	for i, r := range rows {
-		out[i] = definitionFromRow(r)
-	}
-	return out, nil
-}
-
 // AttributeDefinition is a definition as stored.
 type AttributeDefinition struct {
 	AttributeDef

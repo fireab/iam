@@ -55,6 +55,7 @@ type Querier interface {
 	DeleteClientRedirectURIs(ctx context.Context, clientID uuid.UUID) error
 	DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) error
 	DeleteConsent(ctx context.Context, arg DeleteConsentParams) ([]string, error)
+	DeleteMappingsNeedingScope(ctx context.Context, arg DeleteMappingsNeedingScopeParams) ([]string, error)
 	DeleteMembership(ctx context.Context, arg DeleteMembershipParams) (Membership, error)
 	// An Account has at most one unconfirmed enrollment: starting a new one
 	// (or confirming) drops the others.
@@ -120,7 +121,6 @@ type Querier interface {
 	// An open Invitation with what its message needs; no row once it is closed.
 	GetInvitationToSend(ctx context.Context, arg GetInvitationToSendParams) (GetInvitationToSendRow, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
-	GetNotificationTemplate(ctx context.Context, arg GetNotificationTemplateParams) (GetNotificationTemplateRow, error)
 	GetPasswordCredential(ctx context.Context, accountID uuid.UUID) (PasswordCredential, error)
 	GetPendingTOTP(ctx context.Context, arg GetPendingTOTPParams) (TotpCredential, error)
 	// The layers with their versions in one statement, so a cache entry is
@@ -164,17 +164,19 @@ type Querier interface {
 	// checked against can change or go away. Take it before the Tenant's audit
 	// chain (any audited step): definition changes lock in that order.
 	HoldAttributeDefs(ctx context.Context, tenantID uuid.UUID) ([]TenantAttributeDef, error)
-	// Waits for the transactions that refer to the Client. Take it before the
-	// audit chain, which they may be waiting for.
-	HoldClientForDelete(ctx context.Context, id uuid.UUID) error
 	// As GetConsent, and keeps a withdrawal waiting until the transaction ends,
 	// so it sees (and revokes) the Grant made in it.
 	HoldConsent(ctx context.Context, arg HoldConsentParams) ([]string, error)
+	// The same for a Platform Client's enablement in the Tenant.
+	HoldEnablement(ctx context.Context, arg HoldEnablementParams) (uuid.UUID, error)
 	// Keeps an active Membership from being suspended or removed until the
 	// transaction ends.
 	HoldMembership(ctx context.Context, arg HoldMembershipParams) (uuid.UUID, error)
 	// Keeps a passkey from being removed until the transaction ends.
 	HoldPasskey(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
+	// Keeps an enabled Client the Tenant owns from being changed until the
+	// transaction ends.
+	HoldTenantClient(ctx context.Context, arg HoldTenantClientParams) (uuid.UUID, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
 	InsertAsset(ctx context.Context, arg InsertAssetParams) (pgtype.Timestamptz, error)
 	// No row when the Tenant has a definition with that key.

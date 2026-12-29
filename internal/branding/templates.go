@@ -17,7 +17,8 @@ import (
 
 // Errors of message templates.
 var (
-	// ErrTemplateNotFound: the IAM sends no such message.
+	// ErrTemplateNotFound: the IAM sends no such message (OwnMessage: or the
+	// Tenant has no text of its own for it).
 	ErrTemplateNotFound = errors.New("branding: no such message template")
 	// ErrVersionConflict: the text is not at the version a change is based on.
 	ErrVersionConflict = errors.New("branding: the template was changed meanwhile")
@@ -54,6 +55,16 @@ func GetTemplate(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, key Templat
 		return Template{}, fmt.Errorf("branding: get template: %w", err)
 	}
 	return Template{key, notify.Message{Subject: r.Subject.String, Body: r.Body}, r.Version, r.UpdatedAt.Time}, nil
+}
+
+// OwnMessage returns the Tenant's own text, or ErrTemplateNotFound if it has
+// none.
+func OwnMessage(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, key TemplateKey) (notify.Message, error) {
+	t, err := GetTemplate(ctx, tx, tenantID, key)
+	if err == nil && t.Version == 0 {
+		err = ErrTemplateNotFound
+	}
+	return t.Message, err
 }
 
 // SetTemplate replaces the text that is at version basedOn with the

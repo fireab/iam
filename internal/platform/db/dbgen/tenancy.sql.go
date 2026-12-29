@@ -469,10 +469,15 @@ func (q *Queries) SetMembershipStatus(ctx context.Context, arg SetMembershipStat
 }
 
 const touchMembersWithRoles = `-- name: TouchMembersWithRoles :many
-UPDATE memberships m SET version = version + 1, updated_at = now()
-WHERE m.tenant_id = $1 AND m.id <> ALL($2::uuid[])
-  AND EXISTS (SELECT 1 FROM membership_roles mr WHERE mr.membership_id = m.id AND mr.role_id = ANY($3::uuid[]))
-RETURNING m.id
+WITH holders AS ( -- always in the same order, or two deletions could wait for each other
+  SELECT m.id FROM memberships m
+  WHERE m.tenant_id = $1 AND m.id <> ALL($2::uuid[])
+    AND EXISTS (SELECT 1 FROM membership_roles mr WHERE mr.membership_id = m.id AND mr.role_id = ANY($3::uuid[]))
+  ORDER BY m.id FOR NO KEY UPDATE
+)
+UPDATE memberships SET version = memberships.version + 1, updated_at = now()
+FROM holders WHERE memberships.id = holders.id
+RETURNING memberships.id
 `
 
 type TouchMembersWithRolesParams struct {

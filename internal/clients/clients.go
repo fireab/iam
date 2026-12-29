@@ -2,6 +2,8 @@ package clients
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -518,20 +520,19 @@ func parseKeys(raws []json.RawMessage, bad *ValidationError) []jose.JSONWebKey {
 			bad.add(at, "is not a JSON Web Key")
 			continue
 		}
-		rk, isRSA := k.Key.(*rsa.PublicKey)
 		switch {
 		case !k.IsPublic():
 			bad.add(at, "is not a public key")
 		case !k.Valid():
 			bad.add(at, "is not a valid key")
-		case k.KeyID == "" || len(k.KeyID) > maxKeyID || seen[k.KeyID]:
+		case k.KeyID == "" || utf8.RuneCountInString(k.KeyID) > maxKeyID || seen[k.KeyID]:
 			bad.add(at+"/kid", "must be unique and have 1 to %d characters", maxKeyID)
 		case !slices.Contains(AssertionAlgorithms, jose.SignatureAlgorithm(k.Algorithm)):
 			bad.add(at+"/alg", "must be ES256, RS256 or PS256")
 		case k.Use != "" && k.Use != "sig":
 			bad.add(at+"/use", "must be sig")
-		case isRSA && rk.N.BitLen() < 2048:
-			bad.add(at, "is an RSA key of less than 2048 bits")
+		case !fitsAlgorithm(k):
+			bad.add(at, "must be a P-256 key for ES256, or an RSA key of 2048 to 4096 bits for RS256 and PS256")
 		}
 		seen[k.KeyID] = true
 		keys = append(keys, k)
@@ -540,6 +541,18 @@ func parseKeys(raws []json.RawMessage, bad *ValidationError) []jose.JSONWebKey {
 }
 
 const maxKeyID = 256
+
+// fitsAlgorithm reports whether signatures of k's algorithm can be checked
+// with it, at a reasonable cost.
+func fitsAlgorithm(k jose.JSONWebKey) bool {
+	switch key := k.Key.(type) {
+	case *ecdsa.PublicKey:
+		return k.Algorithm == string(jose.ES256) && key.Curve == elliptic.P256()
+	case *rsa.PublicKey:
+		return k.Algorithm != string(jose.ES256) && key.N.BitLen() >= 2048 && key.N.BitLen() <= 4096
+	}
+	return false
+}
 
 // newSecret returns a 256-bit random secret (base64url, 43 characters) and
 // its SHA-256 (docs/08 §2: client secrets).
@@ -587,8 +600,7 @@ func dedupe(in []string) []string {
 
 func timestamptz(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
 
-// LookupByID reads a Client by its row ID, from the database (the worker's
-// path: back-channel logout). ErrNotFound if it does not exist.
+// LookupByID reads a Client by its row ID, from the database. ErrNotFound if it does not exist.
 func LookupByID(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Client, error) {
 	q := dbgen.New(tx)
 	row, err := q.GetClientByID(ctx, id)

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -101,9 +102,9 @@ func (s *Server) UploadAsset(ctx context.Context, r apigen.UploadAssetRequestObj
 	switch {
 	case errors.Is(err, branding.ErrTooLarge):
 		return nil, &Error{Status: http.StatusRequestEntityTooLarge, Code: "payload_too_large", Title: "The body is too large",
-			Detail: "At most 256 KB, also once the IAM has encoded the image again"}
+			Detail: fmt.Sprintf("At most %d KB, also once the IAM has encoded the image again", branding.MaxAssetSize>>10)}
 	case errors.Is(err, branding.ErrTooManyPixels):
-		return nil, invalid(fieldError("", "too_many_pixels", "Must have at most 2048 pixels on each side"))
+		return nil, invalid(fieldError("", "too_many_pixels", fmt.Sprintf("Must have at most %d pixels on each side", branding.MaxSide)))
 	case errors.Is(err, branding.ErrNotImage):
 		return nil, invalid(fieldError("", "invalid_format", "Is not a whole image of the stated type"))
 	case err != nil:

@@ -2356,7 +2356,8 @@ paths:
       operationId: deletePermission
       summary: Delete a Permission
       description: |
-        Removes it from every Role.
+        Removes it from every Role, and removes the Claim Mappings that need it as a
+        scope.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
@@ -7607,7 +7608,7 @@ components:
     Jwk:
       type: object
       description: A public JSON Web Key (RFC 7517) with a `kid`. A private key is refused.
-      required: [kty, kid]
+      required: [kty, kid, alg]
       properties:
         kty:
           type: string
@@ -7618,6 +7619,10 @@ components:
           maxLength: 256
         alg:
           type: string
+          enum: [ES256, RS256, PS256]
+          description: |
+            `ES256` for an EC key on P-256; `RS256` or `PS256` for an RSA key of 2048 to
+            4096 bits.
       additionalProperties: true
     ServiceSettings:
       type: object
@@ -7636,8 +7641,9 @@ components:
           items:
             $ref: '#/components/schemas/OnboardingMethod'
           uniqueItems: true
-          description: 'The Onboarding Methods it may use, a subset of the Tenant Policy''s. `null`: all of
-            those.'
+          description: |
+            The Onboarding Methods it may use, a subset of the Tenant Policy's. `null`: all of
+            those. Left out it is `null` at registration, and stays as it is in an update.
     ClientSettings:
       type: object
       description: What can be set at registration and changed later.

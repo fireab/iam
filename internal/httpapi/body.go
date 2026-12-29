@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -20,6 +21,10 @@ import (
 const maxBody = 1 << 20
 
 type bodyKey struct{}
+
+// nulEscape finds a NUL character in a JSON string. No text the IAM keeps
+// can have one: PostgreSQL refuses it.
+var nulEscape = regexp.MustCompile(`(^|[^\\])(\\\\)*\\u0000`)
 
 // readBody reads the whole body, bounded, before anything decodes it, and
 // refuses a content type the operation does not take.
@@ -42,6 +47,10 @@ func (h *handler) readBody(next http.Handler) http.Handler {
 					Title: "The content type is not supported", Detail: "Send " + strings.Join(accepts, " or ")})
 				return
 			}
+		}
+		if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt == "application/json" && nulEscape.Match(raw) {
+			h.writeError(w, r, badRequest("The body has a NUL character (\\u0000)"))
+			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), bodyKey{}, raw))
 		r.Body = io.NopCloser(bytes.NewReader(raw))
@@ -69,11 +78,35 @@ func strictBody(next apigen.StrictHandlerFunc, _ string) apigen.StrictHandlerFun
 			if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 				return nil, badRequest("The body holds more than one JSON document")
 			}
+			if err := refuseNulls(raw, body.Type().Elem()); err != nil {
+				return nil, err
+			}
 			body.Set(fresh)
 			request = v.Interface()
 		}
 		return next(ctx, w, r, request)
 	}
+}
+
+// refuseNulls refuses null for the body itself and for its members that the
+// contract does not let be null: decoded, they look as if left out.
+func refuseNulls(raw []byte, t reflect.Type) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil || members == nil {
+		return badRequest("The body must be a JSON object")
+	}
+	for f := range t.Fields() {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if v, ok := members[name]; !ok || string(v) != "null" {
+			continue
+		}
+		switch f.Type.Kind() {
+		case reflect.Map, reflect.Interface: // nullable.Nullable and any
+		default:
+			return invalid(fieldError("/"+name, "invalid_value", "Must not be null"))
+		}
+	}
+	return nil
 }
 
 // hasMember reports whether the body gives a member a value. The generated

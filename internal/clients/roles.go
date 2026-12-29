@@ -176,7 +176,7 @@ func DescribePermission(ctx context.Context, tx pgx.Tx, c Client, p Permission, 
 }
 
 // DeletePermission takes a Permission from every Role that has it, removes
-// it and audits it. Members' tokens follow at their next refresh.
+// it with the Claim Mappings that need it as a scope, and audits it. Members' tokens follow at their next refresh.
 func DeletePermission(ctx context.Context, tx pgx.Tx, c Client, p Permission, by audit.Actor) error {
 	q := dbgen.New(tx)
 	if err := ownsRoles(ctx, q, c); err != nil {
@@ -186,10 +186,14 @@ func DeletePermission(ctx context.Context, tx pgx.Tx, c Client, p Permission, by
 	if err != nil {
 		return fmt.Errorf("clients: touch roles: %w", err)
 	}
+	claims, err := q.DeleteMappingsNeedingScope(ctx, dbgen.DeleteMappingsNeedingScopeParams{ClientID: c.ID, Scope: p.Name})
+	if err != nil {
+		return fmt.Errorf("clients: delete claim mappings: %w", err)
+	}
 	if err := q.DeletePermission(ctx, dbgen.DeletePermissionParams{ID: p.ID, ClientID: c.ID}); err != nil {
 		return fmt.Errorf("clients: delete permission: %w", err)
 	}
-	return recordIn(ctx, tx, by, c.OwnerTenantID, c, "permission.deleted", map[string]any{"permission": p.Name, "roles": sortedSet(roles)}, false)
+	return recordIn(ctx, tx, by, c.OwnerTenantID, c, "permission.deleted", map[string]any{"permission": p.Name, "roles": sortedSet(roles), "claim_mappings": sortedSet(claims)}, false)
 }
 
 // DefineRole adds a Role to the Client and audits it, in the scopes of
@@ -425,7 +429,9 @@ func changeAssignment(ctx context.Context, tx pgx.Tx, tenantID, membershipID, ro
 	}
 	n, err := change(q)
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23503" && pgErr.ConstraintName == "membership_roles_role_id_fkey" { // deleted meanwhile
+	// Deleted since it was read: the foreign key says so, or the trigger
+	// membership_roles_guard if it no longer finds the Role.
+	if errors.As(err, &pgErr) && (pgErr.ConstraintName == "membership_roles_role_id_fkey" || pgErr.Code == "42501") {
 		return ErrRoleNotFound
 	}
 	if err != nil {

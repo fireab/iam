@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"image"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -129,6 +131,7 @@ func TestTenantPolicyEndpoints(t *testing.T) {
 		}
 	}
 	a.want(t, 412, "precondition_failed", "PUT", "/policy", doc, "If-Match", `"99"`)
+	a.want(t, 400, "invalid_request", "PUT", "/policy", " ", "If-Match", tag) // not a policy without settings
 	saved := object(t, a.want(t, 200, "", "PUT", "/policy", doc, "If-Match", tag))
 	diff, _ := json.Marshal(saved["diff"])
 	if want := `[{"after":"any","before":null,"path":"mfa.required"},{"after":"5m","before":null,"path":"tokens.access_token_ttl"}]`; string(diff) != want {
@@ -287,6 +290,147 @@ func TestClientSettingsRefused(t *testing.T) {
 		t.Error("a Tenant set what is the Platform's")
 	}
 	a.want(t, 400, "invalid_request", "GET", "/clients?type=x", "")
+
+	for name, k := range map[string]string{
+		"an EC key for RS256": strings.Replace(public, "ES256", "RS256", 1),
+		"an OKP key":          `{"kty":"OKP","crv":"Ed25519","alg":"ES256","kid":"a","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}`,
+	} {
+		t.Log(name)
+		a.refused(t, "validation_failed", "/keys/0", "POST", "/clients", fmt.Sprintf(service, "", k))
+	}
+}
+
+// TestBodiesPostgresOrTheContractRefuse: a NUL character, and null where the
+// contract does not allow it, are the caller's mistakes, not a 500 or
+// something left out.
+func TestBodiesPostgresOrTheContractRefuse(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	a := e.configAPI(t, e.tenantID)
+	app, _ := a.made(t, "/clients", publicApp)
+	const nul = `\u0000`
+	tag := a.want(t, 200, "", "GET", "/policy", "").etag
+	for _, c := range [][3]string{
+		{"POST", app + "/roles", `{"name":"r","permissions":["a` + nul + `"]}`},
+		{"POST", app + "/roles", `{"name":"r","description":"\\` + nul + `"}`},
+		{"PUT", "/policy", `{"branding":{"display_name":"a` + nul + `"}}`}, {"PUT", "/branding", `{"display_name":"a` + nul + `"}`},
+		{"PATCH", app, `{"name":"a` + nul + `"}`},
+	} {
+		a.want(t, 400, "invalid_request", c[0], c[1], c[2], "If-Match", tag)
+	}
+	a.made(t, app+"/roles", `{"name":"r","description":"\\u0000 is not one"}`)
+	a.want(t, 200, "", "PUT", "/branding", `{"display_name":"Acme"}`, "If-Match", tag)
+	tag = a.want(t, 200, "", "GET", "/branding", "").etag
+	a.want(t, 400, "invalid_request", "PUT", "/branding", `null`, "If-Match", tag)
+	a.refused(t, "validation_failed", "/display_name", "PUT", "/branding", `{"display_name":null}`, "If-Match", tag)
+	a.refused(t, "validation_failed", "/redirect_uris", "PATCH", app, `{"name":"x","redirect_uris":null}`, "If-Match", `"1"`)
+	if !strings.Contains(a.want(t, 200, "", "GET", "/branding", "").body, "Acme") {
+		t.Error("null cleared the branding")
+	}
+}
+
+// TestServiceSettingsLeftOut: a member of service that is left out neither
+// takes rights away nor gives more.
+func TestServiceSettingsLeftOut(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	svc := e.newBackend(t, e.tenantID, func(n *clients.NewClient) {
+		n.Service.APIScopes = []string{"clients:manage", "users:create", "users:read"}
+	})
+	a := configAPI{svc: svc, h: e.api(t), tok: svc.token(t, "clients:manage users:create users:read")}
+	path, m := a.made(t, "/clients", `{"name":"S","type":"service","auth_method":"client_secret_basic","service":{"api_scopes":["users:create"],"onboarding_methods":["email_link"]}}`)
+	a.refused(t, "validation_failed", "/service/api_scopes", "PATCH", path, `{"service":{"onboarding_methods":["email_link"]}}`, "If-Match", fmt.Sprint(m["etag"]))
+	a.refused(t, "validation_failed", "/service/api_scopes", "POST", "/clients", `{"name":"S","type":"service","auth_method":"client_secret_basic","service":{}}`)
+	kept := object(t, a.want(t, 200, "", "PATCH", path, `{"service":{"api_scopes":["users:create","users:read"]}}`, "If-Match", fmt.Sprint(m["etag"])))
+	if got := fmt.Sprint(kept["service"]); got != "map[api_scopes:[users:create users:read] onboarding_methods:[email_link]]" {
+		t.Errorf("service %s", got)
+	}
+	all := object(t, a.want(t, 200, "", "PATCH", path, `{"service":{"api_scopes":["users:create"],"onboarding_methods":null}}`, "If-Match", fmt.Sprint(kept["etag"])))
+	if got := fmt.Sprint(all["service"]); got != "map[api_scopes:[users:create] onboarding_methods:<nil>]" {
+		t.Errorf("service %s", got)
+	}
+}
+
+// TestHeldClient: disabling and deleting a Client wait for a code exchange
+// that has begun, and take its Grant with them.
+func TestHeldClient(t *testing.T) {
+	se := newStepUpEnv(t)
+	a := se.configAPI(t, se.login.ID)
+	for _, c := range [][2]string{{"PATCH", `{"enabled":false}`}, {"DELETE", ""}} {
+		s := se.signIn(t, "login")
+		path, m := a.made(t, "/clients", publicApp)
+		id := uuid.MustParse(strings.TrimPrefix(fmt.Sprint(m["id"]), "cli_"))
+		held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		go func() {
+			_, err := se.store().Authorize(context.Background(), session.GrantInput{
+				SessionID: s.sid, AccountID: se.acct.ID, TenantID: se.login.ID, Scopes: []string{"openid"}, ClientID: id, ClientRef: fmt.Sprint(m["client_id"]),
+				Hold: func(ctx context.Context, tx pgx.Tx) (bool, error) {
+					err := clients.Hold(ctx, tx, se.login.ID, clients.Client{ID: id, OwnerTenantID: &se.login.ID})
+					close(held)
+					<-release
+					return err == nil, err
+				},
+			}, true)
+			done <- err
+		}()
+		<-held
+		ended := make(chan answered, 1)
+		go func() { ended <- sendAPI(a.h, a.tok, c[0], "/api/v1"+path, c[1], "If-Match", fmt.Sprint(m["etag"])) }()
+		select {
+		case got := <-ended:
+			t.Errorf("%s did not wait: %+v", c[0], got)
+		case <-time.After(200 * time.Millisecond):
+		}
+		close(release)
+		if err := <-done; err != nil {
+			t.Errorf("%s: the exchange: %v", c[0], err)
+		}
+		if got := <-ended; got.status >= 300 {
+			t.Errorf("%s = %+v", c[0], got)
+		}
+		if n := se.count(t, `SELECT count(*) FROM grants WHERE client_id = $1 AND status = 'active'`, id); n != 0 {
+			t.Errorf("%s: %d Grants left", c[0], n)
+		}
+		if n := se.count(t, `SELECT count(*) FROM outbox_events WHERE type = 'grant.revoked' AND payload::text LIKE '%' || $1 || '%'`, fmt.Sprint(m["client_id"])); n != 1 {
+			t.Errorf("%s: %d grant.revoked, want 1", c[0], n)
+		}
+		// And a Client that has gone gives no Grant.
+		se.inTenantID(t, se.login.ID, func(ctx context.Context, tx pgx.Tx) error {
+			if err := clients.Hold(ctx, tx, se.login.ID, clients.Client{ID: id, OwnerTenantID: &se.login.ID}); !errors.Is(err, clients.ErrNotFound) {
+				t.Errorf("%s: held afterwards: %v", c[0], err)
+			}
+			return nil
+		})
+	}
+}
+
+// TestPoliciesChangedAtOnce: a Tenant Policy and a Client Policy that would
+// contradict each other are never both saved, and a deletion of the Client
+// meanwhile fails no request with a 500.
+func TestPoliciesChangedAtOnce(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	a := e.configAPI(t, e.tenantID)
+	for i := range 12 {
+		app, _ := a.made(t, "/clients", publicApp)
+		tag := a.want(t, 200, "", "GET", "/policy", "").etag
+		tag = a.want(t, 200, "", "PUT", "/policy", `{}`, "If-Match", tag).etag
+		var wg sync.WaitGroup
+		var tenant, client, gone answered
+		wg.Go(func() {
+			tenant = sendAPI(a.h, a.tok, "PUT", "/api/v1/policy", `{"mfa":{"required":"phishing_resistant"}}`, "If-Match", tag)
+		})
+		wg.Go(func() {
+			client = sendAPI(a.h, a.tok, "PUT", "/api/v1"+app+"/policy", `{"mfa":{"allowed_factors":["totp"]}}`, "If-Match", `"0"`)
+		})
+		if i%2 == 1 {
+			wg.Go(func() { gone = sendAPI(a.h, a.tok, "DELETE", "/api/v1"+app, "") })
+		}
+		wg.Wait()
+		if tenant.status >= 500 || client.status >= 500 || gone.status >= 500 {
+			t.Errorf("%+v\n%+v\n%+v", tenant, client, gone)
+		}
+		if i%2 == 0 && (tenant.status == 200) == (client.status == 200) {
+			t.Errorf("both or none saved: %+v, %+v", tenant, client)
+		}
+	}
 }
 
 // TestClientLifecycle: disabling and deleting a Client end its Grants, and
@@ -411,8 +555,14 @@ func TestRoleAndPermissionEndpoints(t *testing.T) {
 	member := e.memberID(t, e.tenantID, e.acct.ID)
 	members := e.memberAPI(t, e.tenantID)
 	members.want(t, 200, "", "POST", "/"+member+"/roles", `{"role_id":"`+fmt.Sprint(m["id"])+`"}`)
-	// Losing a Permission is a new version of the Role.
+	// Losing a Permission is a new version of the Role, and no Claim Mapping
+	// is left that needs it.
+	mappings := a.want(t, 200, "", "GET", app+"/claim-mappings", "").etag
+	a.want(t, 200, "", "PUT", app+"/claim-mappings", `{"data":[{"claim":"tier","source":"static","static_value":1,"required_scope":"stock:write"}]}`, "If-Match", mappings)
 	a.want(t, 204, "", "DELETE", write, "")
+	if got := a.want(t, 200, "", "GET", app+"/claim-mappings", ""); got.etag != mappings {
+		t.Errorf("mappings left: %s", got.body)
+	}
 	now := object(t, a.want(t, 200, "", "GET", role, ""))
 	if fmt.Sprint(now["permissions"]) != "[stock:read]" || now["etag"] == m["etag"] {
 		t.Errorf("after the Permission went: %v", now)

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -117,6 +118,11 @@ func (s *Server) ReplaceClientPolicy(ctx context.Context, r apigen.ReplaceClient
 	}
 	var out apigen.ClientPolicySaved
 	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
+		if !c.IsPlatform() { // so that it is not deleted meanwhile
+			if _, err := clients.LockOwn(ctx, tx, by.TenantID, c.ID); err != nil {
+				return clientError(err)
+			}
+		}
 		before, err := policy.LockClient(ctx, tx, by.TenantID, c.ID)
 		if err != nil {
 			return err
@@ -143,6 +149,9 @@ func (s *Server) ReplaceClientPolicy(ctx context.Context, r apigen.ReplaceClient
 // policyBody reads a policy document strictly, from the bytes as sent.
 func policyBody(ctx context.Context) (policy.Policy, error) {
 	raw, _ := ctx.Value(bodyKey{}).([]byte)
+	if len(bytes.TrimSpace(raw)) == 0 { // Decode reads it as no settings
+		return policy.Policy{}, badRequest("The body is empty")
+	}
 	p, err := policy.Decode(raw)
 	if err != nil {
 		return p, policyError(err)
@@ -177,8 +186,6 @@ var policyPointer = strings.NewReplacer("~", "~0", "/", "~1", ".", "/", "[", "/"
 func policyError(err error) error {
 	var bad *policy.ValidationError
 	switch {
-	case errors.Is(err, policy.ErrVersionConflict):
-		return errChanged
 	case !errors.As(err, &bad):
 		return err
 	}

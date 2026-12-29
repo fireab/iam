@@ -274,8 +274,8 @@ Details (decided in 123ru7v3cj1):
   - `password_changed`
   - `mfa_reset`
   - `account_disabled`
-- **Code exchanges in flight** (123ru7v3k7f). An exchange holds the active Membership while it creates the Grant, and refuses if a Grant of the session was revoked in the Tenant since it last authenticated. Suspending, removing and `sessions:revoke` lock the Membership, so they either find the new Grant and revoke it, or the exchange fails with `invalid_grant`.
-- **Lock order.** A Tenant's own Client row (only to change or delete the Client, its Roles, Permissions or Claim Mapping), Membership, Roles, attribute definitions, Grant, refresh tokens, audit chain. A refresh therefore locks its Grant before the token. Any other order can deadlock with a revocation.
+- **Code exchanges in flight** (123ru7v3k7f). An exchange holds the enabled Client (123ru7v3k7g) and the active Membership while it creates the Grant, and refuses if a Grant of the session was revoked in the Tenant since it last authenticated. Suspending, removing and `sessions:revoke` lock the Membership, so they either find the new Grant and revoke it, or the exchange fails with `invalid_grant`.
+- **Lock order.** The Client (its row, or for a Platform Client its enablement in the Tenant or, for the Claim Mapping, an advisory lock), the policies (the Tenant Policy's row, which stands for every policy of the Tenant), Membership, Roles, attribute definitions, Grant, refresh tokens, audit chain. A refresh therefore locks its Grant before the token. Any other order can deadlock with a revocation.
 - **Triggers:**
   - `Passwords.Set`, `Reset` (F12) and `Change` end the other sessions (`Change` keeps the session making it). The sessions end in the transaction that stores the hash.
   - `mfa.Service.Reset` removes every factor and the recovery codes, and ends the other sessions. The admin-assisted reset of F12 keeps none.

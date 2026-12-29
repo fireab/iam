@@ -53,7 +53,11 @@ func (s *Server) ListClients(ctx context.Context, r apigen.ListClientsRequestObj
 // this answer only.
 func (s *Server) CreateClient(ctx context.Context, r apigen.CreateClientRequestObject) (apigen.CreateClientResponseObject, error) {
 	b := r.Body
-	in := clients.NewClient{Name: b.Name, Type: clients.Type(b.Type), AuthMethod: clients.AuthMethod(b.AuthMethod), Service: serviceSettings(b.Service)}
+	service, err := serviceSettings(b.Service)
+	if err != nil {
+		return nil, err
+	}
+	in := clients.NewClient{Name: b.Name, Type: clients.Type(b.Type), AuthMethod: clients.AuthMethod(b.AuthMethod), Service: service}
 	set(&in.Development, b.Development)
 	set(&in.RedirectURIs, b.RedirectUris)
 	set(&in.PostLogoutRedirectURIs, b.PostLogoutRedirectUris)
@@ -130,9 +134,12 @@ func (s *Server) UpdateClient(ctx context.Context, r apigen.UpdateClientRequestO
 	ch := clients.Change{
 		Name: b.Name, RedirectURIs: b.RedirectUris, PostLogoutRedirectURIs: b.PostLogoutRedirectUris, AllowedScopes: b.AllowedScopes,
 		BackchannelLogoutURI: given(b.BackchannelLogoutUri), IntrospectionEnabled: b.IntrospectionEnabled,
-		Service: serviceSettings(b.Service), Enabled: b.Enabled,
+		Enabled: b.Enabled,
 	}
 	var err error
+	if ch.Service, err = serviceSettings(b.Service); err != nil {
+		return nil, err
+	}
 	if ch.Keys, err = jwks(b.Keys); err != nil {
 		return nil, err
 	}
@@ -148,6 +155,9 @@ func (s *Server) UpdateClient(ctx context.Context, r apigen.UpdateClientRequestO
 			if err := noStronger(by, c); err != nil { // before it, so its rights cannot be taken over
 				return err
 			}
+		}
+		if ch.Service != nil && !b.Service.OnboardingMethods.IsSpecified() && c.Service != nil {
+			ch.Service.OnboardingMethods = c.Service.OnboardingMethods // left out is not null, which means all
 		}
 		c, err := clients.Update(ctx, tx, c, ch, clientActor(by.ID))
 		if err != nil {
@@ -274,9 +284,12 @@ func created(a apigen.Client, secret string) apigen.ClientCreated {
 	return out
 }
 
-func serviceSettings(s *apigen.ServiceSettings) *clients.ServiceSettings {
+func serviceSettings(s *apigen.ServiceSettings) (*clients.ServiceSettings, error) {
 	if s == nil {
-		return nil
+		return nil, nil
+	}
+	if s.ApiScopes == nil { // left out it would take them all away
+		return nil, invalid(fieldError("/service/api_scopes", "required", "Is required"))
 	}
 	out := &clients.ServiceSettings{APIScopes: []string{}}
 	for _, sc := range s.ApiScopes {
@@ -288,7 +301,7 @@ func serviceSettings(s *apigen.ServiceSettings) *clients.ServiceSettings {
 			out.OnboardingMethods = append(out.OnboardingMethods, string(m))
 		}
 	}
-	return out
+	return out, nil
 }
 
 func jwks(keys *[]apigen.Jwk) (*[]json.RawMessage, error) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -409,7 +410,12 @@ func TestInvalidDefinitions(t *testing.T) {
 		want   []tenancy.AttributeDef
 	}{{w.a, attributeDefs}, {w.b, []tenancy.AttributeDef{{Key: "region", Type: tenancy.AttributeString}}}} {
 		w.must(t, tc.tenant, func(ctx context.Context, tx pgx.Tx) error {
-			got, err := tenancy.ListAttributes(ctx, tx, tc.tenant.ID)
+			rows, err := tenancy.ListAttributeDefinitions(ctx, tx, tc.tenant.ID, uuid.Nil, 100)
+			var got []tenancy.AttributeDef
+			for _, r := range rows {
+				got = append(got, r.AttributeDef)
+			}
+			slices.SortFunc(got, func(a, b tenancy.AttributeDef) int { return strings.Compare(a.Key, b.Key) })
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("%s's definitions = %+v, want %+v", tc.tenant.Slug, got, tc.want)
 			}

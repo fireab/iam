@@ -21,9 +21,9 @@ import (
 // MaxAssetSize bounds an image, both as uploaded and as stored.
 const MaxAssetSize = 256 << 10
 
-// maxSide bounds an image's width and height: a small file can hold a huge
+// MaxSide bounds an image's width and height: a small file can hold a huge
 // image that takes gigabytes to decode.
-const maxSide = 2048
+const MaxSide = 2048
 
 // Errors of Upload.
 var (
@@ -31,8 +31,8 @@ var (
 	ErrNotImage = errors.New("branding: not an image of the stated type")
 	// ErrTooLarge: more than MaxAssetSize, as uploaded or once re-encoded.
 	ErrTooLarge = errors.New("branding: the image is too large")
-	// ErrTooManyPixels: wider or higher than maxSide.
-	ErrTooManyPixels = fmt.Errorf("branding: the image is wider or higher than %d pixels", maxSide)
+	// ErrTooManyPixels: wider or higher than MaxSide.
+	ErrTooManyPixels = fmt.Errorf("branding: the image is wider or higher than %d pixels", MaxSide)
 )
 
 const assetPrefix = "ast_"
@@ -96,7 +96,7 @@ func Recode(contentType string, raw []byte) ([]byte, error) {
 	if err != nil || cfg.Width < 1 || cfg.Height < 1 {
 		return nil, ErrNotImage
 	}
-	if cfg.Width > maxSide || cfg.Height > maxSide {
+	if cfg.Width > MaxSide || cfg.Height > MaxSide {
 		return nil, ErrTooManyPixels
 	}
 	out, err := f.recode(raw)

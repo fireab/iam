@@ -182,22 +182,18 @@ func Delete(ctx context.Context, tx pgx.Tx, c Client, by audit.Actor) error {
 	if err != nil {
 		return err
 	}
-	if err := q.HoldClientForDelete(ctx, c.ID); err != nil {
-		return fmt.Errorf("clients: hold: %w", err)
-	}
 	revoked, err := revokeGrants(ctx, tx, c)
 	if err != nil {
 		return err
 	}
-	if err := record(ctx, tx, by, c, "client.deleted", map[string]any{
-		"name": c.Name, "type": string(c.Type), "grants_revoked": revoked, "roles": len(roles), "members": members,
-	}); err != nil {
-		return err
-	}
+	// Before the audit chain: whoever holds a row that goes with the Client
+	// may be waiting for the chain.
 	if _, err := q.DeleteClient(ctx, c.ID); err != nil {
 		return fmt.Errorf("clients: delete: %w", err)
 	}
-	return nil
+	return record(ctx, tx, by, c, "client.deleted", map[string]any{
+		"name": c.Name, "type": string(c.Type), "grants_revoked": revoked, "roles": len(roles), "members": members,
+	})
 }
 
 func revokeGrants(ctx context.Context, tx pgx.Tx, c Client) (int, error) {

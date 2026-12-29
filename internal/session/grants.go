@@ -79,7 +79,7 @@ type GrantInput struct {
 	// Consent must cover.
 	NeedsConsent bool
 	// Hold, if set, runs first in the Grant's transaction. It keeps what the
-	// Grant rests on in the Tenant (the Membership) from ending before the
+	// Grant rests on in the Tenant (the Client, the Membership) from ending before the
 	// Grant is there to be revoked with it; false is ErrNotEligible.
 	Hold func(ctx context.Context, tx pgx.Tx) (bool, error)
 }
