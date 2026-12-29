@@ -41,6 +41,42 @@ func (q *Queries) GetNotificationTemplate(ctx context.Context, arg GetNotificati
 	return i, err
 }
 
+const getStoredTemplate = `-- name: GetStoredTemplate :one
+SELECT subject, body, version, updated_at FROM notification_templates
+WHERE tenant_id = $1 AND kind = $2 AND channel = $3 AND locale = $4
+`
+
+type GetStoredTemplateParams struct {
+	TenantID uuid.UUID
+	Kind     string
+	Channel  string
+	Locale   string
+}
+
+type GetStoredTemplateRow struct {
+	Subject   pgtype.Text
+	Body      string
+	Version   int64
+	UpdatedAt pgtype.Timestamptz
+}
+
+func (q *Queries) GetStoredTemplate(ctx context.Context, arg GetStoredTemplateParams) (GetStoredTemplateRow, error) {
+	row := q.db.QueryRow(ctx, getStoredTemplate,
+		arg.TenantID,
+		arg.Kind,
+		arg.Channel,
+		arg.Locale,
+	)
+	var i GetStoredTemplateRow
+	err := row.Scan(
+		&i.Subject,
+		&i.Body,
+		&i.Version,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const reserveSMS = `-- name: ReserveSMS :one
 INSERT INTO sms_usage (tenant_id, day, sent) VALUES ($1, (now() AT TIME ZONE 'utc')::date, 1)
 ON CONFLICT (tenant_id, day) DO UPDATE SET sent = sms_usage.sent + 1
@@ -61,4 +97,47 @@ func (q *Queries) ReserveSMS(ctx context.Context, arg ReserveSMSParams) (int32, 
 	var sent int32
 	err := row.Scan(&sent)
 	return sent, err
+}
+
+const saveTemplate = `-- name: SaveTemplate :one
+INSERT INTO notification_templates AS nt (id, tenant_id, kind, channel, locale, subject, body)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT ON CONSTRAINT notification_templates_unique DO UPDATE
+SET subject = EXCLUDED.subject, body = EXCLUDED.body, version = nt.version + 1, updated_at = now()
+WHERE nt.version = $8::bigint
+RETURNING version, updated_at
+`
+
+type SaveTemplateParams struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+	Kind     string
+	Channel  string
+	Locale   string
+	Subject  pgtype.Text
+	Body     string
+	BasedOn  int64
+}
+
+type SaveTemplateRow struct {
+	Version   int64
+	UpdatedAt pgtype.Timestamptz
+}
+
+// No row when the text is no longer at the version the change is based on
+// (0: the Tenant had none of its own).
+func (q *Queries) SaveTemplate(ctx context.Context, arg SaveTemplateParams) (SaveTemplateRow, error) {
+	row := q.db.QueryRow(ctx, saveTemplate,
+		arg.ID,
+		arg.TenantID,
+		arg.Kind,
+		arg.Channel,
+		arg.Locale,
+		arg.Subject,
+		arg.Body,
+		arg.BasedOn,
+	)
+	var i SaveTemplateRow
+	err := row.Scan(&i.Version, &i.UpdatedAt)
+	return i, err
 }

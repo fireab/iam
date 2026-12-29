@@ -854,7 +854,9 @@ paths:
       description: |
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['policy:manage']
@@ -903,7 +905,9 @@ paths:
 
         - `422 policy_conflict`: together with the Client Policy of one of the Tenant's Clients the settings contradict each other; `errors` names the Client.
         - `422 policy_invalid`: the document breaks the schema or a platform limit; `errors` lists each one.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['policy:manage']
@@ -945,6 +949,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -961,7 +967,9 @@ paths:
       description: |
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['attributes:write']
@@ -1007,7 +1015,9 @@ paths:
 
         - `409 already_exists`: the key is taken.
         - `409 in_use`: Members still have values from an earlier definition of the key.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['attributes:write']
@@ -1051,6 +1061,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -1067,7 +1079,9 @@ paths:
       description: |
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['attributes:write']
@@ -1117,7 +1131,9 @@ paths:
         Errors of its own:
 
         - `409 in_use`: a Member has a value and `type` would change, or has an enum value that would go away.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['attributes:write']
@@ -1164,6 +1180,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -1185,7 +1203,9 @@ paths:
         Errors of its own:
 
         - `409 in_use`: a Member has a value for it.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['attributes:write']
@@ -1225,7 +1245,9 @@ paths:
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -1269,9 +1291,15 @@ paths:
         secret, when `auth_method` uses one, is in this answer only. The Client is a
         Third-party Client until a Platform Admin changes that.
 
+        A token gives a Service Client no more than it has itself: a scope the token
+        lacks, or an Onboarding Method the caller may not use, is `403
+        insufficient_scope`.
+
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -1315,6 +1343,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -1329,9 +1359,14 @@ paths:
       operationId: getClient
       summary: Get a Client
       description: |
+        For the Tenant's own Clients. A Platform Client is `404` here; see
+        `GET /api/v1/platform-clients`.
+
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -1376,9 +1411,17 @@ paths:
         `type`, `auth_method`, `development` and `client_id` never change, and
         `first_party` and `pkce_optional` only by a Platform Admin.
 
+        A token cannot change the `service` settings or the `keys` of a Service Client
+        that has a scope the token lacks, or an Onboarding Method the caller may not use:
+        `403 insufficient_scope`.
+
+        Disabling the Client revokes its Grants.
+
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -1423,6 +1466,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -1437,11 +1482,15 @@ paths:
       summary: Delete a Client
       description: |
         Deletes the Client with its Roles, Permissions, Claim Mapping, Client Policy
-        and Grants.
+        and Grants. Its Roles are unassigned from every Member, without a `role.unassigned`
+        event for each: `client.deleted` stands for all of them. A Client that is
+        deleted gets no back-channel logout.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -1477,13 +1526,18 @@ paths:
       description: |
         Makes a new secret. The earlier one stops working at once.
 
+        A token cannot reset the secret of a Service Client that has a scope the token
+        lacks, or an Onboarding Method the caller may not use: `403 insufficient_scope`.
+
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
 
         Errors of its own:
 
         - `409 invalid_state`: the `auth_method` of the Client uses no secret.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -1530,11 +1584,14 @@ paths:
       summary: Get the Claim Mapping
       description: |
         For the Tenant's own Clients and the Platform Clients it uses; what is set
-        for a Platform Client applies in this Tenant only.
+        for a Platform Client applies in this Tenant only. What the Platform mapped for
+        every Tenant is not listed; a mapping with the same `claim` replaces it here.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -1577,7 +1634,8 @@ paths:
       summary: Replace the Claim Mapping
       description: |
         For the Tenant's own Clients and the Platform Clients it uses; what is set
-        for a Platform Client applies in this Tenant only.
+        for a Platform Client applies in this Tenant only. What the Platform mapped for
+        every Tenant is not listed; a mapping with the same `claim` replaces it here.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
@@ -1585,7 +1643,9 @@ paths:
         Errors of its own:
 
         - `422 claim_reserved`: the claim is one the IAM sets itself.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -1630,6 +1690,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -1649,7 +1711,9 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -1702,7 +1766,9 @@ paths:
 
         - `422 policy_invalid`: the document breaks the schema or a platform limit; `errors` lists each one.
         - `422 policy_looser`: a setting is looser than the Tenant Policy; `errors` lists each one.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -1747,6 +1813,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -1765,7 +1833,9 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -1814,7 +1884,9 @@ paths:
 
         - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
         - `409 already_exists`: the Client already has one with this name.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -1861,6 +1933,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -1879,7 +1953,9 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -1931,7 +2007,9 @@ paths:
         Errors of its own:
 
         - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -1977,6 +2055,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -1990,7 +2070,8 @@ paths:
       operationId: deleteRole
       summary: Delete a Role
       description: |
-        Unassigns it from every Member.
+        Unassigns it from every Member, without a `role.unassigned` event for each:
+        `role.deleted` stands for all of them.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
@@ -1998,7 +2079,9 @@ paths:
         Errors of its own:
 
         - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -2037,7 +2120,9 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -2086,7 +2171,9 @@ paths:
 
         - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
         - `409 already_exists`: the Client already has one with this name.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -2133,6 +2220,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -2151,7 +2240,9 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -2202,7 +2293,9 @@ paths:
         Errors of its own:
 
         - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -2248,6 +2341,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -2269,7 +2364,9 @@ paths:
         Errors of its own:
 
         - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -2309,7 +2406,9 @@ paths:
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -2354,7 +2453,9 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['clients:manage']
@@ -2399,6 +2500,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -2949,7 +3052,9 @@ paths:
       description: |
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['branding:manage']
@@ -2992,7 +3097,9 @@ paths:
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['branding:manage']
@@ -3034,6 +3141,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -3048,16 +3157,19 @@ paths:
       operationId: uploadAsset
       summary: Upload a logo
       description: |
-        A PNG, JPEG or WebP image of at most 256 KB. It is re-encoded; SVG is
-        refused.
+        A PNG or JPEG image of at most 256 KB and 2048 pixels on each side. It is
+        decoded and encoded again, so only its pixels are kept; SVG is refused. Name it in
+        `branding.logo_asset_id` to use it.
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
 
         Errors of its own:
 
-        - `422 validation_failed`: the bytes are not an image of the stated type.
-      x-status: planned
+        - `422 validation_failed`: the bytes are not a whole image of the stated type, or it has too many pixels.
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['branding:manage']
@@ -3071,10 +3183,6 @@ paths:
               type: string
               format: binary
           image/jpeg:
-            schema:
-              type: string
-              format: binary
-          image/webp:
             schema:
               type: string
               format: binary
@@ -3123,7 +3231,9 @@ paths:
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['branding:manage']
@@ -3172,8 +3282,10 @@ paths:
 
         Errors of its own:
 
-        - `422 template_invalid`: a placeholder the message does not have, a missing `subject` or `{{.Code}}`, or a text too long for an SMS.
-      x-status: planned
+        - `422 template_invalid`: a placeholder the message does not have, a missing `subject`, `{{.Code}}` or `{{.URL}}`, or a text too long for an SMS.
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
         - managementToken: ['branding:manage']
@@ -3220,6 +3332,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -7540,6 +7654,7 @@ components:
             format: uri
             maxLength: 2000
           uniqueItems: true
+          maxItems: 100
           description: |
             Matched exactly. HTTPS, except loopback addresses for a `development`
             Client.
@@ -7550,6 +7665,7 @@ components:
             format: uri
             maxLength: 2000
           uniqueItems: true
+          maxItems: 100
           description: The same rules as `redirect_uris`.
         allowed_scopes:
           type: array
@@ -7557,6 +7673,7 @@ components:
             type: string
             maxLength: 128
           uniqueItems: true
+          maxItems: 100
           description: The scopes the Client may request from Accounts.
         backchannel_logout_uri:
           type: [string, 'null']
@@ -7572,6 +7689,7 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Jwk'
+          maxItems: 20
           description: Public keys for `private_key_jwt`. The list given replaces the stored one.
         service:
           $ref: '#/components/schemas/ServiceSettings'
@@ -7812,6 +7930,7 @@ components:
             type: string
             maxLength: 128
           uniqueItems: true
+          maxItems: 200
           description: Names of Permissions the same Client declares.
     RoleUpdate:
       type: object
@@ -7827,6 +7946,7 @@ components:
             type: string
             maxLength: 128
           uniqueItems: true
+          maxItems: 200
           description: Names of Permissions the same Client declares.
       minProperties: 1
     Role:
@@ -7851,6 +7971,7 @@ components:
             type: string
             maxLength: 128
           uniqueItems: true
+          maxItems: 200
           description: Names of Permissions the same Client declares.
         created_at:
           type: string
@@ -7965,6 +8086,8 @@ components:
         - client.updated
         - client.secret_reset
         - client.disabled
+        - client.deleted
+        - role.deleted
         - tenant.created
         - tenant.suspended
       description: An event type (docs/03 §9). New ones may be added.
@@ -8198,7 +8321,7 @@ components:
           $ref: '#/components/schemas/AssetId'
         content_type:
           type: string
-          enum: [image/png, image/jpeg, image/webp]
+          enum: [image/png, image/jpeg]
         size:
           type: integer
           description: Bytes, after it was re-encoded.
@@ -8221,7 +8344,8 @@ components:
           maxLength: 10000
           description: |
             Plain text. Only `{{.Name}}` placeholders the kind of message has; a message
-            with a code must have `{{.Code}}`. At most 320 characters for `sms`.
+            with a code must have `{{.Code}}` and an Invitation `{{.URL}}`. At most 320
+            characters for `sms`, with the placeholders filled in.
     Template:
       type: object
       description: The text of one message.

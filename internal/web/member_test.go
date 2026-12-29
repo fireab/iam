@@ -42,12 +42,19 @@ type answered struct {
 	code   string // of a problem
 	body   string
 	etag   string
+	// location is the path of what was created.
+	location string
 }
 
 func (a memberAPI) call(t *testing.T, method, path, body string, header ...string) answered {
 	t.Helper()
-	r := httptest.NewRequest(method, "/api/v1/members"+path, strings.NewReader(body))
-	r.Header = bearer(a.tok)
+	return sendAPI(a.h, a.tok, method, "/api/v1/members"+path, body, header...)
+}
+
+// sendAPI sends a request of a Service Client to the Management API.
+func sendAPI(h http.Handler, tok, method, path, body string, header ...string) answered {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header = bearer(tok)
 	if body != "" {
 		r.Header.Set("Content-Type", "application/json")
 	}
@@ -58,10 +65,12 @@ func (a memberAPI) call(t *testing.T, method, path, body string, header ...strin
 		r.Header.Set(header[i], header[i+1])
 	}
 	rec := httptest.NewRecorder()
-	a.h.ServeHTTP(rec, r)
+	h.ServeHTTP(rec, r)
 	var p struct{ Type string }
-	_ = json.Unmarshal(rec.Body.Bytes(), &p)
-	return answered{rec.Code, p.Type[strings.LastIndex(p.Type, "/")+1:], rec.Body.String(), rec.Header().Get("ETag")}
+	if rec.Code >= 400 { // else type is the resource's
+		_ = json.Unmarshal(rec.Body.Bytes(), &p)
+	}
+	return answered{rec.Code, p.Type[strings.LastIndex(p.Type, "/")+1:], rec.Body.String(), rec.Header().Get("ETag"), rec.Header().Get("Location")}
 }
 
 func (a memberAPI) want(t *testing.T, status int, code, method, path, body string, header ...string) answered {
@@ -131,7 +140,7 @@ func (e *env) defineAttributes(t *testing.T, tenantID uuid.UUID) {
 			{Key: "region", Type: tenancy.AttributeString}, {Key: "hectares", Type: tenancy.AttributeNumber},
 			{Key: "vip", Type: tenancy.AttributeBool}, {Key: "staff_id", Type: tenancy.AttributeString, Required: true},
 		} {
-			if err := tenancy.DefineAttribute(ctx, tx, tenantID, d, system); err != nil {
+			if _, err := tenancy.DefineAttribute(ctx, tx, tenantID, d, system); err != nil {
 				return err
 			}
 		}
@@ -537,7 +546,8 @@ func TestRevokeWhileRefreshing(t *testing.T) {
 	se := newStepUpEnv(t)
 	a := se.memberAPI(t, se.login.ID)
 	se.inTenantID(t, se.login.ID, func(ctx context.Context, tx pgx.Tx) error {
-		return tenancy.DefineAttribute(ctx, tx, se.login.ID, tenancy.AttributeDef{Key: "region", Type: tenancy.AttributeString}, system)
+		_, err := tenancy.DefineAttribute(ctx, tx, se.login.ID, tenancy.AttributeDef{Key: "region", Type: tenancy.AttributeString}, system)
+		return err
 	})
 	path := "/" + se.memberID(t, se.login.ID, se.acct.ID)
 	for round := range 6 {

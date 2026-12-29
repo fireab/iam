@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -19,7 +20,20 @@ type FieldError struct {
 // Management API (M5) returns Fields as its field-level errors.
 type ValidationError struct {
 	Fields []FieldError
+	// Reason is ErrLooser or ErrConflict; nil: the document is invalid by
+	// itself.
+	Reason error
 }
+
+// Why a valid document cannot be saved.
+var (
+	// ErrLooser: a Client Policy setting is looser than the policy above it.
+	ErrLooser = errors.New("policy: looser than the policy above it")
+	// ErrConflict: a Tenant Policy contradicts a Client Policy.
+	ErrConflict = errors.New("policy: conflicts with a client policy")
+)
+
+func (e *ValidationError) Unwrap() error { return e.Reason }
 
 func (e *ValidationError) Error() string {
 	parts := make([]string, len(e.Fields))
@@ -41,11 +55,13 @@ func (l *fieldList) add(field, format string, args ...any) {
 	*l = append(*l, FieldError{Field: field, Message: fmt.Sprintf(format, args...)})
 }
 
-func (l fieldList) err() error {
+func (l fieldList) err() error { return l.because(nil) }
+
+func (l fieldList) because(reason error) error {
 	if len(l) == 0 {
 		return nil
 	}
-	return &ValidationError{Fields: l}
+	return &ValidationError{Fields: l, Reason: reason}
 }
 
 // Bounds of each setting. The ones marked "hard" are platform hard limits
@@ -102,9 +118,10 @@ func ValidateClient(p Policy, above Policy) error {
 	}
 	checkValues(p, &errs)
 	if len(errs) == 0 {
-		checkStricter(p, above, &errs)
-	}
-	if len(errs) == 0 {
+		var looser fieldList
+		if checkStricter(p, above, &looser); len(looser) > 0 {
+			return looser.because(ErrLooser)
+		}
 		combined := Combine(above, p)
 		// Combine skips a default method outside the narrowed set; at save
 		// time that is refused, not ignored.

@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
@@ -60,7 +62,57 @@ var (
 	ErrNotFound      = errors.New("clients: client not found")
 	ErrClientIDTaken = errors.New("clients: client_id already registered")
 	ErrInvalidClient = errors.New("clients: invalid client")
+	// ErrNoSecret: the Client's auth method uses no secret.
+	ErrNoSecret = errors.New("clients: the client does not use a secret")
 )
+
+// FieldError is one setting of a Client that is not acceptable. Path leads
+// to it as in the Management API ("redirect_uris/0"). The message never
+// repeats the value.
+type FieldError struct {
+	Path    string
+	Message string
+	reason  error
+}
+
+func (e *FieldError) Error() string { return e.Path + " " + e.Message }
+func (e *FieldError) Unwrap() error { return e.reason }
+
+// ValidationError lists every setting that is not acceptable.
+type ValidationError struct{ Fields []*FieldError }
+
+func (e *ValidationError) Error() string {
+	parts := make([]string, len(e.Fields))
+	for i, f := range e.Fields {
+		parts[i] = f.Error()
+	}
+	return "clients: invalid: " + strings.Join(parts, "; ")
+}
+
+// Unwrap makes errors.Is find what is behind each one.
+func (e *ValidationError) Unwrap() []error {
+	out := make([]error, len(e.Fields))
+	for i, f := range e.Fields {
+		out[i] = f
+	}
+	return out
+}
+
+func (e *ValidationError) add(path, format string, args ...any) {
+	e.Fields = append(e.Fields, &FieldError{Path: path, Message: fmt.Sprintf(format, args...)})
+}
+
+// addErr adds what a check said, without its own prefix and value.
+func (e *ValidationError) addErr(path, message string, reason error) {
+	e.Fields = append(e.Fields, &FieldError{Path: path, Message: message, reason: reason})
+}
+
+func (e *ValidationError) err() error {
+	if len(e.Fields) == 0 {
+		return nil
+	}
+	return e
+}
 
 // Client is a registered OAuth Client: its configuration and public keys,
 // never its secrets. Values are cached in Redis; treat them as read-only.
@@ -91,6 +143,9 @@ type Client struct {
 	Keys                 jose.JSONWebKeySet `json:"keys"` // private_key_jwt public keys
 	// Service is set for a Service Client only.
 	Service *ServiceSettings `json:"service,omitempty"`
+	// CreatedAt and UpdatedAt are absent in older cache entries.
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // NewClient describes a Client to register.
@@ -168,14 +223,8 @@ func Create(ctx context.Context, tx pgx.Tx, in NewClient, by audit.Actor) (Clien
 			return Client{}, "", err
 		}
 	}
-	for _, k := range keys {
-		raw, err := json.Marshal(k)
-		if err != nil {
-			return Client{}, "", fmt.Errorf("clients: encode key: %w", err)
-		}
-		if err := q.InsertClientJWK(ctx, dbgen.InsertClientJWKParams{ID: newID(), ClientID: row.ID, Kid: k.KeyID, Jwk: raw}); err != nil {
-			return Client{}, "", fmt.Errorf("clients: insert key: %w", err)
-		}
+	if err := insertKeys(ctx, q, row.ID, keys); err != nil {
+		return Client{}, "", err
 	}
 	var secret string
 	if in.AuthMethod.UsesSecret() {
@@ -198,7 +247,7 @@ func Create(ctx context.Context, tx pgx.Tx, in NewClient, by audit.Actor) (Clien
 // Callers that hold the old secret stop working at once.
 func ResetSecret(ctx context.Context, tx pgx.Tx, c Client, by audit.Actor) (string, error) {
 	if !c.AuthMethod.UsesSecret() {
-		return "", fmt.Errorf("clients: %s does not use a client secret", c.ClientID)
+		return "", ErrNoSecret
 	}
 	q := dbgen.New(tx)
 	if err := q.DeleteClientSecrets(ctx, c.ID); err != nil {
@@ -260,44 +309,25 @@ func insertRedirectURIs(ctx context.Context, q *dbgen.Queries, id uuid.UUID, uri
 	return nil
 }
 
+func insertKeys(ctx context.Context, q *dbgen.Queries, id uuid.UUID, keys []jose.JSONWebKey) error {
+	for _, k := range keys {
+		raw, err := json.Marshal(k)
+		if err != nil {
+			return fmt.Errorf("clients: encode key: %w", err)
+		}
+		if err := q.InsertClientJWK(ctx, dbgen.InsertClientJWKParams{ID: newID(), ClientID: id, Kid: k.KeyID, Jwk: raw}); err != nil {
+			return fmt.Errorf("clients: insert key: %w", err)
+		}
+	}
+	return nil
+}
+
 func addSecret(ctx context.Context, q *dbgen.Queries, id uuid.UUID) (string, error) {
 	secret, hash := newSecret()
 	if err := q.InsertClientSecret(ctx, dbgen.InsertClientSecretParams{ID: newID(), ClientID: id, SecretHash: hash}); err != nil {
 		return "", fmt.Errorf("clients: insert secret: %w", err)
 	}
 	return secret, nil
-}
-
-// SetRedirectURIs replaces a Client's redirect URIs and writes the
-// client.updated audit and outbox events. The version bumps (trigger), so
-// cached copies are no longer used.
-func SetRedirectURIs(ctx context.Context, tx pgx.Tx, c Client, uris []string, by audit.Actor) (Client, error) {
-	if c.Type == TypeService {
-		return Client{}, fmt.Errorf("%w: a Service Client has none", ErrInvalidRedirectURI)
-	}
-	if len(uris) == 0 {
-		return Client{}, fmt.Errorf("%w: at least one redirect URI is required", ErrInvalidRedirectURI)
-	}
-	for _, u := range uris {
-		if err := ValidateRedirectURI(u, c.Development); err != nil {
-			return Client{}, err
-		}
-	}
-	q := dbgen.New(tx)
-	if err := q.DeleteClientRedirectURIs(ctx, c.ID); err != nil {
-		return Client{}, fmt.Errorf("clients: delete redirect URIs: %w", err)
-	}
-	if err := insertRedirectURIs(ctx, q, c.ID, dedupe(uris)); err != nil {
-		return Client{}, err
-	}
-	updated, err := Lookup(ctx, tx, c.ClientID)
-	if err != nil {
-		return Client{}, err
-	}
-	if err := record(ctx, tx, by, updated, "client.updated", map[string]any{"changed": []string{"redirect_uris"}}); err != nil {
-		return Client{}, err
-	}
-	return updated, nil
 }
 
 // Lookup reads a Client from the database, bypassing the cache.
@@ -311,37 +341,65 @@ func Lookup(ctx context.Context, tx pgx.Tx, clientID string) (Client, error) {
 }
 
 func load(ctx context.Context, q *dbgen.Queries, row dbgen.Client) (Client, error) {
-	uris, err := q.ListClientRedirectURIs(ctx, row.ID)
+	out, err := loadAll(ctx, q, []dbgen.Client{row})
 	if err != nil {
-		return Client{}, dbErr("list redirect URIs", err)
+		return Client{}, err
 	}
-	jwks, err := q.ListClientJWKs(ctx, row.ID)
+	return out[0], nil
+}
+
+// loadAll reads what belongs to the Clients of rows.
+func loadAll(ctx context.Context, q *dbgen.Queries, rows []dbgen.Client) ([]Client, error) {
+	out := make([]Client, len(rows))
+	ids := make([]uuid.UUID, len(rows))
+	at := map[uuid.UUID]*Client{}
+	for i, row := range rows {
+		c := Client{
+			ID: row.ID, ClientID: row.ClientID, Version: row.Version, Type: row.Type, Name: row.Name,
+			FirstParty: row.FirstParty, Development: row.Development, PKCEOptional: row.PkceOptional, AuthMethod: AuthMethod(row.TokenEndpointAuth),
+			RedirectURIs: []string{}, PostLogoutRedirectURIs: row.PostLogoutRedirectUris, AllowedScopes: row.AllowedScopes,
+			BackchannelLogoutURI: row.BackchannelLogoutUri.String, IntrospectionEnabled: row.IntrospectionEnabled, Enabled: row.Enabled,
+			CreatedAt: row.CreatedAt.Time, UpdatedAt: row.UpdatedAt.Time,
+		}
+		if row.OwnerTenantID.Valid {
+			t := row.OwnerTenantID.UUID
+			c.OwnerTenantID = &t
+		}
+		if c.Type == TypeService { // without a row it may do nothing
+			c.Service = &ServiceSettings{APIScopes: []string{}, OnboardingMethods: []string{}}
+		}
+		out[i], ids[i] = c, row.ID
+		at[row.ID] = &out[i]
+	}
+	uris, err := q.ListRedirectURIsOfClients(ctx, ids)
 	if err != nil {
-		return Client{}, dbErr("list keys", err)
+		return nil, dbErr("list redirect URIs", err)
 	}
-	c := Client{
-		ID: row.ID, ClientID: row.ClientID, Version: row.Version, Type: row.Type, Name: row.Name,
-		FirstParty: row.FirstParty, Development: row.Development, PKCEOptional: row.PkceOptional, AuthMethod: AuthMethod(row.TokenEndpointAuth),
-		RedirectURIs: uris, PostLogoutRedirectURIs: row.PostLogoutRedirectUris, AllowedScopes: row.AllowedScopes,
-		BackchannelLogoutURI: row.BackchannelLogoutUri.String, IntrospectionEnabled: row.IntrospectionEnabled, Enabled: row.Enabled,
+	for _, u := range uris {
+		at[u.ClientID].RedirectURIs = append(at[u.ClientID].RedirectURIs, u.Uri)
 	}
-	if row.OwnerTenantID.Valid {
-		t := row.OwnerTenantID.UUID
-		c.OwnerTenantID = &t
+	jwks, err := q.ListJWKsOfClients(ctx, ids)
+	if err != nil {
+		return nil, dbErr("list keys", err)
 	}
 	for _, j := range jwks {
 		var k jose.JSONWebKey
 		if err := k.UnmarshalJSON(j.Jwk); err != nil {
-			return Client{}, fmt.Errorf("clients: stored key %q: %w", j.Kid, err)
+			return nil, fmt.Errorf("clients: stored key %q: %w", j.Kid, err)
 		}
-		c.Keys.Keys = append(c.Keys.Keys, k)
+		at[j.ClientID].Keys.Keys = append(at[j.ClientID].Keys.Keys, k)
 	}
-	if c.Type == TypeService {
-		if c.Service, err = loadServiceSettings(ctx, q, row.ID); err != nil {
-			return Client{}, err
-		}
+	if !slices.ContainsFunc(out, func(c Client) bool { return c.Type == TypeService }) {
+		return out, nil
 	}
-	return c, nil
+	settings, err := q.ListServiceSettingsOfClients(ctx, ids)
+	if err != nil {
+		return nil, dbErr("list service settings", err)
+	}
+	for _, s := range settings {
+		at[s.ClientID].Service = &ServiceSettings{APIScopes: s.ApiScopes, OnboardingMethods: s.OnboardingMethods}
+	}
+	return out, nil
 }
 
 // authMethods lists the methods each Client type may use (docs/03 §4). The
@@ -358,67 +416,87 @@ var authMethods = map[Type][]AuthMethod{
 // like an Account (RFC 9068 §5).
 const accountSubjectPrefix = "acc_"
 
-// normalizeAndValidate de-duplicates the URI lists, checks the NewClient
-// and parses its keys.
+// Bounds of a Client's settings.
+const (
+	maxNameRunes = 200
+	maxListItems = 100 // of each list of URIs and of scopes
+	maxKeys      = 20
+)
+
+// normalizeAndValidate de-duplicates the lists, checks the NewClient and
+// parses its keys. A refusal is a *ValidationError.
 func (in *NewClient) normalizeAndValidate() ([]jose.JSONWebKey, error) {
-	var errs []error
+	bad := &ValidationError{}
 	if in.ClientID != "" && !clientIDPattern.MatchString(in.ClientID) {
-		errs = append(errs, fmt.Errorf("client_id must be 3–64 characters of A-Z, a-z, 0-9, '.', '_', '-'"))
+		bad.add("client_id", "must be 3–64 characters of A-Z, a-z, 0-9, '.', '_', '-'")
 	}
 	if strings.HasPrefix(strings.ToLower(in.ClientID), accountSubjectPrefix) {
-		errs = append(errs, fmt.Errorf("client_id must not start with %q", accountSubjectPrefix))
+		bad.add("client_id", "must not start with %q", accountSubjectPrefix)
 	}
-	if strings.TrimSpace(in.Name) == "" {
-		errs = append(errs, errors.New("name is required"))
+	if n := utf8.RuneCountInString(in.Name); strings.TrimSpace(in.Name) == "" || n > maxNameRunes || !utf8.ValidString(in.Name) || strings.ContainsFunc(in.Name, unicode.IsControl) {
+		bad.add("name", "must have 1 to %d characters and no control characters", maxNameRunes)
 	}
-	if !slices.Contains(authMethods[in.Type], in.AuthMethod) {
-		errs = append(errs, fmt.Errorf("type %q cannot use auth method %q (docs/03 §4)", in.Type, in.AuthMethod))
+	methods, known := authMethods[in.Type]
+	switch {
+	case !known:
+		bad.add("type", "must be public, confidential or service")
+	case !slices.Contains(methods, in.AuthMethod):
+		bad.add("auth_method", "is not one a %s Client can use (docs/03 §4)", in.Type)
 	}
 	if in.PKCEOptional && in.Type != TypeConfidential {
-		errs = append(errs, errors.New("only confidential Clients may make PKCE optional (ADR 0007)"))
+		bad.add("pkce_optional", "is for confidential Clients only (ADR 0007)")
 	}
 	if in.IntrospectionEnabled && in.Type == TypePublic {
-		errs = append(errs, errors.New("a public Client cannot use introspection: it cannot authenticate"))
-	}
-	switch {
-	case in.Type == TypeService:
-		errs = append(errs, in.validateService()...)
-	case in.Service != nil:
-		errs = append(errs, errors.New("only a Service Client has service settings"))
-	case len(in.RedirectURIs) == 0:
-		errs = append(errs, errors.New("at least one redirect URI is required"))
+		bad.add("introspection_enabled", "is not for a public Client: it cannot authenticate")
 	}
 	in.RedirectURIs = dedupe(in.RedirectURIs)
 	in.PostLogoutRedirectURIs = dedupe(in.PostLogoutRedirectURIs)
-	for _, u := range append(append([]string{}, in.RedirectURIs...), in.PostLogoutRedirectURIs...) {
-		if err := ValidateRedirectURI(u, in.Development); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if in.BackchannelLogoutURI != "" {
-		if err := safehttp.CheckURL(in.BackchannelLogoutURI, in.Development); err != nil {
-			errs = append(errs, fmt.Errorf("backchannel_logout_uri: %w", err))
-		}
-	}
-	for _, s := range in.AllowedScopes {
-		if !scopePattern.MatchString(s) {
-			errs = append(errs, fmt.Errorf("invalid scope %q", s))
-		}
-	}
-	keys, err := parseKeys(in.Keys)
-	if err != nil {
-		errs = append(errs, err)
-	}
+	in.AllowedScopes = dedupe(in.AllowedScopes)
 	switch {
-	case in.AuthMethod == AuthPrivateKeyJWT && len(keys) == 0:
-		errs = append(errs, errors.New("private_key_jwt needs at least one public key"))
-	case in.AuthMethod != AuthPrivateKeyJWT && len(keys) > 0:
-		errs = append(errs, errors.New("keys are only for private_key_jwt Clients"))
+	case in.Type == TypeService:
+		in.validateService(bad)
+	case in.Service != nil:
+		bad.add("service", "is for a Service Client only")
+	case len(in.RedirectURIs) == 0:
+		bad.add("redirect_uris", "must have at least one URI")
 	}
-	if err := errors.Join(errs...); err != nil {
-		return nil, fmt.Errorf("clients: %w", err)
+	checkURIs(bad, "redirect_uris", in.RedirectURIs, in.Development)
+	checkURIs(bad, "post_logout_redirect_uris", in.PostLogoutRedirectURIs, in.Development)
+	if in.BackchannelLogoutURI != "" {
+		if err := safehttp.CheckURL(in.BackchannelLogoutURI, in.Development); err != nil || len(in.BackchannelLogoutURI) > maxRedirectURILen {
+			bad.addErr("backchannel_logout_uri", "must be an https URL that is not a private address", err)
+		}
 	}
-	return keys, nil
+	if len(in.AllowedScopes) > maxListItems {
+		bad.add("allowed_scopes", "must have at most %d items", maxListItems)
+	} else {
+		for i, s := range in.AllowedScopes {
+			if !scopePattern.MatchString(s) {
+				bad.add(fmt.Sprintf("allowed_scopes/%d", i), "is not a scope")
+			}
+		}
+	}
+	keys := parseKeys(in.Keys, bad)
+	switch {
+	case in.AuthMethod == AuthPrivateKeyJWT && len(in.Keys) == 0:
+		bad.add("keys", "must have at least one public key for private_key_jwt")
+	case in.AuthMethod != AuthPrivateKeyJWT && len(in.Keys) > 0:
+		bad.add("keys", "are for private_key_jwt only")
+	}
+	return keys, bad.err()
+}
+
+func checkURIs(bad *ValidationError, name string, uris []string, development bool) {
+	if len(uris) > maxListItems {
+		bad.add(name, "must have at most %d items", maxListItems)
+		return
+	}
+	for i, u := range uris {
+		if err := ValidateRedirectURI(u, development); err != nil {
+			bad.addErr(fmt.Sprintf("%s/%d", name, i),
+				"must be an absolute https URL without wildcard host, user information or fragment (http://localhost only for a development Client)", err)
+		}
+	}
 }
 
 // AssertionAlgorithms are the signature algorithms accepted for client
@@ -426,34 +504,42 @@ func (in *NewClient) normalizeAndValidate() ([]jose.JSONWebKey, error) {
 var AssertionAlgorithms = []jose.SignatureAlgorithm{jose.ES256, jose.RS256, jose.PS256}
 
 // parseKeys accepts public signing JWKs with a kid and an allowed alg.
-func parseKeys(raws []json.RawMessage) ([]jose.JSONWebKey, error) {
+func parseKeys(raws []json.RawMessage, bad *ValidationError) []jose.JSONWebKey {
+	if len(raws) > maxKeys {
+		bad.add("keys", "must have at most %d items", maxKeys)
+		return nil
+	}
 	var keys []jose.JSONWebKey
 	seen := map[string]bool{}
 	for i, raw := range raws {
+		at := fmt.Sprintf("keys/%d", i)
 		var k jose.JSONWebKey
 		if err := k.UnmarshalJSON(raw); err != nil {
-			return nil, fmt.Errorf("key %d: %w", i, err)
+			bad.add(at, "is not a JSON Web Key")
+			continue
 		}
+		rk, isRSA := k.Key.(*rsa.PublicKey)
 		switch {
 		case !k.IsPublic():
-			return nil, fmt.Errorf("key %d: only public keys may be registered", i)
+			bad.add(at, "is not a public key")
 		case !k.Valid():
-			return nil, fmt.Errorf("key %d: invalid key", i)
-		case k.KeyID == "" || seen[k.KeyID]:
-			return nil, fmt.Errorf("key %d: a unique kid is required", i)
+			bad.add(at, "is not a valid key")
+		case k.KeyID == "" || len(k.KeyID) > maxKeyID || seen[k.KeyID]:
+			bad.add(at+"/kid", "must be unique and have 1 to %d characters", maxKeyID)
 		case !slices.Contains(AssertionAlgorithms, jose.SignatureAlgorithm(k.Algorithm)):
-			return nil, fmt.Errorf("key %d: alg must be ES256, RS256 or PS256", i)
+			bad.add(at+"/alg", "must be ES256, RS256 or PS256")
 		case k.Use != "" && k.Use != "sig":
-			return nil, fmt.Errorf("key %d: use must be sig", i)
-		}
-		if rk, ok := k.Key.(*rsa.PublicKey); ok && rk.N.BitLen() < 2048 {
-			return nil, fmt.Errorf("key %d: RSA keys must be at least 2048 bits", i)
+			bad.add(at+"/use", "must be sig")
+		case isRSA && rk.N.BitLen() < 2048:
+			bad.add(at, "is an RSA key of less than 2048 bits")
 		}
 		seen[k.KeyID] = true
 		keys = append(keys, k)
 	}
-	return keys, nil
+	return keys
 }
+
+const maxKeyID = 256
 
 // newSecret returns a 256-bit random secret (base64url, 43 characters) and
 // its SHA-256 (docs/08 §2: client secrets).

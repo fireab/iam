@@ -2,12 +2,10 @@ package clients
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 )
@@ -32,34 +30,41 @@ type ServiceSettings struct {
 
 // validateService checks what only a Service Client has, and that it has
 // nothing of a Client that signs Accounts in.
-func (in *NewClient) validateService() []error {
-	var errs []error
+func (in *NewClient) validateService(bad *ValidationError) {
 	if in.OwnerTenantID == nil {
-		errs = append(errs, errors.New("a Service Client belongs to a Tenant"))
+		bad.add("owner", "of a Service Client must be a Tenant")
 	}
-	if len(in.RedirectURIs)+len(in.PostLogoutRedirectURIs)+len(in.AllowedScopes) > 0 ||
-		in.BackchannelLogoutURI != "" || in.FirstParty || in.Development {
-		errs = append(errs, errors.New("a Service Client signs nobody in: no redirect or logout URIs, allowed scopes, first_party or development"))
+	for _, s := range []struct {
+		name  string
+		given bool
+	}{
+		{"redirect_uris", len(in.RedirectURIs) > 0}, {"post_logout_redirect_uris", len(in.PostLogoutRedirectURIs) > 0},
+		{"allowed_scopes", len(in.AllowedScopes) > 0}, {"backchannel_logout_uri", in.BackchannelLogoutURI != ""},
+		{"first_party", in.FirstParty}, {"development", in.Development},
+	} {
+		if s.given {
+			bad.add(s.name, "is not for a Service Client: it signs nobody in")
+		}
 	}
 	if in.Service == nil {
-		return append(errs, errors.New("a Service Client needs its service settings"))
+		bad.add("service", "is required for a Service Client")
+		return
 	}
 	settings := ServiceSettings{APIScopes: dedupe(in.Service.APIScopes)}
 	if in.Service.OnboardingMethods != nil { // nil and none are different
 		settings.OnboardingMethods = dedupe(in.Service.OnboardingMethods)
 	}
 	in.Service = &settings
-	for _, s := range in.Service.APIScopes {
+	for i, s := range settings.APIScopes {
 		if !slices.Contains(APIScopes, s) {
-			errs = append(errs, fmt.Errorf("%q is not a Management API scope", s))
+			bad.add(fmt.Sprintf("service/api_scopes/%d", i), "is not a scope of the tenant endpoints")
 		}
 	}
-	for _, m := range in.Service.OnboardingMethods {
+	for i, m := range settings.OnboardingMethods {
 		if !slices.Contains(onboardingMethods, m) {
-			errs = append(errs, fmt.Errorf("unknown Onboarding Method %q", m))
+			bad.add(fmt.Sprintf("service/onboarding_methods/%d", i), "must be email_link, sms_code or temp_password")
 		}
 	}
-	return errs
 }
 
 func insertServiceSettings(ctx context.Context, q *dbgen.Queries, id, tenantID uuid.UUID, s ServiceSettings) error {
@@ -69,17 +74,4 @@ func insertServiceSettings(ctx context.Context, q *dbgen.Queries, id, tenantID u
 		return fmt.Errorf("clients: insert service settings: %w", err)
 	}
 	return nil
-}
-
-// loadServiceSettings reads a Service Client's settings. Without a row it
-// may do nothing.
-func loadServiceSettings(ctx context.Context, q *dbgen.Queries, id uuid.UUID) (*ServiceSettings, error) {
-	row, err := q.GetServiceClientSettings(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return &ServiceSettings{APIScopes: []string{}, OnboardingMethods: []string{}}, nil
-	}
-	if err != nil {
-		return nil, dbErr("get service settings", err)
-	}
-	return &ServiceSettings{APIScopes: row.ApiScopes, OnboardingMethods: row.OnboardingMethods}, nil
 }

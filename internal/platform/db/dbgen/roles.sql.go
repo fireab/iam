@@ -39,6 +39,34 @@ func (q *Queries) AssignRole(ctx context.Context, arg AssignRoleParams) (int64, 
 	return result.RowsAffected(), nil
 }
 
+const deletePermission = `-- name: DeletePermission :exec
+DELETE FROM permissions WHERE id = $1 AND client_id = $2
+`
+
+type DeletePermissionParams struct {
+	ID       uuid.UUID
+	ClientID uuid.UUID
+}
+
+func (q *Queries) DeletePermission(ctx context.Context, arg DeletePermissionParams) error {
+	_, err := q.db.Exec(ctx, deletePermission, arg.ID, arg.ClientID)
+	return err
+}
+
+const deleteRole = `-- name: DeleteRole :exec
+DELETE FROM roles WHERE id = $1 AND client_id = $2
+`
+
+type DeleteRoleParams struct {
+	ID       uuid.UUID
+	ClientID uuid.UUID
+}
+
+func (q *Queries) DeleteRole(ctx context.Context, arg DeleteRoleParams) error {
+	_, err := q.db.Exec(ctx, deleteRole, arg.ID, arg.ClientID)
+	return err
+}
+
 const deleteRolePermissionsExcept = `-- name: DeleteRolePermissionsExcept :execrows
 DELETE FROM role_permissions
 WHERE role_id = $1 AND permission_id <> ALL($2::uuid[])
@@ -56,6 +84,35 @@ func (q *Queries) DeleteRolePermissionsExcept(ctx context.Context, arg DeleteRol
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const describePermission = `-- name: DescribePermission :exec
+UPDATE permissions SET description = $1, version = version + 1 WHERE id = $2
+`
+
+type DescribePermissionParams struct {
+	Description pgtype.Text
+	ID          uuid.UUID
+}
+
+func (q *Queries) DescribePermission(ctx context.Context, arg DescribePermissionParams) error {
+	_, err := q.db.Exec(ctx, describePermission, arg.Description, arg.ID)
+	return err
+}
+
+const describeRole = `-- name: DescribeRole :exec
+UPDATE roles SET description = $1, version = version + 1 WHERE id = $2
+`
+
+type DescribeRoleParams struct {
+	Description pgtype.Text
+	ID          uuid.UUID
+}
+
+// A new version of the Role: its description, its Permissions or both changed.
+func (q *Queries) DescribeRole(ctx context.Context, arg DescribeRoleParams) error {
+	_, err := q.db.Exec(ctx, describeRole, arg.Description, arg.ID)
+	return err
 }
 
 const findTenantRoles = `-- name: FindTenantRoles :many
@@ -133,7 +190,7 @@ const insertPermission = `-- name: InsertPermission :one
 INSERT INTO permissions (id, client_id, tenant_id, name, description)
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT ON CONSTRAINT permissions_client_name DO NOTHING
-RETURNING id, client_id, tenant_id, name, description, created_at
+RETURNING id, client_id, tenant_id, name, description, created_at, version
 `
 
 type InsertPermissionParams struct {
@@ -161,6 +218,7 @@ func (q *Queries) InsertPermission(ctx context.Context, arg InsertPermissionPara
 		&i.Name,
 		&i.Description,
 		&i.CreatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -169,7 +227,7 @@ const insertRole = `-- name: InsertRole :one
 INSERT INTO roles (id, client_id, tenant_id, name, description)
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT ON CONSTRAINT roles_client_name DO NOTHING
-RETURNING id, client_id, tenant_id, name, description, created_at
+RETURNING id, client_id, tenant_id, name, description, created_at, version
 `
 
 type InsertRoleParams struct {
@@ -197,6 +255,7 @@ func (q *Queries) InsertRole(ctx context.Context, arg InsertRoleParams) (Role, e
 		&i.Name,
 		&i.Description,
 		&i.CreatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -227,32 +286,94 @@ func (q *Queries) InsertRolePermission(ctx context.Context, arg InsertRolePermis
 	return result.RowsAffected(), nil
 }
 
+const listClientPermissions = `-- name: ListClientPermissions :many
+SELECT id, client_id, tenant_id, name, description, created_at, version FROM permissions
+WHERE client_id = $1 AND (tenant_id IS NULL OR tenant_id = $2::uuid)
+  AND id > $3::uuid AND ($4::uuid IS NULL OR id = $4::uuid)
+ORDER BY id LIMIT $5
+`
+
+type ListClientPermissionsParams struct {
+	ClientID uuid.UUID
+	TenantID uuid.UUID
+	After    uuid.UUID
+	ID       uuid.NullUUID
+	PageSize int32
+}
+
+// A page of a Client's Permissions as seen from the Tenant, or one of them.
+func (q *Queries) ListClientPermissions(ctx context.Context, arg ListClientPermissionsParams) ([]Permission, error) {
+	rows, err := q.db.Query(ctx, listClientPermissions,
+		arg.ClientID,
+		arg.TenantID,
+		arg.After,
+		arg.ID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Permission{}
+	for rows.Next() {
+		var i Permission
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClientID,
+			&i.TenantID,
+			&i.Name,
+			&i.Description,
+			&i.CreatedAt,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listClientRoles = `-- name: ListClientRoles :many
-SELECT r.id, r.name, r.description,
+SELECT r.id, r.name, r.description, r.version, r.created_at,
        coalesce(array_agg(p.name ORDER BY p.name) FILTER (WHERE p.name IS NOT NULL), '{}')::text[] AS permissions
 FROM roles r
 LEFT JOIN role_permissions rp ON rp.role_id = r.id
 LEFT JOIN permissions p ON p.id = rp.permission_id
 WHERE r.client_id = $1 AND (r.tenant_id IS NULL OR r.tenant_id = $2::uuid)
+  AND r.id > $3::uuid AND ($4::uuid IS NULL OR r.id = $4::uuid)
 GROUP BY r.id
-ORDER BY r.name
+ORDER BY r.id LIMIT $5
 `
 
 type ListClientRolesParams struct {
 	ClientID uuid.UUID
 	TenantID uuid.UUID
+	After    uuid.UUID
+	ID       uuid.NullUUID
+	PageSize int32
 }
 
 type ListClientRolesRow struct {
 	ID          uuid.UUID
 	Name        string
 	Description pgtype.Text
+	Version     int64
+	CreatedAt   pgtype.Timestamptz
 	Permissions []string
 }
 
-// A Client's Roles as seen from the Tenant.
+// A page of a Client's Roles as seen from the Tenant, or one of them.
 func (q *Queries) ListClientRoles(ctx context.Context, arg ListClientRolesParams) ([]ListClientRolesRow, error) {
-	rows, err := q.db.Query(ctx, listClientRoles, arg.ClientID, arg.TenantID)
+	rows, err := q.db.Query(ctx, listClientRoles,
+		arg.ClientID,
+		arg.TenantID,
+		arg.After,
+		arg.ID,
+		arg.PageSize,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -264,6 +385,8 @@ func (q *Queries) ListClientRoles(ctx context.Context, arg ListClientRolesParams
 			&i.ID,
 			&i.Name,
 			&i.Description,
+			&i.Version,
+			&i.CreatedAt,
 			&i.Permissions,
 		); err != nil {
 			return nil, err
@@ -357,6 +480,30 @@ func (q *Queries) ListPermissionsByName(ctx context.Context, arg ListPermissions
 	return items, nil
 }
 
+const listRoleIDs = `-- name: ListRoleIDs :many
+SELECT id FROM roles WHERE client_id = $1 ORDER BY id
+`
+
+func (q *Queries) ListRoleIDs(ctx context.Context, clientID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listRoleIDs, clientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockMembershipAccount = `-- name: LockMembershipAccount :one
 SELECT account_id, status FROM memberships WHERE id = $1 AND tenant_id = $2 FOR NO KEY UPDATE
 `
@@ -380,28 +527,41 @@ func (q *Queries) LockMembershipAccount(ctx context.Context, arg LockMembershipA
 	return i, err
 }
 
-const lockRole = `-- name: LockRole :one
-SELECT id, client_id, tenant_id, name, description, created_at FROM roles WHERE id = $1 AND client_id = $2 FOR UPDATE
+const lockRolesForDelete = `-- name: LockRolesForDelete :exec
+SELECT 1 FROM roles WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE
 `
 
-type LockRoleParams struct {
-	ID       uuid.UUID
-	ClientID uuid.UUID
+// Waits for the assignments of these Roles that are not committed yet.
+func (q *Queries) LockRolesForDelete(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockRolesForDelete, ids)
+	return err
 }
 
-// Serialises changes of one Role's Permissions.
-func (q *Queries) LockRole(ctx context.Context, arg LockRoleParams) (Role, error) {
-	row := q.db.QueryRow(ctx, lockRole, arg.ID, arg.ClientID)
-	var i Role
-	err := row.Scan(
-		&i.ID,
-		&i.ClientID,
-		&i.TenantID,
-		&i.Name,
-		&i.Description,
-		&i.CreatedAt,
-	)
-	return i, err
+const touchRolesOfPermission = `-- name: TouchRolesOfPermission :many
+UPDATE roles SET version = version + 1
+WHERE id IN (SELECT role_id FROM role_permissions WHERE permission_id = $1)
+RETURNING name
+`
+
+// The Roles that lose the Permission have a new version.
+func (q *Queries) TouchRolesOfPermission(ctx context.Context, permissionID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, touchRolesOfPermission, permissionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const unassignRole = `-- name: UnassignRole :execrows

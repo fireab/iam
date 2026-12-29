@@ -76,6 +76,14 @@ func strictBody(next apigen.StrictHandlerFunc, _ string) apigen.StrictHandlerFun
 	}
 }
 
+// hasMember reports whether the body gives a member a value. The generated
+// types read a required one that was left out as its zero value.
+func hasMember(ctx context.Context, name string) bool {
+	raw, _ := ctx.Value(bodyKey{}).([]byte)
+	var doc map[string]json.RawMessage
+	return json.Unmarshal(raw, &doc) == nil && doc[name] != nil && string(doc[name]) != "null"
+}
+
 func badRequest(detail string) *Error {
 	return &Error{Status: http.StatusBadRequest, Code: "invalid_request", Title: "The request is not valid", Detail: detail}
 }

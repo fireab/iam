@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -94,10 +93,6 @@ func (s *Service) Sends(kind identity.Kind) bool {
 		return false
 	}
 }
-
-// maxSMSLength bounds a Tenant's own SMS text: longer ones are sent, and
-// charged, as many parts, while the budget counts messages.
-const maxSMSLength = 320
 
 // To is where a code goes and for whom: Value is an email address or phone
 // number (Kind), normalised, that AccountID says it controls. The code works
@@ -356,8 +351,8 @@ func (s *Service) text(ctx context.Context, c Origin, kind notify.Kind, ch notif
 		}
 		if err == nil {
 			subject, body, err = notify.Message{Subject: row.Subject.String, Body: row.Body}.Render(data)
-			if err == nil && ch == notify.ChannelSMS && utf8.RuneCountInString(body) > maxSMSLength {
-				err = fmt.Errorf("sms longer than %d characters", maxSMSLength)
+			if err == nil && ch == notify.ChannelSMS {
+				err = notify.CheckSMS(body)
 			}
 			if err == nil {
 				return subject, body, nil

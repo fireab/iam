@@ -34,7 +34,7 @@ func newAttributeWorld(t *testing.T) world {
 	w := newWorld(t)
 	w.must(t, w.a, func(ctx context.Context, tx pgx.Tx) error {
 		for _, d := range attributeDefs {
-			if err := tenancy.DefineAttribute(ctx, tx, w.a.ID, d, system); err != nil {
+			if _, err := tenancy.DefineAttribute(ctx, tx, w.a.ID, d, system); err != nil {
 				return err
 			}
 		}
@@ -328,7 +328,8 @@ func TestDefinitionsKeepToValues(t *testing.T) {
 		if _, err := tx.Exec(ctx, `UPDATE memberships SET attributes = '{"region": "Oromia"}' WHERE id = $1`, id); err != nil {
 			return err
 		}
-		return tenancy.DefineAttribute(ctx, tx, w.a.ID, tenancy.AttributeDef{Key: "region", Type: tenancy.AttributeBool}, system)
+		_, err := tenancy.DefineAttribute(ctx, tx, w.a.ID, tenancy.AttributeDef{Key: "region", Type: tenancy.AttributeBool}, system)
+		return err
 	}); !errors.Is(err, tenancy.ErrAttributeInUse) {
 		t.Errorf("defining over stray values: err = %v, want ErrAttributeInUse", err)
 	}
@@ -377,7 +378,8 @@ func TestInvalidDefinitions(t *testing.T) {
 	w := newAttributeWorld(t)
 	define := func(tenant tenancy.Tenant, d tenancy.AttributeDef) error {
 		return w.in(tenant, func(ctx context.Context, tx pgx.Tx) error {
-			return tenancy.DefineAttribute(ctx, tx, tenant.ID, d, system)
+			_, err := tenancy.DefineAttribute(ctx, tx, tenant.ID, d, system)
+			return err
 		})
 	}
 	for name, d := range map[string]tenancy.AttributeDef{

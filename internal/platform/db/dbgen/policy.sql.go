@@ -9,10 +9,11 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const getClientPolicyForUpdate = `-- name: GetClientPolicyForUpdate :one
-SELECT policy, version FROM client_policies
+SELECT policy, version, updated_at FROM client_policies
 WHERE client_id = $1 AND tenant_id IS NOT DISTINCT FROM $2
 FOR UPDATE
 `
@@ -23,15 +24,16 @@ type GetClientPolicyForUpdateParams struct {
 }
 
 type GetClientPolicyForUpdateRow struct {
-	Policy  []byte
-	Version int32
+	Policy    []byte
+	Version   int32
+	UpdatedAt pgtype.Timestamptz
 }
 
 // tenant_id NULL: the Platform Client's row for every Tenant.
 func (q *Queries) GetClientPolicyForUpdate(ctx context.Context, arg GetClientPolicyForUpdateParams) (GetClientPolicyForUpdateRow, error) {
 	row := q.db.QueryRow(ctx, getClientPolicyForUpdate, arg.ClientID, arg.TenantID)
 	var i GetClientPolicyForUpdateRow
-	err := row.Scan(&i.Policy, &i.Version)
+	err := row.Scan(&i.Policy, &i.Version, &i.UpdatedAt)
 	return i, err
 }
 
@@ -109,6 +111,45 @@ func (q *Queries) GetPolicyVersions(ctx context.Context, arg GetPolicyVersionsPa
 	return i, err
 }
 
+const getStoredClientPolicy = `-- name: GetStoredClientPolicy :one
+SELECT policy, version, updated_at FROM client_policies WHERE client_id = $1 AND tenant_id = $2::uuid
+`
+
+type GetStoredClientPolicyParams struct {
+	ClientID uuid.UUID
+	TenantID uuid.UUID
+}
+
+type GetStoredClientPolicyRow struct {
+	Policy    []byte
+	Version   int32
+	UpdatedAt pgtype.Timestamptz
+}
+
+func (q *Queries) GetStoredClientPolicy(ctx context.Context, arg GetStoredClientPolicyParams) (GetStoredClientPolicyRow, error) {
+	row := q.db.QueryRow(ctx, getStoredClientPolicy, arg.ClientID, arg.TenantID)
+	var i GetStoredClientPolicyRow
+	err := row.Scan(&i.Policy, &i.Version, &i.UpdatedAt)
+	return i, err
+}
+
+const getStoredTenantPolicy = `-- name: GetStoredTenantPolicy :one
+SELECT policy, version, updated_at FROM tenant_policies WHERE tenant_id = $1
+`
+
+type GetStoredTenantPolicyRow struct {
+	Policy    []byte
+	Version   int32
+	UpdatedAt pgtype.Timestamptz
+}
+
+func (q *Queries) GetStoredTenantPolicy(ctx context.Context, tenantID uuid.UUID) (GetStoredTenantPolicyRow, error) {
+	row := q.db.QueryRow(ctx, getStoredTenantPolicy, tenantID)
+	var i GetStoredTenantPolicyRow
+	err := row.Scan(&i.Policy, &i.Version, &i.UpdatedAt)
+	return i, err
+}
+
 const getTenantPolicy = `-- name: GetTenantPolicy :one
 SELECT policy FROM tenant_policies WHERE tenant_id = $1
 `
@@ -121,18 +162,19 @@ func (q *Queries) GetTenantPolicy(ctx context.Context, tenantID uuid.UUID) ([]by
 }
 
 const getTenantPolicyForUpdate = `-- name: GetTenantPolicyForUpdate :one
-SELECT policy, version FROM tenant_policies WHERE tenant_id = $1 FOR UPDATE
+SELECT policy, version, updated_at FROM tenant_policies WHERE tenant_id = $1 FOR UPDATE
 `
 
 type GetTenantPolicyForUpdateRow struct {
-	Policy  []byte
-	Version int32
+	Policy    []byte
+	Version   int32
+	UpdatedAt pgtype.Timestamptz
 }
 
 func (q *Queries) GetTenantPolicyForUpdate(ctx context.Context, tenantID uuid.UUID) (GetTenantPolicyForUpdateRow, error) {
 	row := q.db.QueryRow(ctx, getTenantPolicyForUpdate, tenantID)
 	var i GetTenantPolicyForUpdateRow
-	err := row.Scan(&i.Policy, &i.Version)
+	err := row.Scan(&i.Policy, &i.Version, &i.UpdatedAt)
 	return i, err
 }
 

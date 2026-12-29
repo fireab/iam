@@ -175,7 +175,7 @@ func TestDisableRevokesTenantGrants(t *testing.T) {
 	var list []PlatformClientState
 	if err := w.d.Pool.InTenantTx(ctx, w.beta, func(tx pgx.Tx) error {
 		var err error
-		list, err = ListPlatformClients(ctx, tx, w.beta)
+		list, err = ListPlatformClients(ctx, tx, w.beta, uuid.Nil, 100)
 		return err
 	}); err != nil {
 		t.Fatal(err)

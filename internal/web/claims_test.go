@@ -36,7 +36,7 @@ func newClaimsEnv(t *testing.T, platform bool, scopes string) claimsEnv {
 		for _, d := range []tenancy.AttributeDef{
 			{Key: "employee_id", Type: tenancy.AttributeString}, {Key: "hectares", Type: tenancy.AttributeNumber},
 		} {
-			if err := tenancy.DefineAttribute(ctx, tx, e.tenantID, d, system); err != nil {
+			if _, err := tenancy.DefineAttribute(ctx, tx, e.tenantID, d, system); err != nil {
 				return err
 			}
 		}
@@ -226,7 +226,7 @@ func TestPermissionScopes(t *testing.T) {
 	var writer uuid.UUID
 	c.inTenant(t, func(ctx context.Context, tx pgx.Tx) error {
 		for _, p := range []string{"inventory:read", "inventory:write"} {
-			if err := clients.DeclarePermission(ctx, tx, c.a.client, p, "", system); err != nil {
+			if _, err := clients.DeclarePermission(ctx, tx, c.a.client, p, "", system); err != nil {
 				return err
 			}
 		}

@@ -51,26 +51,73 @@ func GetForTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, clientID s
 // PlatformClientState is a Platform Client with its enablement in one
 // Tenant (GET /platform-clients, docs/07 §3).
 type PlatformClientState struct {
+	ID       uuid.UUID
 	ClientID string
+	Name     string
+	Type     Type
 	Enabled  bool
+	Version  int64 // of the enablement; 0: never enabled
 }
 
-// ListPlatformClients lists the globally enabled Platform Clients and
-// whether each is enabled in tx's Tenant. tx must be scoped to tenantID.
-func ListPlatformClients(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) ([]PlatformClientState, error) {
+// ListPlatformClients lists a page of the globally enabled Platform Clients
+// by ID and whether each is enabled in tx's Tenant. tx must be scoped to
+// tenantID.
+func ListPlatformClients(ctx context.Context, tx pgx.Tx, tenantID, after uuid.UUID, limit int32) ([]PlatformClientState, error) {
 	q := dbgen.New(tx)
 	if err := inTenantScope(ctx, q, tenantID); err != nil {
 		return nil, err
 	}
-	rows, err := q.ListPlatformClients(ctx, tenantID)
+	rows, err := q.ListPlatformClients(ctx, dbgen.ListPlatformClientsParams{TenantID: tenantID, After: after, PageSize: limit})
 	if err != nil {
 		return nil, fmt.Errorf("clients: list platform clients: %w", err)
 	}
 	out := make([]PlatformClientState, len(rows))
 	for i, r := range rows {
-		out[i] = PlatformClientState{ClientID: r.ClientID, Enabled: r.TenantEnabled}
+		out[i] = PlatformClientState{ID: r.ID, ClientID: r.ClientID, Name: r.Name, Type: r.Type, Enabled: r.TenantEnabled, Version: r.EnablementVersion}
 	}
 	return out, nil
+}
+
+// LockEnablement returns a Platform Client's enablement in the Tenant for a
+// change, or ErrNotFound for a Client that is not one the Tenant can enable.
+func LockEnablement(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (Client, PlatformClientState, error) {
+	c, err := LookupByID(ctx, tx, id)
+	if err != nil {
+		return Client{}, PlatformClientState{}, err
+	}
+	if !c.IsPlatform() || !c.Enabled {
+		return Client{}, PlatformClientState{}, ErrNotFound
+	}
+	st := PlatformClientState{ID: c.ID, ClientID: c.ClientID, Name: c.Name, Type: c.Type}
+	r, err := dbgen.New(tx).LockEnablement(ctx, dbgen.LockEnablementParams{TenantID: tenantID, ClientID: id})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Client{}, PlatformClientState{}, fmt.Errorf("clients: lock enablement: %w", err)
+	}
+	st.Enabled, st.Version = r.Enabled, r.Version // zero without a row
+	return c, st, nil
+}
+
+// GetUsable returns a Client the Tenant uses: its own, or a Platform Client
+// it has enabled. Any other is ErrNotFound.
+func GetUsable(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (Client, error) {
+	c, err := LookupByID(ctx, tx, id)
+	if err != nil {
+		return Client{}, err
+	}
+	if !c.VisibleIn(tenantID) {
+		return Client{}, ErrNotFound
+	}
+	if !c.IsPlatform() {
+		return c, nil
+	}
+	e, err := dbgen.New(tx).GetEnablement(ctx, dbgen.GetEnablementParams{TenantID: tenantID, ClientID: id})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Client{}, fmt.Errorf("clients: get enablement: %w", err)
+	}
+	if !e.Enabled || !c.Enabled {
+		return Client{}, ErrNotFound
+	}
+	return c, nil
 }
 
 // Audit actions of SetEnablement; client.disabled is also a webhook event

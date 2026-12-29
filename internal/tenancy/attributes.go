@@ -51,6 +51,15 @@ func (e *AttributeError) Error() string {
 
 func (e *AttributeError) Unwrap() error { return e.Reason }
 
+// DefinitionError is ErrInvalidDefinition for one member of a definition.
+type DefinitionError struct{ Field, Message string }
+
+func (e *DefinitionError) Error() string {
+	return fmt.Sprintf("%v: %s %s", ErrInvalidDefinition, e.Field, e.Message)
+}
+
+func (e *DefinitionError) Unwrap() error { return ErrInvalidDefinition }
+
 // AttributeType is the type of a Tenant Attribute's values.
 type AttributeType = dbgen.AttrType
 
@@ -100,23 +109,23 @@ func (d AttributeDef) validated() (AttributeDef, error) {
 
 func (d AttributeDef) validate() error {
 	if !ValidAttributeKey(d.Key) {
-		return fmt.Errorf("%w: key must be lowercase letters, digits and underscores, starting with a letter (1–63)", ErrInvalidDefinition)
+		return &DefinitionError{"key", "must be lowercase letters, digits and underscores, starting with a letter (1–63)"}
 	}
 	if !slices.Contains(attributeTypes, d.Type) {
-		return fmt.Errorf("%w: %s: unknown type", ErrInvalidDefinition, d.Key)
+		return &DefinitionError{"type", "must be string, number, bool, enum or date"}
 	}
 	if d.Type != AttributeEnum {
 		if len(d.EnumValues) > 0 {
-			return fmt.Errorf("%w: %s: enum values are for the enum type only", ErrInvalidDefinition, d.Key)
+			return &DefinitionError{"enum_values", "are for the enum type only"}
 		}
 		return nil
 	}
 	if len(d.EnumValues) == 0 || len(d.EnumValues) > maxEnumValues {
-		return fmt.Errorf("%w: %s: an enum has 1–%d values", ErrInvalidDefinition, d.Key, maxEnumValues)
+		return &DefinitionError{"enum_values", fmt.Sprintf("must have 1–%d items", maxEnumValues)}
 	}
 	for i, v := range d.EnumValues {
 		if v == "" || !validText(v) || slices.Contains(d.EnumValues[:i], v) {
-			return fmt.Errorf("%w: %s: enum values must be distinct, not empty and at most %d characters", ErrInvalidDefinition, d.Key, maxAttributeLength)
+			return &DefinitionError{"enum_values", fmt.Sprintf("must be distinct, not empty and at most %d characters", maxAttributeLength)}
 		}
 	}
 	return nil
@@ -193,10 +202,10 @@ func PlainNumber(n json.Number) bool { _, ok := plainNumber(n); return ok }
 // created; Members that already exist keep going without a value. Values
 // left without a definition (a migration rolled back) are never adopted:
 // ErrAttributeInUse.
-func DefineAttribute(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, def AttributeDef, by audit.Actor) error {
+func DefineAttribute(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, def AttributeDef, by audit.Actor) (uuid.UUID, error) {
 	def, err := def.validated()
 	if err != nil {
-		return err
+		return uuid.Nil, err
 	}
 	q := dbgen.New(tx)
 	id := uuid.Must(uuid.NewV7())
@@ -205,19 +214,19 @@ func DefineAttribute(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, def Att
 		Required: def.Required, UserEditable: def.UserEditable,
 	})
 	if err != nil {
-		return fmt.Errorf("tenancy: insert attribute definition: %w", err)
+		return uuid.Nil, fmt.Errorf("tenancy: insert attribute definition: %w", err)
 	}
 	if n == 0 {
-		return ErrAttributeExists
+		return uuid.Nil, ErrAttributeExists
 	}
 	inUse, err := q.AttributeInUse(ctx, dbgen.AttributeInUseParams{TenantID: tenantID, Key: def.Key})
 	if err != nil {
-		return fmt.Errorf("tenancy: look for attribute values: %w", err)
+		return uuid.Nil, fmt.Errorf("tenancy: look for attribute values: %w", err)
 	}
 	if inUse {
-		return fmt.Errorf("%w: %s", ErrAttributeInUse, def.Key)
+		return uuid.Nil, fmt.Errorf("%w: %s", ErrAttributeInUse, def.Key)
 	}
-	return recordDefinition(ctx, tx, tenantID, id, "attribute.defined", definitionDetails(def), by)
+	return id, recordDefinition(ctx, tx, tenantID, id, "attribute.defined", definitionDetails(def), by)
 }
 
 // ChangeAttribute replaces the definition with def.Key and audits it; the
@@ -293,6 +302,62 @@ func ListAttributes(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) ([]Attri
 		out[i] = definitionFromRow(r)
 	}
 	return out, nil
+}
+
+// AttributeDefinition is a definition as stored.
+type AttributeDefinition struct {
+	AttributeDef
+	ID        uuid.UUID
+	Version   int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+func storedDefinition(r dbgen.TenantAttributeDef) AttributeDefinition {
+	return AttributeDefinition{definitionFromRow(r), r.ID, r.Version, r.CreatedAt.Time, r.UpdatedAt.Time}
+}
+
+// ListAttributeDefinitions lists a page of the Tenant's definitions by ID.
+func ListAttributeDefinitions(ctx context.Context, tx pgx.Tx, tenantID, after uuid.UUID, limit int32) ([]AttributeDefinition, error) {
+	return readDefinitions(ctx, tx, dbgen.ListAttributeDefsPageParams{TenantID: tenantID, After: after, PageSize: limit})
+}
+
+// GetAttributeDefinition returns one of the Tenant's definitions, or
+// ErrAttributeNotFound.
+func GetAttributeDefinition(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (AttributeDefinition, error) {
+	rows, err := readDefinitions(ctx, tx, dbgen.ListAttributeDefsPageParams{TenantID: tenantID, PageSize: 1, ID: uuid.NullUUID{UUID: id, Valid: true}})
+	if err != nil {
+		return AttributeDefinition{}, err
+	}
+	if len(rows) == 0 {
+		return AttributeDefinition{}, ErrAttributeNotFound
+	}
+	return rows[0], nil
+}
+
+func readDefinitions(ctx context.Context, tx pgx.Tx, p dbgen.ListAttributeDefsPageParams) ([]AttributeDefinition, error) {
+	rows, err := dbgen.New(tx).ListAttributeDefsPage(ctx, p)
+	if err != nil {
+		return nil, fmt.Errorf("tenancy: list attribute definitions: %w", err)
+	}
+	out := make([]AttributeDefinition, len(rows))
+	for i, r := range rows {
+		out[i] = storedDefinition(r)
+	}
+	return out, nil
+}
+
+// LockAttributeDefinition is GetAttributeDefinition for a change: it waits
+// for value writes that hold the definition.
+func LockAttributeDefinition(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (AttributeDefinition, error) {
+	r, err := dbgen.New(tx).LockAttributeDefByID(ctx, dbgen.LockAttributeDefByIDParams{TenantID: tenantID, ID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AttributeDefinition{}, ErrAttributeNotFound
+	}
+	if err != nil {
+		return AttributeDefinition{}, fmt.Errorf("tenancy: lock attribute definition: %w", err)
+	}
+	return storedDefinition(r), nil
 }
 
 func lockDefinition(ctx context.Context, q *dbgen.Queries, tenantID uuid.UUID, key string) (dbgen.TenantAttributeDef, error) {

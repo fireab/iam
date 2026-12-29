@@ -25,7 +25,7 @@ func TestRolesInTokens(t *testing.T) {
 	var membership uuid.UUID
 	roles := map[string]uuid.UUID{}
 	define := func(ctx context.Context, tx pgx.Tx, c clients.Client, role, permission string) error {
-		if err := clients.DeclarePermission(ctx, tx, c, permission, "", system); err != nil {
+		if _, err := clients.DeclarePermission(ctx, tx, c, permission, "", system); err != nil {
 			return err
 		}
 		r, err := clients.DefineRole(ctx, tx, c, clients.NewRole{Name: role, Permissions: []string{permission}}, system)

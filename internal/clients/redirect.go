@@ -34,6 +34,8 @@ func ValidateRedirectURI(raw string, development bool) error {
 		return fmt.Errorf("%w: %q must not contain user information", ErrInvalidRedirectURI, raw)
 	case u.Fragment != "" || strings.Contains(raw, "#"):
 		return fmt.Errorf("%w: %q must not contain a fragment", ErrInvalidRedirectURI, raw)
+	case strings.Contains(u.Host, "*"): // it would never match, and looks as if it did
+		return fmt.Errorf("%w: %q must not have a wildcard host", ErrInvalidRedirectURI, raw)
 	case u.Scheme == "https":
 		return nil
 	case u.Scheme == "http" && development && isLoopback(u.Hostname()):

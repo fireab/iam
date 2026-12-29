@@ -218,6 +218,7 @@ CREATE TABLE tenant_attribute_defs (            -- 00023, 123ru7v3cjf
   user_editable boolean NOT NULL DEFAULT false,
   created_at    timestamptz NOT NULL DEFAULT now(),
   updated_at    timestamptz NOT NULL DEFAULT now(),
+  version       bigint NOT NULL DEFAULT 1,  -- 00031: the ETag
   UNIQUE (tenant_id, key)
 );
 -- RLS: tenant_isolation. Code: internal/tenancy/attributes.go.
@@ -326,6 +327,7 @@ CREATE TABLE tenant_client_enablements (
   client_id   uuid NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
   enabled     boolean NOT NULL DEFAULT true,
   updated_at  timestamptz NOT NULL DEFAULT now(),
+  version     bigint NOT NULL DEFAULT 1,    -- 00031: the ETag; without a row it is 0
   CONSTRAINT tenant_client_enablements_pkey PRIMARY KEY (tenant_id, client_id)
 );
 CREATE INDEX tenant_client_enablements_client ON tenant_client_enablements (client_id);
@@ -402,11 +404,14 @@ CREATE TABLE membership_roles (               -- 00022
 -- Trigger membership_roles_guard: the Role is the Membership's own Tenant's
 -- or a Platform Client's.
 -- Code: internal/clients/roles.go. Permission names are resource:action, Role
--- names have no colon. Audited: permission.declared, role.defined,
--- role.permissions_changed; role.assigned and role.unassigned also go to the
--- outbox (webhooks). Assigning or unassigning twice changes nothing. Removing
--- a Member drops the assignments: membership.removed lists them in the audit
--- log (roles_unassigned).
+-- names have no colon. Audited: permission.declared, permission.updated,
+-- permission.deleted, role.defined, role.updated; role.assigned,
+-- role.unassigned and role.deleted also go to the outbox (webhooks).
+-- Assigning or unassigning twice changes nothing. Removing a Member drops the
+-- assignments: membership.removed lists them in the audit log
+-- (roles_unassigned). Permissions and Roles have a version (00031, the ETag);
+-- a Role's grows when it loses a deleted Permission, and a Membership's when
+-- a Role it has is deleted.
 
 -- Client Policy: per client, optionally per tenant (for Platform Clients)
 CREATE TABLE client_policies (                -- 00015, 123ru7v3chh
@@ -643,6 +648,7 @@ CREATE TABLE notification_templates (
   subject    text,                      -- email only
   body       text NOT NULL,             -- plain text with {{.Name}} placeholders only
   updated_at timestamptz NOT NULL DEFAULT now(),
+  version    bigint NOT NULL DEFAULT 1, -- 00031: the ETag; the platform's text is version 0
   UNIQUE (tenant_id, kind, channel, locale)
 );
 
@@ -653,11 +659,11 @@ CREATE TABLE sms_usage (                 -- policy sms.daily_budget (docs/08 §5
   PRIMARY KEY (tenant_id, day)
 );
 
-CREATE TABLE assets (                    -- tenant logos
+CREATE TABLE assets (                    -- tenant logos: 00031, internal/branding
   id          uuid PRIMARY KEY,
   tenant_id   uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  content_type text NOT NULL CHECK (content_type IN ('image/png','image/jpeg','image/webp')),
-  bytes       bytea NOT NULL,           -- ≤ 256 KB, re-encoded server-side (no SVG)
+  content_type text NOT NULL CHECK (content_type IN ('image/png','image/jpeg')),
+  bytes       bytea NOT NULL,           -- 1–262144 (CHECK), re-encoded server-side (no SVG)
   created_at  timestamptz NOT NULL DEFAULT now()
 );
 

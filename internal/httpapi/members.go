@@ -194,8 +194,7 @@ func memberError(err error) error {
 	var attribute *tenancy.AttributeError
 	switch {
 	case errors.Is(err, tenancy.ErrVersionConflict):
-		return &Error{Status: http.StatusPreconditionFailed, Code: "precondition_failed", Title: "The resource has changed",
-			Detail: "Read it again and repeat the change with its new ETag"}
+		return errChanged
 	case errors.Is(err, tenancy.ErrMembershipPending):
 		return &Error{Status: http.StatusConflict, Code: "invalid_state", Title: "The Membership is pending",
 			Detail: "It can change once its Invitation is accepted"}
@@ -352,13 +351,31 @@ func member(m tenancy.Member) apigen.Member {
 
 func etag(version int64) string { return `"` + strconv.FormatInt(version, 10) + `"` }
 
+// errChanged answers an If-Match that names an older version.
+var errChanged = &Error{Status: http.StatusPreconditionFailed, Code: "precondition_failed", Title: "The resource has changed",
+	Detail: "Read it again and repeat the change with its new ETag"}
+
+// checkTag compares If-Match with the current ETag of what the transaction
+// has locked.
+func checkTag(ifMatch, current string) error {
+	if !etagPattern.MatchString(ifMatch) {
+		return errBadTag
+	}
+	if ifMatch != current {
+		return errChanged
+	}
+	return nil
+}
+
+var errBadTag = badRequest("If-Match must be one ETag in double quotes, as it was returned")
+
 var etagPattern = regexp.MustCompile(`^"[!#-~]+"$`)
 
 // versionOf reads If-Match: one strong ETag. One that is not ours names no
 // version, so it matches none.
 func versionOf(ifMatch string) (int64, error) {
 	if !etagPattern.MatchString(ifMatch) {
-		return 0, badRequest("If-Match must be one ETag in double quotes, as it was returned")
+		return 0, errBadTag
 	}
 	v, err := strconv.ParseInt(strings.Trim(ifMatch, `"`), 10, 64)
 	if err != nil || etag(v) != ifMatch {

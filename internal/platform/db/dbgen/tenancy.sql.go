@@ -468,6 +468,41 @@ func (q *Queries) SetMembershipStatus(ctx context.Context, arg SetMembershipStat
 	return i, err
 }
 
+const touchMembersWithRoles = `-- name: TouchMembersWithRoles :many
+UPDATE memberships m SET version = version + 1, updated_at = now()
+WHERE m.tenant_id = $1 AND m.id <> ALL($2::uuid[])
+  AND EXISTS (SELECT 1 FROM membership_roles mr WHERE mr.membership_id = m.id AND mr.role_id = ANY($3::uuid[]))
+RETURNING m.id
+`
+
+type TouchMembersWithRolesParams struct {
+	TenantID uuid.UUID
+	Skip     []uuid.UUID
+	Roles    []uuid.UUID
+}
+
+// Gives every Member who has one of the Roles, but those in skip, a new
+// version: the Roles are about to go.
+func (q *Queries) TouchMembersWithRoles(ctx context.Context, arg TouchMembersWithRolesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, touchMembersWithRoles, arg.TenantID, arg.Skip, arg.Roles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const touchMembership = `-- name: TouchMembership :exec
 UPDATE memberships SET version = version + 1, updated_at = now() WHERE id = $1 AND tenant_id = $2
 `
