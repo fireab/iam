@@ -162,14 +162,19 @@ func userError(err error) error {
 		}
 		return unprocessable("role_not_assignable", "The Role cannot be assigned in this Tenant", fieldError(at, "not_assignable", "No Client this Tenant can use defines it"))
 	case errors.As(err, &attribute):
-		code, detail := "invalid_value", "Must be "+attribute.Want
-		switch {
-		case errors.Is(err, tenancy.ErrUnknownAttribute):
-			code, detail = "unknown", "The Tenant does not define this attribute"
-		case errors.Is(err, tenancy.ErrMissingAttribute):
-			code, detail = "required", "The Tenant requires this attribute"
-		}
+		code, detail := attributeFault(attribute)
 		return invalid(fieldError("/attributes/"+pointerEscape.Replace(attribute.Key), code, detail))
 	}
 	return err
+}
+
+// attributeFault words what is wrong with a Tenant Attribute.
+func attributeFault(e *tenancy.AttributeError) (code, detail string) {
+	switch {
+	case errors.Is(e, tenancy.ErrUnknownAttribute):
+		return "unknown", "The Tenant does not define this attribute"
+	case errors.Is(e, tenancy.ErrMissingAttribute):
+		return "required", "The Tenant requires this attribute"
+	}
+	return "invalid_value", "Must be " + e.Want
 }

@@ -156,6 +156,9 @@ type Querier interface {
 	// As GetConsent, and keeps a withdrawal waiting until the transaction ends,
 	// so it sees (and revokes) the Grant made in it.
 	HoldConsent(ctx context.Context, arg HoldConsentParams) ([]string, error)
+	// Keeps an active Membership from being suspended or removed until the
+	// transaction ends.
+	HoldMembership(ctx context.Context, arg HoldMembershipParams) (uuid.UUID, error)
 	// Keeps a passkey from being removed until the transaction ends.
 	HoldPasskey(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	InsertAccount(ctx context.Context, arg InsertAccountParams) (Account, error)
@@ -189,6 +192,9 @@ type Querier interface {
 	JobLastRun(ctx context.Context, name string) (pgtype.Timestamptz, error)
 	// The Tenant the Account last signed in to with the Client (account scope).
 	LastUsedTenant(ctx context.Context, arg LastUsedTenantParams) (uuid.UUID, error)
+	// The active Grants of an Account in one Tenant (tenant scope), oldest
+	// first; keyset pagination by id.
+	ListAccountGrantsInTenant(ctx context.Context, arg ListAccountGrantsInTenantParams) ([]ListAccountGrantsInTenantRow, error)
 	ListAccountIdentifiers(ctx context.Context, accountID uuid.UUID) ([]AccountIdentifier, error)
 	// An Account's Tenants (account scope; for the tenant chooser in F4).
 	ListAccountMemberships(ctx context.Context, accountID uuid.UUID) ([]ListAccountMembershipsRow, error)
@@ -219,6 +225,16 @@ type Querier interface {
 	// The Roles an active Member holds in the Tenant for one audience Client,
 	// with each Role's Permissions (the roles and permissions claims).
 	ListMemberRoles(ctx context.Context, arg ListMemberRolesParams) ([]ListMemberRolesRow, error)
+	// Tenant-scoped user listing: joins through memberships to the global
+	// accounts, so a Tenant never sees Accounts that are not its Members
+	// (docs/05 §3). Filtered by tenant_id explicitly, and by RLS in tenant
+	// scope. Keyset pagination by membership id (uuid v7: creation order).
+	// While a Membership is pending, profile, email and phone are what its
+	// Invitation holds, never the Account's, and the identifier filter matches
+	// only those: anything else would tell that the Account existed (docs/07 §3).
+	// attributes is a filter, {} for none. It is applied to the rows of the
+	// Tenant's index: row-level security keeps @> off the GIN index (docs/05 §3).
+	ListMembers(ctx context.Context, arg ListMembersParams) ([]ListMembersRow, error)
 	// Every Role a Membership holds, as client_id/role.
 	ListMembershipRoleNames(ctx context.Context, arg ListMembershipRoleNamesParams) ([]string, error)
 	ListPasskeys(ctx context.Context, accountID uuid.UUID) ([]WebauthnCredential, error)
@@ -234,13 +250,6 @@ type Querier interface {
 	// limit's scope (F11): the Tenant, or one Client in it when the Client
 	// Policy sets its own limit. Oldest first.
 	ListSessionsInScope(ctx context.Context, arg ListSessionsInScopeParams) ([]ListSessionsInScopeRow, error)
-	// Tenant-scoped user listing: joins through memberships to the global
-	// accounts, so a Tenant never sees Accounts that are not its Members
-	// (docs/05 §3). Filtered by tenant_id explicitly, and by RLS in tenant
-	// scope. Keyset pagination by membership id (uuid v7: creation order).
-	// attributes is a filter, {} for none. It is applied to the rows of the
-	// Tenant's index: row-level security keeps @> off the GIN index (docs/05 §3).
-	ListTenantMembers(ctx context.Context, arg ListTenantMembersParams) ([]ListTenantMembersRow, error)
 	// Platform scope: the policy of every Tenant that enabled the Client,
 	// with the Client's row there, to check its row for every Tenant against
 	// each of them.
@@ -263,10 +272,11 @@ type Querier interface {
 	// The Membership is locked first, then the Invitation (LockInvitation): the
 	// order in which removing a Member takes them.
 	LockInvitedMembership(ctx context.Context, arg LockInvitedMembershipParams) (Membership, error)
-	// Holds off Role assignments (they lock the row FOR KEY SHARE) until the
+	// Holds off Role assignments (they lock the row too) until the
 	// Membership is gone.
 	LockMembership(ctx context.Context, arg LockMembershipParams) (uuid.UUID, error)
-	// Locked against removal until the assignment is written.
+	// Locked against removal until the assignment is written, and at once as
+	// strongly as TouchMembership needs: a lock raised later could deadlock.
 	LockMembershipAccount(ctx context.Context, arg LockMembershipAccountParams) (LockMembershipAccountRow, error)
 	LockMembershipByID(ctx context.Context, arg LockMembershipByIDParams) (Membership, error)
 	// By the authenticator's ID; locked, so parallel uses compare their
@@ -275,6 +285,9 @@ type Querier interface {
 	// When the password was set, held until the transaction ends: a change
 	// waits for it, or is seen by it.
 	LockPasswordSetAt(ctx context.Context, accountID uuid.UUID) (pgtype.Timestamptz, error)
+	// Before GetRefreshTokenForUpdate: a revocation locks the Grant before its
+	// refresh tokens, and the other order could deadlock with it.
+	LockRefreshTokenGrant(ctx context.Context, tokenHash []byte) error
 	// Serialises changes of one Role's Permissions.
 	LockRole(ctx context.Context, arg LockRoleParams) (Role, error)
 	// Serialises Grant creation for one Account in one Tenant (F11), so two
@@ -340,6 +353,9 @@ type Querier interface {
 	// Every active Grant of a Client in one Tenant (tenant scope), with their
 	// refresh tokens below.
 	RevokeTenantClientGrants(ctx context.Context, arg RevokeTenantClientGrantsParams) ([]RevokeTenantClientGrantsRow, error)
+	// Whether any of the session's Grants in the Tenant was revoked there (see
+	// GetTenantRevocation) since it last authenticated.
+	RevokedInTenantSinceAuth(ctx context.Context, arg RevokedInTenantSinceAuthParams) (bool, error)
 	// The PostgreSQL server version as an integer (160004 = 16.4).
 	ServerVersionNum(ctx context.Context) (int32, error)
 	// A new link; the earlier one stops working.
@@ -355,6 +371,8 @@ type Querier interface {
 	// primary authentication's and stays. A use: the idle window starts over.
 	SetSessionFactors(ctx context.Context, arg SetSessionFactorsParams) (IamSession, error)
 	TouchGrant(ctx context.Context, id uuid.UUID) error
+	// Its Roles changed, so it has a new version.
+	TouchMembership(ctx context.Context, arg TouchMembershipParams) error
 	// The session entered a Tenant (the Step-up passed): it was used now, so
 	// its idle window starts over. The window and the absolute end grow to the
 	// Tenant's Policy if it is looser than what the row has, and never shrink:

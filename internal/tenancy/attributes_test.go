@@ -444,7 +444,7 @@ func TestListMembersByAttribute(t *testing.T) {
 			ms, err := tenancy.ListMembers(ctx, tx, w.a.ID, tenancy.MemberQuery{PageSize: 50, Attributes: tc.filter})
 			got := []uuid.UUID{}
 			for _, m := range ms {
-				got = append(got, m.MembershipID)
+				got = append(got, m.ID)
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("%s: %v, want %v", name, got, tc.want)

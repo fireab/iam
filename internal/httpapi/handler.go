@@ -70,7 +70,15 @@ func NewHandler(c Config) (http.Handler, error) {
 	badBody := func(w http.ResponseWriter, r *http.Request, err error) {
 		h.writeError(w, r, badRequest(jsonDetail(err)))
 	}
-	badParameter := func(w http.ResponseWriter, r *http.Request, err error) { h.writeError(w, r, badRequest(err.Error())) }
+	badParameter := func(w http.ResponseWriter, r *http.Request, err error) {
+		var missing *apigen.RequiredHeaderError
+		if errors.As(err, &missing) && missing.ParamName == "If-Match" {
+			h.writeError(w, r, &Error{Status: http.StatusBadRequest, Code: "if_match_missing", Title: "If-Match is required",
+				Detail: "Send the ETag of the version the change is based on"})
+			return
+		}
+		h.writeError(w, r, badRequest(err.Error()))
+	}
 	strict := apigen.NewStrictHandlerWithOptions(c.Server, []apigen.StrictMiddlewareFunc{strictBody}, apigen.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: badBody, ResponseErrorHandlerFunc: h.writeError,
 	})

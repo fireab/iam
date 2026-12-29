@@ -261,11 +261,11 @@ Details (decided in 123ru7v3cj1):
 
 - **One path.** Every revocation goes through `internal/session`:
   - `RevokeAccountGrantsInTenant` (inside the caller's Tenant transaction) revokes an Account's Grants in one Tenant.
-  - `Store.RevokeInTenant` is the admin action F10 describes (audited `grants.revoked` on the Tenant's chain).
+  - `RevokeInTenant` (also inside the caller's Tenant transaction) is the admin action F10 describes (audited `grants.revoked` on the Tenant's chain).
   - `Store.EndAccountSessions` (inside the caller's transaction) ends all of an Account's sessions but one.
   - `Store.RevokeSession` is the Platform Admin's global revocation of one session.
 
-  The Management API endpoints (`POST /members/{mem}/sessions:revoke`, `POST /accounts/{acc}:revoke-sessions`, `:disable`, `:reset-mfa`, docs/07) call these in M5.
+  `POST /members/{mem}/sessions:revoke` calls `RevokeInTenant` through `tenancy.RevokeMemberGrants` (123ru7v3k7f). The Platform Admin endpoints (`POST /accounts/{acc}:revoke-sessions`, `:disable`, `:reset-mfa`, docs/07) call these in M5.
 - **Same transaction.** Revoking a Grant always revokes its refresh token family. The `grant.revoked`, `logout.backchannel` (docs/03 §8) and `session.revoked` outbox events and the audit records are written in the transaction that revokes. Back-channel logout (F9) and the webhooks consume the outbox. `grant.revoked` carries its Tenant. `session.revoked` carries none, since an IAM Session spans Tenants, so each Tenant learns of a global revocation through the `grant.revoked` events of its own Grants. Each event carries `revoked_reason`:
   - `revoked_by_admin`
   - `membership_suspended`
@@ -274,6 +274,8 @@ Details (decided in 123ru7v3cj1):
   - `password_changed`
   - `mfa_reset`
   - `account_disabled`
+- **Code exchanges in flight** (123ru7v3k7f). An exchange holds the active Membership while it creates the Grant, and refuses if a Grant of the session was revoked in the Tenant since it last authenticated. Suspending, removing and `sessions:revoke` lock the Membership, so they either find the new Grant and revoke it, or the exchange fails with `invalid_grant`.
+- **Lock order.** Membership, attribute definitions, Grant, refresh tokens, audit chain. A refresh therefore locks its Grant before the token. Any other order can deadlock with a revocation.
 - **Triggers:**
   - `Passwords.Set`, `Reset` (F12) and `Change` end the other sessions (`Change` keeps the session making it). The sessions end in the transaction that stores the hash.
   - `mfa.Service.Reset` removes every factor and the recovery codes, and ends the other sessions. The admin-assisted reset of F12 keeps none.

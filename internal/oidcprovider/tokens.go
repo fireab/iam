@@ -16,6 +16,7 @@ import (
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/session"
+	"github.com/fireab/iam/internal/tenancy"
 	"github.com/fireab/iam/internal/token"
 )
 
@@ -198,8 +199,18 @@ func (s *Storage) authorize(ctx context.Context, ar *authRequest, withRefresh bo
 		SessionID: ar.SessionID, AccountID: accountID, ClientID: c.ID, ClientRef: c.ClientID,
 		TenantID: ar.TenantID, Scopes: requested, Actor: requestActor(ctx), Lifetimes: lifetimes(p), Limits: limits,
 		NeedsConsent: !c.FirstParty,
+		// Checked above, but it may have ended since.
+		Hold: func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			err := tenancy.HoldMembership(ctx, tx, ar.TenantID, accountID)
+			if errors.Is(err, tenancy.ErrMembershipNotFound) {
+				return false, nil
+			}
+			return err == nil, err
+		},
 	}, withRefresh)
 	switch {
+	case errors.Is(err, session.ErrNotEligible):
+		return "", 0, oidc.ErrInvalidGrant().WithDescription(notEligibleText)
 	case errors.Is(err, session.ErrGrantRevoked):
 		return "", 0, oidc.ErrInvalidGrant().WithDescription("the session was revoked; sign in again")
 	case errors.Is(err, session.ErrNoConsent):

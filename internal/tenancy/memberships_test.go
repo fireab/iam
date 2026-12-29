@@ -93,7 +93,7 @@ func TestTenantSeesOnlyItsMembers(t *testing.T) {
 		if err != nil || len(first) != 1 {
 			t.Fatalf("first page %v %v", first, err)
 		}
-		next, err := tenancy.ListMembers(ctx, tx, w.a.ID, tenancy.MemberQuery{After: first[0].MembershipID, PageSize: 1})
+		next, err := tenancy.ListMembers(ctx, tx, w.a.ID, tenancy.MemberQuery{After: first[0].ID, PageSize: 1})
 		if err != nil || len(next) != 1 || next[0].AccountID == first[0].AccountID {
 			t.Fatalf("second page %v %v", next, err)
 		}

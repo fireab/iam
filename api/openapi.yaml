@@ -169,11 +169,15 @@ paths:
       description: |
         Lists the Members of this Tenant, oldest first. Filters combine with AND. A
         `pending` Member matches `identifier` only by the one the request that
-        created it gave.
+        created it gave, and any other by the primary email and phone it shows.
+        An attribute the Tenant does not define, or a value of the wrong type, is
+        `400 invalid_request`.
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
         - managementToken: ['users:read']
@@ -217,9 +221,14 @@ paths:
       operationId: getMember
       summary: Get a Member
       description: |
+        The `ETag` changes with the status, the Tenant Attributes and the Roles. It does
+        not change with the profile and the identifiers, which belong to the Account.
+
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
         - managementToken: ['users:read']
@@ -263,8 +272,9 @@ paths:
       description: |
         Changes the status, the Tenant Attributes, or both. `status` needs
         `users:update` and `attributes` needs `attributes:write`; a request with
-        both needs both scopes. Suspending revokes the Member's Grants in this
-        Tenant. The Global Profile belongs to the Account and cannot be changed
+        both needs both scopes, and either both change or nothing does. Suspending
+        revokes the Member's Grants in this Tenant; making the Member active again does
+        not bring them back, they sign in again. The Global Profile belongs to the Account and cannot be changed
         here.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
@@ -273,8 +283,14 @@ paths:
         Errors of its own:
 
         - `409 invalid_state`: the Membership is `pending`.
-        - `422 validation_failed`: an unknown attribute key or a value of the wrong type.
-      x-status: planned
+        - `422 validation_failed`: nothing to change, an unknown attribute key, a value of
+          the wrong type, or removing a required attribute.
+
+        Webhooks: `membership.suspended`, or `membership.updated` with the new `status` or
+        `attributes_changed` (the keys, not the values).
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
         - managementToken: ['users:update']
@@ -322,6 +338,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -336,11 +354,15 @@ paths:
       summary: Remove a Member
       description: |
         Removes the Membership and revokes the Member's Grants in this Tenant. The
-        Account stays.
+        Account stays. A `pending` Membership goes with its Invitation.
+
+        Webhook: `membership.removed` with reason `removed`.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
         - managementToken: ['memberships:manage']
@@ -375,7 +397,10 @@ paths:
       summary: Assign a Role
       description: |
         Any Role of the Tenant's own Clients and of the Platform Clients it uses.
-        Assigning a Role the Member already holds changes nothing.
+        Assigning a Role the Member already holds changes nothing. The Member's tokens
+        have it from the next refresh on.
+
+        Webhook: `role.assigned`.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
@@ -383,7 +408,9 @@ paths:
         Errors of its own:
 
         - `422 role_not_assignable`: the Role belongs to a Client this Tenant cannot use, or does not exist.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
         - managementToken: ['roles:assign']
@@ -428,6 +455,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -442,11 +471,16 @@ paths:
       operationId: unassignRole
       summary: Unassign a Role
       description: |
-        Unassigning a Role the Member does not hold changes nothing.
+        Unassigning a Role the Member does not hold changes nothing. A Role that does not
+        exist is `404`. The Member's tokens lose it at the next refresh.
+
+        Webhook: `role.unassigned`.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
         - managementToken: ['roles:assign']
@@ -482,11 +516,13 @@ paths:
       summary: List a Member's Grants
       description: |
         The active Grants of the Member in this Tenant: one per Client on each
-        device.
+        device, oldest first. A `pending` Member has none.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
         - managementToken: ['sessions:revoke']
@@ -531,11 +567,15 @@ paths:
       description: |
         Revokes all the Member's Grants in this Tenant and sends back-channel logout
         to those Clients (docs/04 F10). The IAM Session and the Grants in other
-        Tenants stay.
+        Tenants stay. The Member can sign in again; to prevent it, suspend them.
+
+        Webhook: `grant.revoked` for each Grant.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
+
+        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
+      x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
         - managementToken: ['sessions:revoke']

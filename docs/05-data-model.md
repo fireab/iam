@@ -199,6 +199,7 @@ CREATE TABLE memberships (
               CHECK (added_via IN ('invitation','api','platform_admin','seed','migration')),
   created_at  timestamptz NOT NULL DEFAULT now(),
   updated_at  timestamptz NOT NULL DEFAULT now(),
+  version     bigint NOT NULL DEFAULT 1,     -- 00030: the ETag; grows with status, attributes and Roles
   CONSTRAINT memberships_tenant_account UNIQUE (tenant_id, account_id),
   CONSTRAINT memberships_id_tenant UNIQUE (id, tenant_id)   -- 00022, for membership_roles
 );

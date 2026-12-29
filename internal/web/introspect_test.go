@@ -390,7 +390,7 @@ func TestIntrospectionFollowsRevocation(t *testing.T) {
 			b.logout(t, url.Values{"id_token_hint": {tr.IDToken}})
 		},
 		"revoked in the Tenant": func(t *testing.T, a api, _ *browser, _ tokenResponse) {
-			if _, err := session.NewStore(a.e.d.Pool, a.e.rdb).RevokeInTenant(ctx, a.e.tenantID, a.e.acct.ID, system); err != nil {
+			if _, err := a.e.revokeIn(a.e.tenantID, a.e.acct.ID, system); err != nil {
 				t.Fatal(err)
 			}
 		},

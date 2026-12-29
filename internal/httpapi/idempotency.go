@@ -46,6 +46,7 @@ func NewIdempotency(pool *db.Pool, keyring *crypto.Keyring) *Idempotency {
 type answer struct {
 	Status      int    `json:"-"`
 	ContentType string `json:"content_type"`
+	ETag        string `json:"etag,omitempty"`
 	Body        []byte `json:"body"`
 }
 
@@ -95,7 +96,7 @@ func (h *handler) idempotent(next http.Handler) http.Handler {
 		}()
 		rec := &recorder{header: http.Header{}, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
-		a := answer{Status: rec.status, ContentType: rec.header.Get("Content-Type"), Body: rec.body.Bytes()}
+		a := answer{Status: rec.status, ContentType: rec.header.Get("Content-Type"), ETag: rec.header.Get("ETag"), Body: rec.body.Bytes()}
 		if a.Status < 500 && a.Status != http.StatusTooManyRequests {
 			if err := claim.keep(ctx, a); err != nil {
 				// The change is made: answer it. The key stays claimed for its lease.
@@ -242,6 +243,9 @@ func (c *claim) release(ctx context.Context) {
 func (a *answer) write(w http.ResponseWriter) {
 	if a.ContentType != "" { // a 204 has none
 		w.Header().Set("Content-Type", a.ContentType)
+	}
+	if a.ETag != "" {
+		w.Header().Set("ETag", a.ETag)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(a.Status)

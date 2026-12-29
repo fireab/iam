@@ -247,6 +247,9 @@ func changeAssignment(ctx context.Context, tx pgx.Tx, tenantID, membershipID, ro
 	if n == 0 {
 		return nil // already so
 	}
+	if err := tenancy.RolesChanged(ctx, tx, tenantID, membershipID); err != nil {
+		return err
+	}
 	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
 		TenantID: &tenantID, Action: action, TargetType: "membership", TargetID: &membershipID,
 		SubjectAccountID: &member.AccountID, Result: audit.Success,
