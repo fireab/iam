@@ -1,6 +1,6 @@
 // Package ratelimit throttles credential guessing and endpoint abuse with
 // Redis sliding windows (docs/08-security.md §1.8 and §5): fixed limits per
-// IP and per Client, and a back-off and temporary lock per Identifier after
+// IP, Client, Account and other subjects, and a back-off and temporary lock per Identifier after
 // failed passwords. Redis is optional (ADR 0006): when it is unavailable
 // every check allows the request, counts the failure and logs a warning.
 //
@@ -43,7 +43,7 @@ type Decision struct {
 	// Limit is the rule's, and Remaining what is left of it after this event;
 	// Reset is when the oldest counted event leaves the window, which frees
 	// one more. Allow and Check set them; Limit is 0 when nothing was counted
-	// (no limiter, or Redis unavailable).
+	// (no limiter, a rule without a limit, or Redis unavailable).
 	Limit     int
 	Remaining int
 	Reset     time.Duration
@@ -72,7 +72,7 @@ func New(rdb *redis.Client) *Limiter {
 		}, []string{"scope"}),
 		unavailable: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "iam_rate_limit_unavailable_total",
-			Help: "Rate-limit checks that could not reach Redis and allowed the request (fail open, ADR 0006).",
+			Help: "Rate-limit checks that could not be made (Redis unavailable) and allowed the request (fail open, ADR 0006).",
 		}),
 	}
 }

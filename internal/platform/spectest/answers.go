@@ -14,8 +14,8 @@ import (
 	"testing"
 )
 
-// problem is the shared error schema (Problem in api/openapi.yaml), read
-// strictly: a member that is not here is a fault.
+// problem reads an error. TestProblemMatchesSpec keeps it in step with the
+// schemas Problem and FieldError in api/openapi.yaml.
 type problem struct {
 	Type     string  `json:"type"`
 	Title    string  `json:"title"`
@@ -31,13 +31,13 @@ type problem struct {
 }
 
 var (
-	problemType  = regexp.MustCompile(`^https?://[^/]+/errors/([a-z][a-z0-9_]*)$`)
+	problemType  = regexp.MustCompile(`^https://[^/]+/errors/([a-z][a-z0-9_]*)$`)
 	problemCodes = regexp.MustCompile("(?m)^\\| ([0-9]{3}) \\| `([a-z_]+)` \\|")
 )
 
 // CheckAnswers passes requests on to the Management API h and reports every
 // answer that breaks the contract in file: a status the operation does not
-// document, documented rate limit headers that are missing, or an error that
+// document, rate limit headers that differ from what it documents, or an error that
 // is not a Problem with a known code of that status. h must leave the
 // matched route in the request's Pattern.
 func CheckAnswers(t testing.TB, file string, h http.Handler) http.Handler {
@@ -114,6 +114,9 @@ func checkDocumented(op Operation, components Object, rec *httptest.ResponseReco
 		res = components["responses"].(Object)[ref[strings.LastIndex(ref, "/")+1:]].(Object)
 	}
 	documented, _ := res["headers"].(Object)
+	if rec.Code == http.StatusInternalServerError && rec.Header().Get("RateLimit-Limit") == "" {
+		return nil // it can fail before the caller is known
+	}
 	names := []string{"RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset"}
 	if slices.ContainsFunc(names, func(n string) bool { return (documented[n] != nil) != (rec.Header().Get(n) != "") }) {
 		return fmt.Errorf("rate limit headers differ from the contract: %v", rec.Header())

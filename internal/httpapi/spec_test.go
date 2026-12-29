@@ -118,8 +118,17 @@ func TestSpecRules(t *testing.T) {
 				r := r.(spectest.Object)
 				if code[0] == '2' {
 					checkSuccess(t, code, r, slices.Contains(params, "Cursor"))
-				} else if ref, _ := r["$ref"].(string); !strings.HasPrefix(ref, "#/components/responses/") {
+					continue
+				}
+				ref, _ := r["$ref"].(string)
+				name, shared := strings.CutPrefix(ref, "#/components/responses/")
+				if !shared {
 					t.Errorf("response %s is not a shared component", code)
+					continue
+				}
+				component := doc["components"].(spectest.Object)["responses"].(spectest.Object)[name].(spectest.Object)
+				if headers, _ := component["headers"].(spectest.Object); (headers["RateLimit-Limit"] != nil) != (code != "401") {
+					t.Errorf("response %s: rate limit headers documented = %v", code, headers["RateLimit-Limit"] != nil)
 				}
 			}
 

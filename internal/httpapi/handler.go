@@ -39,7 +39,8 @@ type Config struct {
 	CSRF    func(r *http.Request, sessionID uuid.UUID) bool
 	// Idempotency keeps the answers of POSTs; required once one is served.
 	Idempotency *Idempotency
-	Limits      Limits
+	// Limits throttle authenticated callers.
+	Limits Limits
 }
 
 type handler struct {
@@ -51,7 +52,7 @@ type handler struct {
 // NewHandler returns the handler for /api/v1/. Before an operation's
 // parameters are read it checks, in this order, that the operation is
 // served, the token, the caller's rate limit, and the token's scopes
-// (docs/07 §1).
+// (docs/07 §1 and §2).
 func NewHandler(c Config) (http.Handler, error) {
 	if c.Issuer == "" || c.Verify == nil || len(c.Operations) == 0 {
 		return nil, errors.New("httpapi: issuer, token check and operations are required")

@@ -6209,7 +6209,10 @@ components:
       description: |
         A value the caller makes once per intended change, such as a UUID, and sends
         again when it retries. The same key with the same request answers the first
-        response again without doing anything twice. It belongs to the caller and is
+        response again without doing anything twice. The one exception: if the IAM
+        crashes between making a change and storing its answer, a retry more than a
+        minute later runs again, so check the resource after a lost answer that a
+        retry did not return. It belongs to the caller and is
         kept for 24 hours. An answer that shows a secret once is kept encrypted, so
         a retry gets it too.
 
@@ -6557,8 +6560,16 @@ components:
                 instance: urn:trace:4bf92f3577b34da6a3ce929d0e0e4736
     InternalError:
       description: |
-        Something failed on our side. Repeating a POST with the same
-        `Idempotency-Key` is safe.
+        Something failed on our side. Repeat a POST with the same
+        `Idempotency-Key`. The `RateLimit-*` headers are absent when it failed
+        before the caller was known.
+      headers:
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimit-Limit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimit-Remaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimit-Reset'
       content:
         application/problem+json:
           schema:
