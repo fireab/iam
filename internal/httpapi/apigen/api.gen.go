@@ -2941,7 +2941,7 @@ type WebhookCreated struct {
 	Url string `json:"url"`
 }
 
-// WebhookDelivery The delivery of one event to one endpoint. Kept 30 days.
+// WebhookDelivery The delivery of one event to one endpoint. Kept 30 days after it was last queued.
 type WebhookDelivery struct {
 	// Attempts Since it was queued; a replay starts again at 0.
 	Attempts int `json:"attempts"`
@@ -2995,8 +2995,8 @@ type WebhookDeliveryPage struct {
 
 // WebhookEvent What an endpoint receives. It is the same at every attempt and replay.
 type WebhookEvent struct {
-	// Data IDs and what changed, never names or addresses. `client_id` is the public
-	// one. `account_id` is left out while the Membership is `pending`.
+	// Data IDs and what changed (a Role by its name), never personal data. `client_id` is
+	// the public one. `account_id` is left out while the Membership is `pending`.
 	Data map[string]any `json:"data"`
 
 	// Id An audit or webhook event.

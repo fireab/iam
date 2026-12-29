@@ -247,7 +247,7 @@ func TestRevocationTriggers(t *testing.T) {
 		if se.sessionActive(t, a.sid) || se.sessionActive(t, b.sid) || a.refreshes(t, "login") || a.refreshes(t, "beta") || b.refreshes(t, "login") {
 			t.Fatal("something survived disabling the Account")
 		}
-		if se.outbox(t, "session.revoked", session.ReasonAccountDisabled) != 2 || se.outbox(t, "grant.revoked", session.ReasonAccountDisabled) != 3 ||
+		if se.outbox(t, "session.revoked", session.ReasonAccountDisabled) != 2 || se.outbox(t, "grant.revoked", session.ReasonSessionEnded) != 3 ||
 			se.outbox(t, session.EventBackchannelLogout, session.ReasonAccountDisabled) != 3 {
 			t.Fatal("session.revoked or grant.revoked not published")
 		}

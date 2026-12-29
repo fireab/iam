@@ -37,8 +37,11 @@ type Querier interface {
 	ClaimOutboxEvents(ctx context.Context, batchSize int32) ([]ClaimOutboxEventsRow, error)
 	// Due deliveries, taken for one attempt: until the lease ends no other
 	// worker takes them, and if this one dies they are due again. A Tenant and
-	// an endpoint get a share of each batch only, so one that is slow or has a
-	// long queue does not hold up the others.
+	// an endpoint have a share of the attempts that run at once; busy_* name the
+	// Tenant and endpoint of each one running. The Tenant's share is counted
+	// after the endpoints', so one endpoint's queue does not use it up, and
+	// Tenants take turns, so one that is slow or has a long queue does not hold
+	// up the others.
 	ClaimWebhookDeliveries(ctx context.Context, arg ClaimWebhookDeliveriesParams) ([]uuid.UUID, error)
 	ClearMFAPending(ctx context.Context, accountID uuid.UUID) error
 	ClearPrimaryIdentifier(ctx context.Context, arg ClearPrimaryIdentifierParams) error
@@ -369,6 +372,8 @@ type Querier interface {
 	PurgeProcessedOutbox(ctx context.Context, arg PurgeProcessedOutboxParams) (int64, error)
 	// The margin covers clock differences between app servers and the database.
 	PurgeUsedClientAssertions(ctx context.Context) (int64, error)
+	// Counted from the last replay. It skips rows an endpoint's deletion holds,
+	// so the two cannot deadlock.
 	PurgeWebhookDeliveries(ctx context.Context, olderThanSeconds float64) (int64, error)
 	// A fresh primary authentication (Step-up rule 1): auth_time moves on, and
 	// with it the absolute end (counted from auth_time); the idle window starts
@@ -376,7 +381,8 @@ type Querier interface {
 	// reached.
 	ReauthenticateSession(ctx context.Context, arg ReauthenticateSessionParams) (IamSession, error)
 	RecordJobRun(ctx context.Context, name string) error
-	// Only the attempt that was claimed: a late answer changes nothing.
+	// Only the attempt that was claimed: a late answer changes nothing, also
+	// after a replay, which counts from 1 again.
 	RecordWebhookAttempt(ctx context.Context, arg RecordWebhookAttemptParams) (int64, error)
 	// Replaces the hash with one made under new parameters, only if the
 	// password was not changed in between.

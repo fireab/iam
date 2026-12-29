@@ -64,17 +64,24 @@ WHERE id = @id AND tenant_id = @tenant_id;
 -- name: ClaimWebhookDeliveries :many
 -- Due deliveries, taken for one attempt: until the lease ends no other
 -- worker takes them, and if this one dies they are due again. A Tenant and
--- an endpoint get a share of each batch only, so one that is slow or has a
--- long queue does not hold up the others.
-WITH ranked AS (
-  SELECT id, row_number() OVER (PARTITION BY tenant_id ORDER BY next_attempt_at, id) AS in_tenant,
-         row_number() OVER (PARTITION BY endpoint_id ORDER BY next_attempt_at, id) AS in_endpoint
+-- an endpoint have a share of the attempts that run at once; busy_* name the
+-- Tenant and endpoint of each one running. The Tenant's share is counted
+-- after the endpoints', so one endpoint's queue does not use it up, and
+-- Tenants take turns, so one that is slow or has a long queue does not hold
+-- up the others.
+WITH by_endpoint AS (
+  SELECT id, tenant_id, endpoint_id, next_attempt_at,
+         row_number() OVER (PARTITION BY endpoint_id ORDER BY next_attempt_at, id)
+           + (SELECT count(*) FROM unnest(@busy_endpoints::uuid[]) b WHERE b = endpoint_id) AS nth
   FROM webhook_deliveries WHERE status = 'pending' AND next_attempt_at <= now()
+), by_tenant AS (
+  SELECT id, row_number() OVER (PARTITION BY tenant_id ORDER BY nth, next_attempt_at, id)
+           + (SELECT count(*) FROM unnest(@busy_tenants::uuid[]) b WHERE b = tenant_id) AS nth
+  FROM by_endpoint WHERE nth <= @per_endpoint::int
 ), due AS (
-  SELECT d.id FROM webhook_deliveries d JOIN ranked r ON r.id = d.id
-  WHERE r.in_tenant <= @per_tenant::int AND r.in_endpoint <= @per_endpoint::int
-    AND d.status = 'pending' AND d.next_attempt_at <= now()
-  ORDER BY d.next_attempt_at, d.id
+  SELECT d.id FROM webhook_deliveries d JOIN by_tenant t ON t.id = d.id
+  WHERE t.nth <= @per_tenant::int AND d.status = 'pending' AND d.next_attempt_at <= now()
+  ORDER BY t.nth, d.next_attempt_at, d.id
   LIMIT @batch_size
   FOR UPDATE OF d SKIP LOCKED
 )
@@ -95,12 +102,17 @@ WHERE d.id = ANY(@ids::uuid[]);
 DELETE FROM webhook_deliveries WHERE id = ANY(@ids::uuid[]);
 
 -- name: RecordWebhookAttempt :execrows
--- Only the attempt that was claimed: a late answer changes nothing.
+-- Only the attempt that was claimed: a late answer changes nothing, also
+-- after a replay, which counts from 1 again.
 UPDATE webhook_deliveries
 SET status = @status, last_status_code = sqlc.narg(last_status_code), last_error = sqlc.narg(last_error),
     next_attempt_at = CASE WHEN @status = 'pending' THEN now() + make_interval(secs => @retry_after_seconds::float8) END
-WHERE id = @id AND attempt = @attempt AND status = 'pending';
+WHERE id = @id AND attempt = @attempt AND queued_at = @queued_at AND status = 'pending';
 
 -- name: PurgeWebhookDeliveries :execrows
-DELETE FROM webhook_deliveries
-WHERE status <> 'pending' AND created_at < now() - make_interval(secs => @older_than_seconds::float8);
+-- Counted from the last replay. It skips rows an endpoint's deletion holds,
+-- so the two cannot deadlock.
+DELETE FROM webhook_deliveries WHERE id IN (
+  SELECT id FROM webhook_deliveries
+  WHERE status <> 'pending' AND queued_at < now() - make_interval(secs => @older_than_seconds::float8)
+  FOR UPDATE SKIP LOCKED);

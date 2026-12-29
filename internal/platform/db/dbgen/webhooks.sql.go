@@ -13,16 +13,20 @@ import (
 )
 
 const claimWebhookDeliveries = `-- name: ClaimWebhookDeliveries :many
-WITH ranked AS (
-  SELECT id, row_number() OVER (PARTITION BY tenant_id ORDER BY next_attempt_at, id) AS in_tenant,
-         row_number() OVER (PARTITION BY endpoint_id ORDER BY next_attempt_at, id) AS in_endpoint
+WITH by_endpoint AS (
+  SELECT id, tenant_id, endpoint_id, next_attempt_at,
+         row_number() OVER (PARTITION BY endpoint_id ORDER BY next_attempt_at, id)
+           + (SELECT count(*) FROM unnest($2::uuid[]) b WHERE b = endpoint_id) AS nth
   FROM webhook_deliveries WHERE status = 'pending' AND next_attempt_at <= now()
+), by_tenant AS (
+  SELECT id, row_number() OVER (PARTITION BY tenant_id ORDER BY nth, next_attempt_at, id)
+           + (SELECT count(*) FROM unnest($3::uuid[]) b WHERE b = tenant_id) AS nth
+  FROM by_endpoint WHERE nth <= $4::int
 ), due AS (
-  SELECT d.id FROM webhook_deliveries d JOIN ranked r ON r.id = d.id
-  WHERE r.in_tenant <= $2::int AND r.in_endpoint <= $3::int
-    AND d.status = 'pending' AND d.next_attempt_at <= now()
-  ORDER BY d.next_attempt_at, d.id
-  LIMIT $4
+  SELECT d.id FROM webhook_deliveries d JOIN by_tenant t ON t.id = d.id
+  WHERE t.nth <= $5::int AND d.status = 'pending' AND d.next_attempt_at <= now()
+  ORDER BY t.nth, d.next_attempt_at, d.id
+  LIMIT $6
   FOR UPDATE OF d SKIP LOCKED
 )
 UPDATE webhook_deliveries SET attempt = attempt + 1, next_attempt_at = now() + make_interval(secs => $1::float8)
@@ -31,21 +35,28 @@ RETURNING webhook_deliveries.id
 `
 
 type ClaimWebhookDeliveriesParams struct {
-	LeaseSeconds float64
-	PerTenant    int32
-	PerEndpoint  int32
-	BatchSize    int32
+	LeaseSeconds  float64
+	BusyEndpoints []uuid.UUID
+	BusyTenants   []uuid.UUID
+	PerEndpoint   int32
+	PerTenant     int32
+	BatchSize     int32
 }
 
 // Due deliveries, taken for one attempt: until the lease ends no other
 // worker takes them, and if this one dies they are due again. A Tenant and
-// an endpoint get a share of each batch only, so one that is slow or has a
-// long queue does not hold up the others.
+// an endpoint have a share of the attempts that run at once; busy_* name the
+// Tenant and endpoint of each one running. The Tenant's share is counted
+// after the endpoints', so one endpoint's queue does not use it up, and
+// Tenants take turns, so one that is slow or has a long queue does not hold
+// up the others.
 func (q *Queries) ClaimWebhookDeliveries(ctx context.Context, arg ClaimWebhookDeliveriesParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, claimWebhookDeliveries,
 		arg.LeaseSeconds,
-		arg.PerTenant,
+		arg.BusyEndpoints,
+		arg.BusyTenants,
 		arg.PerEndpoint,
+		arg.PerTenant,
 		arg.BatchSize,
 	)
 	if err != nil {
@@ -494,10 +505,14 @@ func (q *Queries) LockWebhookEndpoints(ctx context.Context, lockKey string) erro
 }
 
 const purgeWebhookDeliveries = `-- name: PurgeWebhookDeliveries :execrows
-DELETE FROM webhook_deliveries
-WHERE status <> 'pending' AND created_at < now() - make_interval(secs => $1::float8)
+DELETE FROM webhook_deliveries WHERE id IN (
+  SELECT id FROM webhook_deliveries
+  WHERE status <> 'pending' AND queued_at < now() - make_interval(secs => $1::float8)
+  FOR UPDATE SKIP LOCKED)
 `
 
+// Counted from the last replay. It skips rows an endpoint's deletion holds,
+// so the two cannot deadlock.
 func (q *Queries) PurgeWebhookDeliveries(ctx context.Context, olderThanSeconds float64) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeWebhookDeliveries, olderThanSeconds)
 	if err != nil {
@@ -510,7 +525,7 @@ const recordWebhookAttempt = `-- name: RecordWebhookAttempt :execrows
 UPDATE webhook_deliveries
 SET status = $1, last_status_code = $2, last_error = $3,
     next_attempt_at = CASE WHEN $1 = 'pending' THEN now() + make_interval(secs => $4::float8) END
-WHERE id = $5 AND attempt = $6 AND status = 'pending'
+WHERE id = $5 AND attempt = $6 AND queued_at = $7 AND status = 'pending'
 `
 
 type RecordWebhookAttemptParams struct {
@@ -520,9 +535,11 @@ type RecordWebhookAttemptParams struct {
 	RetryAfterSeconds float64
 	ID                uuid.UUID
 	Attempt           int32
+	QueuedAt          pgtype.Timestamptz
 }
 
-// Only the attempt that was claimed: a late answer changes nothing.
+// Only the attempt that was claimed: a late answer changes nothing, also
+// after a replay, which counts from 1 again.
 func (q *Queries) RecordWebhookAttempt(ctx context.Context, arg RecordWebhookAttemptParams) (int64, error) {
 	result, err := q.db.Exec(ctx, recordWebhookAttempt,
 		arg.Status,
@@ -531,6 +548,7 @@ func (q *Queries) RecordWebhookAttempt(ctx context.Context, arg RecordWebhookAtt
 		arg.RetryAfterSeconds,
 		arg.ID,
 		arg.Attempt,
+		arg.QueuedAt,
 	)
 	if err != nil {
 		return 0, err

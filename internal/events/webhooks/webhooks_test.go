@@ -159,22 +159,32 @@ func (w *world) publish(tenant uuid.UUID, typ string, payload any) uuid.UUID {
 // deliver hands out every event and sends what is due.
 func (w *world) deliver() {
 	w.Helper()
-	for {
-		n, err := w.dispatcher.DispatchOnce(context.Background())
-		if err != nil {
-			w.Fatal(err)
-		}
-		if n == 0 {
-			break
-		}
-	}
+	w.queue()
 	w.send()
 }
 
 func (w *world) send() {
 	w.Helper()
+	for w.once(w.sender) > 0 {
+	}
+}
+
+// once claims once, waits for the attempts and returns how many it claimed.
+func (w *world) once(s *Sender) int {
+	w.Helper()
+	n, err := s.start(context.Background())
+	if err != nil {
+		w.Error(err)
+	}
+	s.wg.Wait()
+	return n
+}
+
+// queue hands out every event without sending.
+func (w *world) queue() {
+	w.Helper()
 	for {
-		n, err := w.sender.SendDue(context.Background())
+		n, err := w.dispatcher.DispatchOnce(context.Background())
 		if err != nil {
 			w.Fatal(err)
 		}
@@ -271,8 +281,8 @@ func TestRetry(t *testing.T) {
 	}{
 		{func(w http.ResponseWriter) { w.WriteHeader(503) }, 503, "the endpoint answered 503"},
 		{func(w http.ResponseWriter) { w.Header().Set("Location", "/x"); w.WriteHeader(307) }, 307, "the endpoint answered 307"},
-		{func(http.ResponseWriter) { time.Sleep(500 * time.Millisecond) }, 0, errTimeout},
-		{func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, 0, errConnect},
+		{func(http.ResponseWriter) { time.Sleep(500 * time.Millisecond) }, 0, whyTimeout},
+		{func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, 0, whyConnect},
 	} {
 		r.answers(c.answer)
 		w.deliver()
@@ -386,7 +396,7 @@ func TestSecretSealed(t *testing.T) {
 	w.exec(`UPDATE webhook_endpoints SET secret_enc = (SELECT secret_enc FROM webhook_endpoints WHERE id = $1) WHERE id = $2`, other.ID, e.ID)
 	w.publish(w.a, "role.deleted", map[string]any{})
 	w.deliver()
-	if d := w.deliveries(w.a, e)[0]; d.LastError != errSecret || len(r.all()) != 0 {
+	if d := w.deliveries(w.a, e)[0]; d.LastError != whySecret || len(r.all()) != 0 {
 		t.Errorf("signed with another endpoint's secret: %+v", d)
 	}
 }
@@ -427,9 +437,29 @@ func TestURLs(t *testing.T) {
 	w.sender.dev = false
 	w.publish(w.a, "role.deleted", map[string]any{})
 	w.deliver()
-	if d := w.deliveries(w.a, e)[0]; d.LastError != errAddress || len(r.all()) != 0 {
+	if d := w.deliveries(w.a, e)[0]; d.LastError != whyAddress || len(r.all()) != 0 {
 		t.Errorf("sent to loopback in production: %+v", d)
 	}
+}
+
+// TestDisableRefusedURL: an endpoint whose URL is no longer allowed can be
+// disabled, but not enabled again.
+func TestDisableRefusedURL(t *testing.T) {
+	w := newWorld(t)
+	e := w.register(w.a, newReceiver(t), "role.deleted") // loopback
+	prod := New(w.svc.keyring, false)
+	w.must(w.a, func(ctx context.Context, tx pgx.Tx) error {
+		in := Settings{URL: e.URL, EventTypes: e.EventTypes}
+		off, err := prod.Update(ctx, tx, w.a, e, in, system)
+		if err != nil || off.Enabled {
+			t.Errorf("disable: %+v, %v", off, err)
+		}
+		in.Enabled = true
+		if _, err := prod.Update(ctx, tx, w.a, off, in, system); !errors.Is(err, ErrURL) {
+			t.Errorf("enable: %v", err)
+		}
+		return nil
+	})
 }
 
 func TestDisabledAndDeleted(t *testing.T) {
@@ -453,7 +483,7 @@ func TestDisabledAndDeleted(t *testing.T) {
 	w.publish(w.a, "role.deleted", map[string]any{}) // not queued at all
 	w.deliver()
 	all := w.deliveries(w.a, e)
-	if len(all) != 1 || all[0].Status != Failed || all[0].LastError != errDisabled || len(r.all()) != 0 {
+	if len(all) != 1 || all[0].Status != Failed || all[0].LastError != whyDisabled || len(r.all()) != 0 {
 		t.Fatalf("disabled: %+v", all)
 	}
 	w.must(w.a, func(ctx context.Context, tx pgx.Tx) error {
@@ -495,29 +525,15 @@ func TestClaimSharesAndLeases(t *testing.T) {
 		w.publish(w.a, "role.deleted", map[string]any{})
 	}
 	w.publish(w.b, "role.deleted", map[string]any{})
-	for {
-		n, err := w.dispatcher.DispatchOnce(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if n == 0 {
-			break
-		}
-	}
-	if n, err := w.sender.SendDue(context.Background()); err != nil || n != perEndpoint+1 || len(rb.all()) != 1 {
-		t.Errorf("claimed %d (%v), the other Tenant received %d", n, err, len(rb.all()))
+	w.queue()
+	if n := w.once(w.sender); n != perEndpoint+1 || len(rb.all()) != 1 {
+		t.Errorf("claimed %d, the other Tenant received %d", n, len(rb.all()))
 	}
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
-			for {
-				n, err := w.sender.SendDue(context.Background())
-				if err != nil {
-					t.Error(err)
-				}
-				if n == 0 {
-					return
-				}
+			other := NewSender(w.d.Pool, w.svc.keyring, true) // another worker
+			for w.once(other) > 0 {
 			}
 		})
 	}
@@ -544,6 +560,44 @@ func TestClaimSharesAndLeases(t *testing.T) {
 	}
 }
 
+// TestSlowReceivers: endpoints that hang, with long queues, hold up neither
+// the Tenant's other endpoints nor other Tenants.
+func TestSlowReceivers(t *testing.T) {
+	w, slow, ra, rb := newWorld(t), newReceiver(t), newReceiver(t), newReceiver(t)
+	release := make(chan struct{})
+	slow.answers(func(http.ResponseWriter) { <-release })
+	w.register(w.a, slow, "role.deleted")
+	for range 40 {
+		w.publish(w.a, "role.deleted", map[string]any{})
+	}
+	w.queue()
+	w.register(w.a, ra, "client.updated")
+	w.register(w.b, rb, "client.updated")
+	for range 20 {
+		w.publish(w.a, "client.updated", map[string]any{})
+		w.publish(w.b, "client.updated", map[string]any{})
+	}
+	w.queue()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); w.sender.Run(ctx) }()
+	for end := time.Now().Add(timeout - 2*time.Second); len(ra.all()) < 20 || len(rb.all()) < 20; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Errorf("beside a slow endpoint: %d and %d of 20 received", len(ra.all()), len(rb.all()))
+			break
+		}
+	}
+	if n := len(slow.all()); n != perEndpoint {
+		t.Errorf("%d attempts at the slow endpoint at once, want %d", n, perEndpoint)
+	}
+	cancel()
+	close(release)
+	<-stopped
+	if left := w.sender.running; len(left) != 0 {
+		t.Errorf("stopped with %d attempts running", len(left))
+	}
+}
+
 // TestLateAnswer: an attempt whose lease ran out does not overwrite the
 // result of the next one.
 func TestLateAnswer(t *testing.T) {
@@ -558,6 +612,17 @@ func TestLateAnswer(t *testing.T) {
 	if d := w.deliveries(w.a, e)[0]; d.Status != Delivered {
 		t.Errorf("%+v", d)
 	}
+
+	// The same after a replay whose first attempt has the same number.
+	w.publish(w.a, "role.deleted", map[string]any{})
+	r.answers(func(rw http.ResponseWriter) {
+		w.exec(`UPDATE webhook_deliveries SET queued_at = now(), next_attempt_at = now() + interval '1 minute' WHERE status = 'pending'`)
+		rw.WriteHeader(500)
+	})
+	w.deliver()
+	if d := w.deliveries(w.a, e)[0]; d.Status != Pending || d.LastStatusCode != nil {
+		t.Errorf("after a replay: %+v", d)
+	}
 }
 
 func TestPurge(t *testing.T) {
@@ -568,7 +633,8 @@ func TestPurge(t *testing.T) {
 	}
 	w.deliver()
 	all := w.deliveries(w.a, e)
-	w.exec(`UPDATE webhook_deliveries SET created_at = now() - interval '31 days' WHERE id = ANY($1)`, []uuid.UUID{all[0].ID, all[1].ID})
+	w.exec(`UPDATE webhook_deliveries SET created_at = now() - interval '31 days', queued_at = now() - interval '31 days' WHERE id = ANY($1)`, []uuid.UUID{all[0].ID, all[1].ID})
+	w.exec(`UPDATE webhook_deliveries SET created_at = now() - interval '31 days' WHERE id = $1`, all[2].ID) // replayed since
 	w.exec(`UPDATE webhook_deliveries SET status = 'pending', next_attempt_at = now() WHERE id = $1`, all[1].ID)
 	if err := w.d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error { return Purge(context.Background(), tx) }); err != nil {
 		t.Fatal(err)

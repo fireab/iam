@@ -48,19 +48,24 @@ const (
 )
 
 var (
-	// ErrNotFound: the Tenant has no such endpoint or delivery.
+	// ErrNotFound is for an endpoint or delivery the Tenant does not have.
 	ErrNotFound = errors.New("webhooks: not found")
-	// ErrTooMany: the Tenant has MaxEndpoints already.
+	// ErrTooMany is for a Tenant that has MaxEndpoints already.
 	ErrTooMany = errors.New("webhooks: too many endpoints")
-	// ErrURL: the URL is not one the IAM will send to.
+	// ErrURL is for a URL the IAM will not send to.
 	ErrURL = errors.New("webhooks: url not allowed")
-	// ErrEventTypes: no event type, or an unknown one.
-	ErrEventTypes = errors.New("webhooks: event types not valid")
-	// ErrDisabled: nothing can be sent to a disabled endpoint.
+	// ErrDisabled is for sending to a disabled endpoint.
 	ErrDisabled = errors.New("webhooks: the endpoint is disabled")
-	// ErrPending: the delivery is still being tried.
+	// ErrPending is for replaying a delivery that is still being tried.
 	ErrPending = errors.New("webhooks: the delivery is pending")
 )
+
+// EventTypesError is for event types an endpoint cannot subscribe to.
+type EventTypesError struct {
+	Unknown []int // where in the Settings' EventTypes; none if that is empty
+}
+
+func (*EventTypesError) Error() string { return "webhooks: event types not valid" }
 
 // Endpoint is where a Tenant receives events. It never holds the secret.
 type Endpoint struct {
@@ -93,20 +98,34 @@ type Service struct {
 // plain http to loopback, for a receiver on the developer's machine.
 func New(keyring *crypto.Keyring, dev bool) *Service { return &Service{keyring: keyring, dev: dev} }
 
-func (s *Service) check(in *Settings) error {
-	if len(in.URL) > maxURL || safehttp.CheckURL(in.URL, s.dev) != nil {
+func (s *Service) checkURL(raw string) error {
+	if len(raw) > maxURL || safehttp.CheckURL(raw, s.dev) != nil {
 		return ErrURL
-	}
-	in.EventTypes = slices.Compact(slices.Sorted(slices.Values(in.EventTypes)))
-	if len(in.EventTypes) == 0 || slices.ContainsFunc(in.EventTypes, func(t string) bool { return !slices.Contains(EventTypes, t) }) {
-		return ErrEventTypes
 	}
 	return nil
 }
 
+// checkEventTypes returns the types sorted, each once.
+func checkEventTypes(types []string) ([]string, error) {
+	var unknown []int
+	for i, t := range types {
+		if !slices.Contains(EventTypes, t) {
+			unknown = append(unknown, i)
+		}
+	}
+	if len(types) == 0 || len(unknown) > 0 {
+		return nil, &EventTypesError{Unknown: unknown}
+	}
+	return slices.Compact(slices.Sorted(slices.Values(types))), nil
+}
+
 // Create registers an endpoint and returns its signing secret, this once.
 func (s *Service) Create(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in Settings, by audit.Actor) (Endpoint, string, error) {
-	if err := s.check(&in); err != nil {
+	if err := s.checkURL(in.URL); err != nil {
+		return Endpoint{}, "", err
+	}
+	var err error
+	if in.EventTypes, err = checkEventTypes(in.EventTypes); err != nil {
 		return Endpoint{}, "", err
 	}
 	q := dbgen.New(tx)
@@ -183,7 +202,13 @@ func Lock(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (Endpoint, err
 // Update gives the endpoint e, locked by tx, new settings. A change that
 // changes nothing is not audited and keeps the version.
 func (s *Service) Update(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, e Endpoint, in Settings, by audit.Actor) (Endpoint, error) {
-	if err := s.check(&in); err != nil {
+	if in.URL != e.URL || in.Enabled { // one that is no longer allowed can still be disabled
+		if err := s.checkURL(in.URL); err != nil {
+			return Endpoint{}, err
+		}
+	}
+	var err error
+	if in.EventTypes, err = checkEventTypes(in.EventTypes); err != nil {
 		return Endpoint{}, err
 	}
 	if in.URL == e.URL && in.Enabled == e.Enabled && slices.Equal(in.EventTypes, e.EventTypes) {

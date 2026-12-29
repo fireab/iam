@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,7 +56,9 @@ func FanOut(ctx context.Context, tx pgx.Tx, d events.Delivery) error {
 }
 
 const (
-	batchSize   = 50
+	// maxRunning attempts run at once in one worker. A Tenant's and an
+	// endpoint's share of them bound what a slow receiver can hold.
+	maxRunning  = 200
 	perTenant   = 10
 	perEndpoint = 5
 	timeout     = 10 * time.Second // one attempt
@@ -64,6 +68,9 @@ const (
 	dbTimeout   = 10 * time.Second
 	retryWindow = 24 * time.Hour
 	interval    = time.Second
+	// pause is the least time between two claims, so that quick receivers
+	// do not make the worker claim one delivery at a time.
+	pause = 50 * time.Millisecond
 )
 
 // Sender sends the queued deliveries.
@@ -74,12 +81,19 @@ type Sender struct {
 	strict  *http.Client // no private, loopback or link-local addresses
 	local   *http.Client // dev only: URLs that name loopback itself
 	sent    *prometheus.CounterVec
+
+	wg    sync.WaitGroup
+	ended chan struct{} // an attempt ended: its share is free
+	mu    sync.Mutex
+	// running are the attempts of this worker, by delivery.
+	running map[uuid.UUID]dbgen.ListClaimedDeliveriesRow
 }
 
 // NewSender returns a Sender. dev is as in New.
 func NewSender(pool *db.Pool, keyring *crypto.Keyring, dev bool) *Sender {
 	return &Sender{
 		pool: pool, keyring: keyring, dev: dev,
+		ended: make(chan struct{}, 1), running: map[uuid.UUID]dbgen.ListClaimedDeliveriesRow{},
 		strict: safehttp.NewClient(timeout, false), local: safehttp.NewClient(timeout, true),
 		sent: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "iam_webhook_delivery_total",
@@ -91,28 +105,43 @@ func NewSender(pool *db.Pool, keyring *crypto.Keyring, dev bool) *Sender {
 // Collectors returns the metrics.
 func (s *Sender) Collectors() []prometheus.Collector { return []prometheus.Collector{s.sent} }
 
-// Run sends until ctx is cancelled; a batch that has started finishes.
+// Run sends until ctx is cancelled; attempts that have started finish.
+// Whenever one ends its share goes to the next due delivery, so a receiver
+// that is slow holds up only its own.
 func (s *Sender) Run(ctx context.Context) {
+	defer s.wg.Wait()
 	for ctx.Err() == nil {
-		n, err := s.SendDue(ctx)
-		if err != nil {
+		if _, err := s.start(ctx); err != nil {
 			slog.ErrorContext(ctx, "webhook deliveries not claimed", "err", err)
-		}
-		if n > 0 {
-			continue // each Tenant got a share only: there may be more
 		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(interval):
+		case <-s.ended:
+			time.Sleep(pause)
 		}
 	}
 }
 
-// SendDue claims one batch of due deliveries, tries each once at the same
-// time as the others, and records how it went. No transaction is open while
-// it waits for the receivers. It returns how many it claimed.
-func (s *Sender) SendDue(ctx context.Context) (int, error) {
+// start claims the due deliveries there is room for and starts one attempt
+// at each. No transaction is open while they wait for the receivers. It
+// returns how many it claimed.
+func (s *Sender) start(ctx context.Context) (int, error) {
 	ctx = context.WithoutCancel(ctx)
+	in := dbgen.ClaimWebhookDeliveriesParams{
+		PerTenant: perTenant, PerEndpoint: perEndpoint, LeaseSeconds: lease.Seconds(),
+		BusyTenants: []uuid.UUID{}, BusyEndpoints: []uuid.UUID{},
+	}
+	s.mu.Lock()
+	for _, r := range s.running {
+		in.BusyTenants = append(in.BusyTenants, r.TenantID)
+		in.BusyEndpoints = append(in.BusyEndpoints, r.EndpointID)
+	}
+	s.mu.Unlock()
+	in.BatchSize = int32(maxRunning - len(in.BusyTenants)) // #nosec G115 -- at most maxRunning
+	if in.BatchSize <= 0 {
+		return 0, nil
+	}
 	var claimed []uuid.UUID
 	var rows []dbgen.ListClaimedDeliveriesRow
 	dctx, cancel := context.WithTimeout(ctx, dbTimeout)
@@ -120,43 +149,53 @@ func (s *Sender) SendDue(ctx context.Context) (int, error) {
 	if err := s.pool.InPlatformTx(dctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		var err error
-		if claimed, err = q.ClaimWebhookDeliveries(dctx, dbgen.ClaimWebhookDeliveriesParams{
-			BatchSize: batchSize, PerTenant: perTenant, PerEndpoint: perEndpoint, LeaseSeconds: lease.Seconds(),
-		}); err != nil || len(claimed) == 0 {
+		if claimed, err = q.ClaimWebhookDeliveries(dctx, in); err != nil || len(claimed) == 0 {
 			return err
 		}
-		if rows, err = q.ListClaimedDeliveries(dctx, claimed); err != nil || len(rows) == len(claimed) {
+		if rows, err = q.ListClaimedDeliveries(dctx, claimed); err != nil {
 			return err
 		}
-		orphans := map[uuid.UUID]bool{}
-		for _, id := range claimed {
-			orphans[id] = true
-		}
-		for _, r := range rows {
-			delete(orphans, r.ID)
-		}
-		ids := make([]uuid.UUID, 0, len(orphans))
-		for id := range orphans {
-			ids = append(ids, id)
-		}
-		return q.DropWebhookDeliveries(dctx, ids)
+		return q.DropWebhookDeliveries(dctx, orphans(claimed, rows))
 	}); err != nil {
 		return 0, fmt.Errorf("webhooks: claim: %w", err)
 	}
-	var wg sync.WaitGroup
+	s.mu.Lock()
 	for _, r := range rows {
-		wg.Go(func() { s.attempt(ctx, r) })
+		s.running[r.ID] = r
 	}
-	wg.Wait()
+	s.mu.Unlock()
+	for _, r := range rows {
+		s.wg.Go(func() {
+			defer s.finished(r.ID)
+			s.attempt(ctx, r)
+		})
+	}
 	return len(claimed), nil
+}
+
+func (s *Sender) finished(id uuid.UUID) {
+	s.mu.Lock()
+	delete(s.running, id)
+	s.mu.Unlock()
+	select {
+	case s.ended <- struct{}{}:
+	default: // Run knows already
+	}
+}
+
+// orphans are the claimed deliveries whose endpoint is gone: they have no row.
+func orphans(claimed []uuid.UUID, rows []dbgen.ListClaimedDeliveriesRow) []uuid.UUID {
+	return slices.DeleteFunc(slices.Clone(claimed), func(id uuid.UUID) bool {
+		return slices.ContainsFunc(rows, func(r dbgen.ListClaimedDeliveriesRow) bool { return r.ID == id })
+	})
 }
 
 // attempt sends one delivery once and records the outcome. If that fails
 // the lease runs out and it is sent again: the receiver deduplicates.
 func (s *Sender) attempt(ctx context.Context, r dbgen.ListClaimedDeliveriesRow) {
-	out := dbgen.RecordWebhookAttemptParams{ID: r.ID, Attempt: r.Attempt, Status: string(Delivered)}
+	out := dbgen.RecordWebhookAttemptParams{ID: r.ID, Attempt: r.Attempt, QueuedAt: r.QueuedAt, Status: string(Delivered)}
 	result := "delivered"
-	code, problem := 0, errDisabled
+	code, problem := 0, whyDisabled
 	if r.Enabled {
 		code, problem = s.post(ctx, r)
 	}
@@ -182,7 +221,7 @@ func (s *Sender) attempt(ctx context.Context, r dbgen.ListClaimedDeliveriesRow) 
 		slog.ErrorContext(ctx, "webhook attempt not recorded; it will be sent again", "delivery_id", r.ID, "err", err)
 		return
 	}
-	if n == 1 { // else its endpoint was deleted meanwhile
+	if n == 1 { // else its endpoint was deleted, or its lease ran out
 		s.sent.WithLabelValues(result).Inc()
 	}
 }
@@ -191,11 +230,12 @@ func (s *Sender) attempt(ctx context.Context, r dbgen.ListClaimedDeliveriesRow) 
 // error itself could tell what a name resolves to, or which ports answer,
 // inside the IAM's network.
 const (
-	errDisabled = "the endpoint was disabled"
-	errSecret   = "the signing secret could not be read"
-	errAddress  = "the host does not resolve to a public address"
-	errTimeout  = "the endpoint did not answer in time"
-	errConnect  = "the connection failed"
+	whyDisabled = "the endpoint was disabled"
+	whySecret   = "the signing secret could not be read"
+	whyEvent    = "the event could not be read"
+	whyAddress  = "the host does not resolve to a public address"
+	whyTimeout  = "the endpoint did not answer in time"
+	whyConnect  = "the connection failed"
 )
 
 // post sends one signed request. It returns the HTTP status (0: no answer)
@@ -204,16 +244,16 @@ func (s *Sender) post(ctx context.Context, r dbgen.ListClaimedDeliveriesRow) (in
 	secret, err := s.keyring.Open(r.SecretEnc, int(r.KeyVersion), secretAAD(r.EndpointID))
 	if err != nil {
 		slog.ErrorContext(ctx, "webhook secret not readable", "webhook_id", r.EndpointID, "err", err)
-		return 0, errSecret
+		return 0, whySecret
 	}
 	body, err := envelope(r)
 	if err != nil {
 		slog.ErrorContext(ctx, "webhook event not readable", "event_id", r.EventID, "err", err)
-		return 0, "the event could not be read"
+		return 0, whyEvent
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.Url, bytes.NewReader(body))
 	if err != nil {
-		return 0, errConnect
+		return 0, whyConnect
 	}
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	req.Header.Set("Content-Type", "application/json")
@@ -240,13 +280,14 @@ func (s *Sender) post(ctx context.Context, r dbgen.ListClaimedDeliveriesRow) (in
 
 func explain(err error) string {
 	var failed *url.Error
+	var lookup *net.DNSError
 	switch {
-	case errors.Is(err, safehttp.ErrBlockedAddress), strings.Contains(err.Error(), "no such host"):
-		return errAddress
+	case errors.Is(err, safehttp.ErrBlockedAddress), errors.As(err, &lookup) && lookup.IsNotFound:
+		return whyAddress
 	case errors.As(err, &failed) && failed.Timeout():
-		return errTimeout
+		return whyTimeout
 	}
-	return errConnect
+	return whyConnect
 }
 
 // sign is the X-IAM-Signature of a body sent at timestamp ts.

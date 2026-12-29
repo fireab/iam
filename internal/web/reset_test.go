@@ -142,7 +142,7 @@ func TestPasswordReset(t *testing.T) {
 			"request audited": `SELECT count(*) = 1 FROM audit_events WHERE action = 'password.reset_requested' AND subject_account_id = $1`,
 			"wrong audited":   `SELECT count(*) = 2 FROM audit_events WHERE action = 'password.reset_failed' AND subject_account_id IS NULL AND $1::uuid IS NOT NULL`,
 			"change audited":  `SELECT count(*) = 1 FROM audit_events WHERE action = 'credential.changed' AND subject_account_id = $1 AND details->>'reset' = 'true'`,
-			"webhook event":   `SELECT count(*) > 0 FROM outbox_events WHERE type = 'credential.changed' AND payload->>'account_id' = $1::text`,
+			"outbox event":    `SELECT count(*) > 0 FROM outbox_events WHERE type = 'credential.changed' AND payload->>'account_id' = $1::text`,
 			"notice":          `SELECT count(*) = 1 FROM outbox_events WHERE type = 'account.security_notice' AND payload->>'notice' = 'password_reset' AND payload->>'account_id' = $1::text`,
 			"no address":      `SELECT count(*) = 0 FROM audit_events WHERE strpos(details::text, 'ana@') > 0 AND $1::uuid IS NOT NULL`,
 		} {

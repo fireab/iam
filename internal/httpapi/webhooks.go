@@ -46,7 +46,7 @@ func (s *Server) CreateWebhook(ctx context.Context, r apigen.CreateWebhookReques
 	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
 		e, secret, err := s.Webhooks.Create(ctx, tx, by.TenantID, in, clientActor(by.ID))
 		if err != nil {
-			return webhookError(err, in)
+			return webhookError(err)
 		}
 		w := webhook(e)
 		out = apigen.WebhookCreated{
@@ -71,7 +71,7 @@ func (s *Server) GetWebhook(ctx context.Context, r apigen.GetWebhookRequestObjec
 	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
 		e, err := webhooks.Get(ctx, tx, by.TenantID, id)
 		out = webhook(e)
-		return webhookError(err, webhooks.Settings{})
+		return webhookError(err)
 	}); err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ func (s *Server) UpdateWebhook(ctx context.Context, r apigen.UpdateWebhookReques
 	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
 		e, err := webhooks.Lock(ctx, tx, by.TenantID, id)
 		if err != nil {
-			return webhookError(err, webhooks.Settings{})
+			return webhookError(err)
 		}
 		if err := checkTag(r.Params.IfMatch, etag(e.Version)); err != nil {
 			return err
@@ -105,7 +105,7 @@ func (s *Server) UpdateWebhook(ctx context.Context, r apigen.UpdateWebhookReques
 		}
 		e, err = s.Webhooks.Update(ctx, tx, by.TenantID, e, in, clientActor(by.ID))
 		out = webhook(e)
-		return webhookError(err, in)
+		return webhookError(err)
 	}); err != nil {
 		return nil, err
 	}
@@ -121,7 +121,7 @@ func (s *Server) DeleteWebhook(ctx context.Context, r apigen.DeleteWebhookReques
 	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
 		e, err := webhooks.Lock(ctx, tx, by.TenantID, id)
 		if err != nil {
-			return webhookError(err, webhooks.Settings{})
+			return webhookError(err)
 		}
 		return webhooks.Delete(ctx, tx, by.TenantID, e, clientActor(by.ID))
 	}); err != nil {
@@ -140,7 +140,7 @@ func (s *Server) TestWebhook(ctx context.Context, r apigen.TestWebhookRequestObj
 	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
 		var err error
 		out, err = webhooks.Test(ctx, tx, by.TenantID, id, clientActor(by.ID))
-		return webhookError(err, webhooks.Settings{})
+		return webhookError(err)
 	}); err != nil {
 		return nil, err
 	}
@@ -167,7 +167,7 @@ func (s *Server) ListWebhookDeliveries(ctx context.Context, r apigen.ListWebhook
 	var rows []webhooks.Delivery
 	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
 		if _, err := webhooks.Get(ctx, tx, by.TenantID, id); err != nil {
-			return webhookError(err, webhooks.Settings{})
+			return webhookError(err)
 		}
 		var err error
 		rows, err = webhooks.ListDeliveries(ctx, tx, by.TenantID, id, before, status, int32(limit)+1) // #nosec G115 -- at most maxLimit
@@ -193,7 +193,7 @@ func (s *Server) ReplayWebhookDelivery(ctx context.Context, r apigen.ReplayWebho
 	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
 		var err error
 		out, err = webhooks.Replay(ctx, tx, by.TenantID, id, clientActor(by.ID))
-		return webhookError(err, webhooks.Settings{})
+		return webhookError(err)
 	}); err != nil {
 		return nil, err
 	}
@@ -239,23 +239,22 @@ func webhookDelivery(d webhooks.Delivery) apigen.WebhookDelivery {
 	return out
 }
 
-// webhookError answers the module's refusals; in is what the body asked for.
-func webhookError(err error, in webhooks.Settings) error {
+// webhookError answers the module's refusals.
+func webhookError(err error) error {
+	var types *webhooks.EventTypesError
 	switch {
 	case errors.Is(err, webhooks.ErrNotFound):
 		return ErrNotFound
 	case errors.Is(err, webhooks.ErrURL):
 		return &Error{Status: http.StatusUnprocessableEntity, Code: "url_not_allowed", Title: "The IAM does not send to this URL",
 			Errors: []apigen.FieldError{fieldError("/url", "not_allowed", "Must be an https URL of at most 2000 characters to a public address, without user information or fragment")}}
-	case errors.Is(err, webhooks.ErrEventTypes):
-		if len(in.EventTypes) == 0 {
+	case errors.As(err, &types):
+		if len(types.Unknown) == 0 {
 			return invalid(fieldError("/event_types", "required", "Must have at least one event type"))
 		}
-		var bad []apigen.FieldError
-		for i, t := range in.EventTypes {
-			if !slices.Contains(webhooks.EventTypes, t) {
-				bad = append(bad, fieldError(fmt.Sprintf("/event_types/%d", i), "invalid_value", "Is not an event type a webhook can receive"))
-			}
+		bad := make([]apigen.FieldError, len(types.Unknown))
+		for i, at := range types.Unknown {
+			bad[i] = fieldError(fmt.Sprintf("/event_types/%d", at), "invalid_value", "Is not an event type a webhook can receive")
 		}
 		return invalid(bad...)
 	case errors.Is(err, webhooks.ErrTooMany):

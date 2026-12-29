@@ -636,7 +636,7 @@ CREATE TABLE webhook_deliveries (
   status        text NOT NULL,             -- pending | delivered | failed
   next_attempt_at timestamptz,             -- only while pending; during an attempt, the end of its lease
   last_status_code int,
-  last_error    text,                      -- one of a few fixed texts
+  last_error    text,                      -- one of a few fixed texts, or the status
   created_at    timestamptz NOT NULL DEFAULT now(),
   queued_at     timestamptz NOT NULL DEFAULT now(),  -- the 24 h of retries start here; a replay renews it
   UNIQUE (endpoint_id, event_id)
@@ -755,7 +755,7 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | `sms_usage` | delete days older than 90 days |
 | `outbox_events` processed | delete after 7 days; while a `webhook_deliveries` row refers to it, with that row (a replay needs the payload) |
 | `outbox_events` dead-lettered | delete after 30 days (replay before then) |
-| `webhook_deliveries` | keep 30 days, longer while `pending` |
+| `webhook_deliveries` | keep 30 days after it was last queued, longer while `pending` |
 | `audit_events` | drop monthly partitions older than retention (default 12 months) |
 | Tenants `suspended` > 30 days | purge (F15) |
 | Accounts `pending_deletion` > 14 days | purge, scrub personal data from audit rows |

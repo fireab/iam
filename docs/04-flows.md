@@ -266,7 +266,7 @@ Details (decided in 123ru7v3cj1):
   - `Store.RevokeSession` is the Platform Admin's global revocation of one session.
 
   `POST /members/{mem}/sessions:revoke` calls `RevokeInTenant` through `tenancy.RevokeMemberGrants` (123ru7v3k7f). The Platform Admin endpoints (`POST /accounts/{acc}:revoke-sessions`, `:disable`, `:reset-mfa`, docs/07) call these in M5.
-- **Same transaction.** Revoking a Grant always revokes its refresh token family. The `grant.revoked`, `logout.backchannel` (docs/03 §8) and `session.revoked` outbox events and the audit records are written in the transaction that revokes. Back-channel logout (F9) and the webhooks consume the outbox. `grant.revoked` carries its Tenant. `session.revoked` carries none, since an IAM Session spans Tenants, so each Tenant learns of a global revocation through the `grant.revoked` events of its own Grants. Each event carries `revoked_reason`:
+- **Same transaction.** Revoking a Grant always revokes its refresh token family. The `grant.revoked`, `logout.backchannel` (docs/03 §8) and `session.revoked` outbox events and the audit records are written in the transaction that revokes. Back-channel logout (F9) and the webhooks consume the outbox. `grant.revoked` carries its Tenant. `session.revoked` carries none, since an IAM Session spans Tenants, so each Tenant learns of a global revocation through the `grant.revoked` events of its own Grants. Each event carries a `reason`, and the rows a `revoked_reason`. `grant.revoked` says `session_ended` instead of the last three, which are about the Account (docs/03 §9):
   - `revoked_by_admin`
   - `membership_suspended`
   - `membership_removed`
@@ -275,7 +275,7 @@ Details (decided in 123ru7v3cj1):
   - `mfa_reset`
   - `account_disabled`
 - **Code exchanges in flight** (123ru7v3k7f). An exchange holds the enabled Client (123ru7v3k7g) and the active Membership while it creates the Grant, and refuses if a Grant of the session was revoked in the Tenant since it last authenticated. Suspending, removing and `sessions:revoke` lock the Membership, so they either find the new Grant and revoke it, or the exchange fails with `invalid_grant`.
-- **Lock order.** The Client (its row, or for a Platform Client its enablement in the Tenant or, for the Claim Mapping, an advisory lock), the policies (the Tenant Policy's row, which stands for every policy of the Tenant), Membership, Roles, attribute definitions, Grant, refresh tokens, audit chain. A refresh therefore locks its Grant before the token. Any other order can deadlock with a revocation.
+- **Lock order.** The Client (its row, or for a Platform Client its enablement in the Tenant or, for the Claim Mapping, an advisory lock), the policies (the Tenant Policy's row, which stands for every policy of the Tenant), Membership, Roles, attribute definitions, Grant, refresh tokens, audit chain. A refresh therefore locks its Grant before the token. Any other order can deadlock with a revocation. A webhook endpoint, then its deliveries, are locked before the audit chain and with none of the others.
 - **Triggers:**
   - `Passwords.Set`, `Reset` (F12) and `Change` end the other sessions (`Change` keeps the session making it). The sessions end in the transaction that stores the hash.
   - `mfa.Service.Reset` removes every factor and the recovery codes, and ends the other sessions. The admin-assisted reset of F12 keeps none.
