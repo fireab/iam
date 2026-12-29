@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -457,6 +458,14 @@ func TestInvitationExpiresAndIsResent(t *testing.T) {
 
 	// Three a day by default, also after a day's pause.
 	a.want(t, "POST", path+"/resend", 202, "")
+	limited := httptest.NewRecorder()
+	r := httptest.NewRequest("POST", path+"/resend", http.NoBody)
+	r.Header = bearer(a.manage)
+	r.Header.Set("Idempotency-Key", uuid.NewString())
+	a.h.ServeHTTP(limited, r)
+	if wait, err := strconv.Atoi(limited.Header().Get("Retry-After")); limited.Code != 429 || err != nil || wait < 1 || wait > 24*3600 {
+		t.Errorf("limited = %d, Retry-After %q", limited.Code, limited.Header().Get("Retry-After"))
+	}
 	a.want(t, "POST", path+"/resend", 429, "resend_limit_reached")
 	e.exec(t, `UPDATE invitations SET resends_on = resends_on - 1 WHERE id = $1`, inv)
 	a.want(t, "POST", path+"/resend", 202, "")
@@ -742,6 +751,9 @@ func TestInvitationSuspendedTenant(t *testing.T) {
 	link := e.link(t, "p@example.com")
 	e.exec(t, `UPDATE tenants SET status = 'suspended' WHERE id = $1`, e.tenantID)
 	e.browser(t).closed(t, "suspended tenant", link)
+	if n := e.count(t, `SELECT count(*) FROM audit_events WHERE action = 'invitation.refused'`); n != 0 {
+		t.Error("the link was audited as expired")
+	}
 }
 
 // TestActivateAtOnce: two tabs activating make one password.

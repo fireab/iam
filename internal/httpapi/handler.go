@@ -177,7 +177,7 @@ func AccountFrom(ctx context.Context) (AccountCaller, bool) {
 func (h *handler) authorizeAccount(next http.Handler, w http.ResponseWriter, r *http.Request) {
 	sess, err := h.Session(r)
 	if errors.Is(err, session.ErrNotFound) {
-		h.unauthenticated(w, r, `Bearer realm="iam"`)
+		h.unauthenticated(w, r, "") // a token would not help
 		return
 	}
 	if err != nil {
@@ -197,7 +197,9 @@ func (h *handler) authorizeAccount(next http.Handler, w http.ResponseWriter, r *
 }
 
 func (h *handler) unauthenticated(w http.ResponseWriter, r *http.Request, challenge string) {
-	w.Header().Set("WWW-Authenticate", challenge)
+	if challenge != "" {
+		w.Header().Set("WWW-Authenticate", challenge)
+	}
 	h.writeError(w, r, &Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Title: "Authentication is required"})
 }
 

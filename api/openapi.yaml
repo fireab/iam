@@ -718,6 +718,7 @@ paths:
         Errors of its own:
 
         - `429 resend_limit_reached`: the daily limit of this Invitation is used up.
+          `Retry-After` lasts until the next UTC day.
         - `404 not_found`: also when it was accepted, declined or cancelled.
 
         Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
@@ -5574,7 +5575,8 @@ paths:
 
         Webhook: `membership.created`, with the `account_id`.
 
-        Always the signed-in Account; an ID of another Account answers `404`. No `tenant_id` applies.
+        Always the signed-in Account; an ID of another Account answers `404`, and so does
+        one of a suspended Tenant. No `tenant_id` applies.
 
         Errors of its own:
 
@@ -5633,7 +5635,8 @@ paths:
 
         Webhook: `membership.removed` with reason `declined`, without an `account_id`.
 
-        Always the signed-in Account; an ID of another Account answers `404`. No `tenant_id` applies.
+        Always the signed-in Account; an ID of another Account answers `404`, and so does
+        one of a suspended Tenant. No `tenant_id` applies.
 
         Errors of its own:
 
@@ -6833,8 +6836,8 @@ components:
           minLength: 8
           maxLength: 256
           description: |
-            Required with `temp_password`, refused with another method. The person must
-            change it at the first sign-in. It is never returned, and it is discarded
+            Required with `temp_password`, refused with another method. The person enters
+            it once, on the page of the link, and replaces it there. It is never returned, and it is discarded
             when the Account already exists.
     UserCreated:
       type: object

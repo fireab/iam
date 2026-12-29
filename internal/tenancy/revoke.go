@@ -46,7 +46,7 @@ func SuspendMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID
 // them (roles_unassigned, as client_id/role); no role.unassigned is written.
 // Published as membership.removed. ErrMembershipNotFound if there is none.
 func RemoveMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID, by audit.Actor) (Membership, error) {
-	return removeMember(ctx, tx, tenantID, accountID, RemovedByAdmin, map[string]any{}, by)
+	return removeMember(ctx, tx, tenantID, accountID, removedByAdmin, map[string]any{}, by)
 }
 
 // removeMember is RemoveMember with the reason that goes in the event and
@@ -81,7 +81,7 @@ func removeMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID,
 
 // membershipEnded revokes the Account's Grants in the Tenant, then audits
 // and publishes the Membership change (action) with how many were revoked
-// and the given audit details, and notifies the Account when a Platform Admin did it.
+// and the given audit details (a "reason" goes into the event too), and notifies the Account when a Platform Admin did it.
 func membershipEnded(ctx context.Context, tx pgx.Tx, m Membership, action, reason string, by audit.Actor, details map[string]any) error {
 	n, err := session.RevokeAccountGrantsInTenant(ctx, tx, m.TenantID, m.AccountID, reason)
 	if err != nil {

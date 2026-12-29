@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/oapi-codegen/nullable"
@@ -161,9 +162,14 @@ func invitationError(err error) error {
 		return &Error{Status: http.StatusConflict, Code: "invitation_expired", Title: "The Invitation is no longer open"}
 	case errors.Is(err, tenancy.ErrResendLimit):
 		return &Error{Status: http.StatusTooManyRequests, Code: "resend_limit_reached", Title: "The Invitation was sent too often today",
-			Detail: "The Tenant Policy limits it (onboarding.resend_limit_per_day)"}
+			Detail: "The Tenant Policy limits it (onboarding.resend_limit_per_day)", RetryAfter: untilTomorrow(time.Now())}
 	}
 	return err
+}
+
+// untilTomorrow is how long the UTC day of now still lasts.
+func untilTomorrow(now time.Time) time.Duration {
+	return now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour).Sub(now)
 }
 
 // pathID reads an ID like inv_<uuid> from the path. One that cannot be an ID

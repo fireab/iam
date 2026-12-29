@@ -205,8 +205,8 @@ Decided in 123ru7v3k7d (`internal/onboarding`):
 
 ## F8. Invitation acceptance
 
-1. The Account receives a link `/invite/{token}` (single use, expires).
-2. If not logged in, they log in, or activate if the Account is new (set password, enroll MFA if Tenant Policy requires it).
+1. The Account receives a link `/invite/{token}` (works until it is answered or expires).
+2. If not logged in, they log in, or activate if the Account is new (set password; MFA, if the Tenant Policy requires it, is enrolled at the first sign-in).
 3. The page shows the Tenant name, the inviter and the Roles. The user accepts or declines.
 4. Accept: Membership `pending → active`, audit, `membership.created` webhook. Decline: Membership deleted, `membership.removed` (reason `declined`).
 5. Platform Admin direct assignments (ADR 0005) skip this step: the Membership is `active` immediately, with notifications sent to the Tenant's admins and to the Account.
@@ -216,7 +216,7 @@ Decided in 123ru7v3k7e (`internal/web/invite.go`, `internal/onboarding`, `intern
 - **Opening the link changes nothing**, since mail scanners open links too. Activating, signing in and answering are form posts. The link works until the Invitation is answered, so a person can come back to it.
 - **A new Account** sets its password on the link's page. The link proves the Identifier, which becomes verified, and the Account becomes `active` (`account.activated`). With `temp_password` the temporary password is asked for too, and must be replaced by another one. It is asked for only by the Invitation it came with: another Tenant's Invitation cannot know it. It never signs in by itself, because the Account is `pending` until then; Step-up also asks for a new password (rule 6) should `must_change` ever be set on an active Account.
 - **MFA** is enrolled by Step-up (F2) when the person first signs in to the Tenant, before any token is issued, not on the link's page. Accepting gives no session in a Tenant and no token, so nothing is reachable without the second factor. The page says that it will be asked for.
-- **An existing Account** signs in on the link's page with its password. A browser signed in to another Account is told so, and can switch.
+- **An existing Account** signs in on the link's page with its password. Someone who uses only a passkey signs in to an application first and opens the link again. A browser signed in to another Account is told so, and can switch.
 - **Who can answer:** only the invited Account, signed in, with the invited Identifier verified. The one exception is that a new person may decline with the link alone, so nobody has to make an Account to say no.
 - **Declining or cancelling deletes the Membership, and the Invitation with it.** The audit log keeps what happened. `membership.removed` has a `reason` (`declined`, `invitation_cancelled`, or `removed` for a Member), and no `account_id` if the Membership was `pending`. `membership.created` is the first event that names the Account.
 - **One answer for every link that does not work** (used, replaced, cancelled, expired, a suspended Tenant, a disabled Account, or made up): `410` and the same page. Opening an expired one is audited in the Tenant (`invitation.refused`), at most once an hour per Invitation.

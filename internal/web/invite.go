@@ -78,7 +78,7 @@ func (l *Login) openInvite(w http.ResponseWriter, r *http.Request) (inviteView, 
 	case errors.Is(err, tenancy.ErrInvitationClosed):
 		// Once an hour, so opening it again and again does not fill the log.
 		if l.cfg.Limits.Limiter.Allow(ctx, redis.RateLimitIdentifier, "audit", "invitation:"+inv.ID.String(), ratelimit.Rule{Limit: 1, Window: time.Hour}).Allowed {
-			if err := l.cfg.Invitations.RecordExpired(ctx, inv.TenantID, inv.ID, requestActor(r)); err != nil {
+			if err := l.cfg.Invitations.RecordExpiredLink(ctx, inv.TenantID, inv.ID, requestActor(r)); err != nil {
 				slog.ErrorContext(ctx, "record expired invitation", "err", err)
 			}
 		}
@@ -218,17 +218,14 @@ func (l *Login) inviteActivateSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	lim := l.cfg.Limits
-	subject := l.pseudonym(v.inv.Identifier)
-	if v.inv.AsksTemporary {
-		if d := lim.Limiter.Attempt(ctx, subject, lim.Failures); !d.Allowed {
-			l.tooMany(w, v.lc, d.RetryAfter)
-			return
-		}
+	if v.inv.AsksTemporary && !l.passwordAttempt(w, r, v.lc, v.inv.Identifier, "") {
+		return
 	}
 	err := l.cfg.Invitations.Activate(ctx, v.inv, password, r.PostFormValue("temporary_password"), v.actor())
-	if v.inv.AsksTemporary && !errors.Is(err, identity.ErrWrongPassword) {
-		lim.Limiter.Succeeded(ctx, subject)
+	// Only what comes after the check of the temporary password clears the
+	// count of wrong ones; a new password that is too short comes before it.
+	if v.inv.AsksTemporary && (err == nil || errors.Is(err, identity.ErrPasswordReused) || errors.Is(err, identity.ErrPasswordBreached)) {
+		l.cfg.Limits.Limiter.Succeeded(ctx, l.pseudonym(v.inv.Identifier))
 	}
 	switch {
 	case err == nil:

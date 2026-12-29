@@ -461,6 +461,27 @@ type passwordCheck struct {
 	auth    primaryAuth
 }
 
+// passwordAttempt applies the back-off and lock per Identifier, checked and
+// counted in one step before any lookup or hash (docs/08 §5); the same for
+// known and unknown addresses. A success clears the count. If the attempt is
+// refused it writes the page and returns false.
+func (l *Login) passwordAttempt(w http.ResponseWriter, r *http.Request, lc *i18n.Localizer, identifier, clientID string) bool {
+	ctx := r.Context()
+	lim := l.cfg.Limits
+	subject := l.pseudonym(identifier)
+	d := lim.Limiter.Attempt(ctx, subject, lim.Failures)
+	if d.Allowed {
+		return true
+	}
+	// One audit record per Identifier and lock period, so refusals cannot be
+	// turned into a stream of writes.
+	if lim.Limiter.Allow(ctx, redis.RateLimitIdentifier, "audit", subject, ratelimit.Rule{Limit: 1, Window: lim.Failures.LockFor}).Allowed {
+		l.recordFailure(ctx, requestActor(r), nil, clientID, "rate_limited")
+	}
+	l.tooMany(w, lc, d.RetryAfter)
+	return false
+}
+
 // checkPassword checks the form's password for an Identifier. Unknown
 // addresses, inactive Accounts and wrong passwords cost the same (one hash)
 // and are told apart nowhere; every failure writes the same audit and outbox
@@ -473,18 +494,7 @@ func (l *Login) checkPassword(w http.ResponseWriter, r *http.Request, lc *i18n.L
 	password := r.PostFormValue("password")
 	actor := requestActor(r)
 
-	// Back-off and lock per Identifier, checked and counted in one step
-	// before any lookup or hash (docs/08 §5); the same for known and
-	// unknown addresses. A success clears the count.
-	lim := l.cfg.Limits
-	subject := l.pseudonym(identifier)
-	if d := lim.Limiter.Attempt(ctx, subject, lim.Failures); !d.Allowed {
-		// One audit record per Identifier and lock period, so refusals
-		// cannot be turned into a stream of writes.
-		if lim.Limiter.Allow(ctx, redis.RateLimitIdentifier, "audit", subject, ratelimit.Rule{Limit: 1, Window: lim.Failures.LockFor}).Allowed {
-			l.recordFailure(ctx, actor, nil, clientID, "rate_limited")
-		}
-		l.tooMany(w, lc, d.RetryAfter)
+	if !l.passwordAttempt(w, r, lc, identifier, clientID) {
 		return c, true
 	}
 
@@ -530,7 +540,7 @@ func (l *Login) checkPassword(w http.ResponseWriter, r *http.Request, lc *i18n.L
 		l.recordFailure(ctx, actor, account, clientID, "bad_credentials")
 		return c, false
 	}
-	lim.Limiter.Succeeded(ctx, subject)
+	l.cfg.Limits.Limiter.Succeeded(ctx, l.pseudonym(identifier))
 	c.ok, c.account = true, acc.ID
 	c.auth = primaryAuth{kind: kind, amr: token.AMRPassword, hold: func(tx pgx.Tx) error {
 		return l.cfg.Passwords.Unchanged(ctx, tx, acc.ID, setAt)

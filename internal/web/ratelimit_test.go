@@ -172,3 +172,30 @@ func TestLoginWorksWithRedisDown(t *testing.T) {
 		t.Error("iam_rate_limit_unavailable_total did not increase")
 	}
 }
+
+// TestTemporaryPasswordLock: guesses at the temporary password of an
+// Invitation are counted, and nothing but the right one clears the count.
+func TestTemporaryPasswordLock(t *testing.T) {
+	e := newEnv(t, fastArgon2, envLimits{
+		provider: oidcprovider.RateLimits{TokenIP: roomy, TokenClient: roomy, AuthorizeIP: roomy, RevokeIP: roomy},
+		login: web.LoginLimits{PerIP: roomy, Failures: ratelimit.FailurePolicy{
+			Window: 15 * time.Minute, BackoffAfter: 3, BackoffBase: time.Second, BackoffMax: time.Minute,
+			LockAfter: 3, LockFor: 15 * time.Minute,
+		}},
+	})
+	a := e.inviteAPI(t, e.tenantID)
+	a.create(t, byEmail("temp@example.com", withTemp))
+	link := e.link(t, "temp@example.com")
+	b := e.browser(t)
+	for i, form := range []url.Values{passwords("a wrong one", ownPassword), passwords("a wrong one", "short"), passwords("a wrong one", ownPassword)} {
+		if r := b.invite(t, link, "/activate", form); r.status != http.StatusUnprocessableEntity {
+			t.Fatalf("guess %d = %d", i+1, r.status)
+		}
+	}
+	if r := b.invite(t, link, "/activate", passwords(tempPassword, ownPassword)); r.status != http.StatusTooManyRequests {
+		t.Errorf("after three guesses = %d, want 429", r.status)
+	}
+	if n := e.count(t, `SELECT count(*) FROM audit_events WHERE action = 'login.failed' AND details->>'reason' = 'rate_limited'`); n != 1 {
+		t.Errorf("%d audit events of the lock, want 1", n)
+	}
+}

@@ -27,9 +27,9 @@ var (
 
 // Reasons in the membership.removed event.
 const (
-	RemovedByAdmin        = "removed"
-	RemovedDeclined       = "declined"
-	RemovedInviteCanceled = "invitation_cancelled"
+	removedByAdmin             = "removed"
+	removedDeclined            = "declined"
+	removedInvitationCancelled = "invitation_cancelled"
 )
 
 // OpenedInvitation is what a link's token leads to.
@@ -57,8 +57,8 @@ type RoleRef struct {
 }
 
 // OpenInvitation finds the Invitation of a link's token in tx, in account
-// scope. ErrInvitationNotFound if no link has it: it was used, replaced or
-// cancelled. For an expired Invitation, or a Tenant that is not active, it
+// scope. ErrInvitationNotFound if it leads nowhere: the link was used, replaced
+// or cancelled, or the Tenant is not active. For an expired Invitation it
 // returns ErrInvitationClosed with the ID and TenantID.
 func OpenInvitation(ctx context.Context, tx pgx.Tx, token string) (OpenedInvitation, error) {
 	q := dbgen.New(tx)
@@ -71,7 +71,10 @@ func OpenInvitation(ctx context.Context, tx pgx.Tx, token string) (OpenedInvitat
 		return OpenedInvitation{}, fmt.Errorf("tenancy: open invitation: %w", err)
 	}
 	inv := OpenedInvitation{ID: r.ID, TenantID: r.TenantID}
-	if r.Status != dbgen.InvitationStatusPending || r.Past || r.MembershipStatus != MembershipPending || r.TenantStatus != dbgen.TenantStatusActive {
+	if r.TenantStatus != dbgen.TenantStatusActive || r.MembershipStatus != MembershipPending {
+		return OpenedInvitation{}, ErrInvitationNotFound
+	}
+	if r.Status != dbgen.InvitationStatusPending || r.Past {
 		return inv, ErrInvitationClosed
 	}
 	inv.TenantName, inv.Inviter, inv.Identifier, inv.Channel = r.TenantName, r.Inviter, r.Identifier, r.Channel
@@ -184,14 +187,14 @@ func DeclineInvitation(ctx context.Context, tx pgx.Tx, tenantID, id, accountID u
 	if accountID == uuid.Nil {
 		return ErrInvitationNotFound
 	}
-	return endInvitation(ctx, tx, tenantID, id, accountID, RemovedDeclined, by)
+	return endInvitation(ctx, tx, tenantID, id, accountID, removedDeclined, by)
 }
 
 // CancelInvitation removes an open or expired Invitation and its pending
 // Membership in tx, scoped to the Tenant. ErrInvitationNotFound if it was
 // answered already.
 func CancelInvitation(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, by audit.Actor) error {
-	err := endInvitation(ctx, tx, tenantID, id, uuid.Nil, RemovedInviteCanceled, by)
+	err := endInvitation(ctx, tx, tenantID, id, uuid.Nil, removedInvitationCancelled, by)
 	if errors.Is(err, ErrInvitationClosed) {
 		return ErrInvitationNotFound
 	}
@@ -326,9 +329,9 @@ func ExpireInvitations(ctx context.Context, tx pgx.Tx) (int, error) {
 	return len(rows), nil
 }
 
-// RecordClosedInvitation audits that the link of an expired Invitation was
+// RecordExpiredLink audits that the link of an expired Invitation was
 // opened, in tx scoped to the Tenant.
-func RecordClosedInvitation(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, by audit.Actor) error {
+func RecordExpiredLink(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, by audit.Actor) error {
 	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
 		TenantID: &tenantID, Action: "invitation.refused", TargetType: "invitation", TargetID: &id,
 		Result: audit.Failure, Details: map[string]any{"reason": "expired"},

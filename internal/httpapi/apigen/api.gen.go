@@ -2843,8 +2843,8 @@ type UserCreate struct {
 	// Tenant defines it (`422 role_ambiguous` otherwise).
 	Roles *[]string `json:"roles,omitempty"`
 
-	// TempPassword Required with `temp_password`, refused with another method. The person must
-	// change it at the first sign-in. It is never returned, and it is discarded
+	// TempPassword Required with `temp_password`, refused with another method. The person enters
+	// it once, on the page of the link, and replaces it there. It is never returned, and it is discarded
 	// when the Account already exists.
 	TempPassword *string `json:"temp_password,omitempty"`
 }

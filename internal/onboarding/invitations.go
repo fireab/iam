@@ -26,10 +26,10 @@ func (s *Service) Open(ctx context.Context, token string) (tenancy.OpenedInvitat
 	return inv, err
 }
 
-// RecordExpired audits that the link of an expired Invitation was opened.
-func (s *Service) RecordExpired(ctx context.Context, tenantID, id uuid.UUID, by audit.Actor) error {
+// RecordExpiredLink audits that the link of an expired Invitation was opened.
+func (s *Service) RecordExpiredLink(ctx context.Context, tenantID, id uuid.UUID, by audit.Actor) error {
 	return s.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		return tenancy.RecordClosedInvitation(ctx, tx, tenantID, id, by)
+		return tenancy.RecordExpiredLink(ctx, tx, tenantID, id, by)
 	})
 }
 

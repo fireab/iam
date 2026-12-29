@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -23,6 +26,8 @@ type Error struct {
 	Detail string // for a developer; never internals or another Tenant's data
 	// Errors are the invalid parts of the request. They never repeat a value.
 	Errors []apigen.FieldError
+	// RetryAfter is sent with a 429, if set.
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string { return "httpapi: " + e.Code }
@@ -74,6 +79,9 @@ func (h *handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.Header().Set("Cache-Control", "no-store")
+	if e.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(e.RetryAfter.Seconds()))))
+	}
 	w.WriteHeader(e.Status)
 	_ = json.NewEncoder(w).Encode(p)
 }
