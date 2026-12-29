@@ -177,6 +177,7 @@ func (e *env) api(t *testing.T) http.Handler {
 	h, err := httpapi.NewHandler(httpapi.Config{Issuer: e.srv.URL, Verify: e.provider.VerifyServiceToken, Operations: ops,
 		Server:      memberAPI{StrictServerInterface: &httpapi.Server{Onboarding: onboarding.New(e.d.Pool, e.passwords, e.contact.Sends)}, pool: e.d.Pool},
 		Idempotency: httpapi.NewIdempotency(e.d.Pool, e.keyring),
+		Session:     e.login.RequestSession, CSRF: e.login.CheckAPICSRF,
 	})
 	if err != nil {
 		t.Fatal(err)

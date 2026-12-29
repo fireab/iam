@@ -86,7 +86,9 @@ func TestJobLockSkipsConcurrentRun(t *testing.T) {
 	// Another worker holds the job's lock: this worker skips the run.
 	held := make(chan struct{})
 	release := make(chan struct{})
+	gone := make(chan struct{})
 	go func() {
+		defer close(gone)
 		_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, $2)`, db.LockNamespace, db.LockJobOutboxPurge); err != nil {
 				return err
@@ -102,6 +104,7 @@ func TestJobLockSkipsConcurrentRun(t *testing.T) {
 		t.Fatalf("job ran while another worker held its lock")
 	}
 	close(release)
+	<-gone
 
 	// Once released, it runs.
 	runJob(ctx, d.Pool, job)

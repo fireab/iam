@@ -12,12 +12,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/fireab/iam/internal/onboarding"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/telemetry"
 )
@@ -53,7 +55,8 @@ type Deps struct {
 	// OIDC serves discovery and the protocol endpoints (/.well-known/,
 	// /oauth/, /oidc/); nil leaves them unmounted.
 	OIDC http.Handler
-	// Login serves the login UI (/login, /login/*); nil leaves it unmounted.
+	// Login serves the login UI (/login, /login/*) and the links of
+	// Invitations (/invite/*); nil leaves it unmounted.
 	Login http.Handler
 	// API serves the Management API (/api/v1/); nil leaves it unmounted.
 	API http.Handler
@@ -174,6 +177,7 @@ func NewHandler(deps Deps) http.Handler {
 	if deps.Login != nil {
 		mux.Handle("/login", deps.Login)
 		mux.Handle("/login/", deps.Login)
+		mux.Handle(onboarding.InvitePath, deps.Login)
 	}
 	if deps.API != nil {
 		mux.Handle("/api/v1/", deps.API)
@@ -188,8 +192,9 @@ func NewHandler(deps Deps) http.Handler {
 		// trace and only link to theirs, so callers cannot force sampling.
 		otelhttp.WithPublicEndpointFn(func(*http.Request) bool { return true }),
 		// Health probes every few seconds would drown real traces.
+		// The path of an Invitation's link is a secret, and traces record paths.
 		otelhttp.WithFilter(func(r *http.Request) bool {
-			return r.URL.Path != LivenessPath && r.URL.Path != ReadinessPath
+			return r.URL.Path != LivenessPath && r.URL.Path != ReadinessPath && !strings.HasPrefix(r.URL.Path, onboarding.InvitePath)
 		}),
 	)
 }

@@ -5,14 +5,19 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/db"
+	"github.com/fireab/iam/internal/ratelimit"
+	"github.com/fireab/iam/internal/session"
 )
 
 // Config builds the Management API.
@@ -26,6 +31,11 @@ type Config struct {
 	Operations Operations
 	// Server implements the operations that are served.
 	Server apigen.StrictServerInterface
+	// Session returns the browser's IAM Session for the /me operations
+	// (session.ErrNotFound: 401), and CSRF checks a write's origin and token.
+	// Without them no /me operation can be served.
+	Session func(*http.Request) (session.Session, error)
+	CSRF    func(r *http.Request, sessionID uuid.UUID) bool
 	// Idempotency keeps the answers of POSTs; required once one is served.
 	Idempotency *Idempotency
 }
@@ -46,6 +56,9 @@ func NewHandler(c Config) (http.Handler, error) {
 	for name, op := range c.Operations {
 		if op.Served && c.Server == nil {
 			return nil, errors.New("httpapi: nothing implements " + name)
+		}
+		if op.Served && op.forAccount() && (c.Session == nil || c.CSRF == nil) {
+			return nil, errors.New("httpapi: no session check for " + name)
 		}
 		if op.Served && c.Idempotency == nil && strings.HasPrefix(name, http.MethodPost) {
 			return nil, errors.New("httpapi: no idempotency key store for " + name)
@@ -117,8 +130,12 @@ func (h *handler) authorize(next http.Handler) http.Handler {
 			h.notFound(w, r)
 			return
 		}
+		if op.forAccount() {
+			h.authorizeAccount(next, w, r)
+			return
+		}
 		raw := bearerToken(r)
-		if raw == "" || len(op.Scopes) == 0 {
+		if raw == "" {
 			h.unauthenticated(w, r, `Bearer realm="iam"`)
 			return
 		}
@@ -139,6 +156,44 @@ func (h *handler) authorize(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, caller)))
 	})
+}
+
+type accountKey struct{}
+
+// AccountCaller is the signed-in Account that calls a /me operation.
+type AccountCaller struct {
+	AccountID uuid.UUID
+	Actor     audit.Actor
+}
+
+// AccountFrom is the caller of an authorized /me request.
+func AccountFrom(ctx context.Context) (AccountCaller, bool) {
+	c, ok := ctx.Value(accountKey{}).(AccountCaller)
+	return c, ok
+}
+
+// authorizeAccount guards a /me operation: the IAM Session cookie, and for a
+// write the CSRF token. A bearer token counts for nothing here.
+func (h *handler) authorizeAccount(next http.Handler, w http.ResponseWriter, r *http.Request) {
+	sess, err := h.Session(r)
+	if errors.Is(err, session.ErrNotFound) {
+		h.unauthenticated(w, r, `Bearer realm="iam"`)
+		return
+	}
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	if r.Method != http.MethodGet && !h.CSRF(r, sess.ID) {
+		h.writeError(w, r, &Error{Status: http.StatusForbidden, Code: "csrf_invalid", Title: "The CSRF token is missing or wrong",
+			Detail: "Send the page's token in X-CSRF-Token, from a page of the IAM"})
+		return
+	}
+	by := audit.Actor{Type: audit.ActorAccount, ID: &sess.AccountID, UserAgent: r.UserAgent()}
+	if ip, err := netip.ParseAddr(ratelimit.PeerIP(r)); err == nil {
+		by.IP = &ip
+	}
+	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), accountKey{}, AccountCaller{AccountID: sess.AccountID, Actor: by})))
 }
 
 func (h *handler) unauthenticated(w http.ResponseWriter, r *http.Request, challenge string) {

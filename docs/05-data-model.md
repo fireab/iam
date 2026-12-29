@@ -252,9 +252,13 @@ CREATE TABLE invitations (
   expires_at     timestamptz NOT NULL,
   last_sent_at   timestamptz,
   invited_by     uuid,                     -- Account or Client
+  resends        int NOT NULL DEFAULT 0,   -- on resends_on (00029), against onboarding.resend_limit_per_day
+  resends_on     date,                     -- UTC
   created_at     timestamptz NOT NULL DEFAULT now()
 );
 -- One open Invitation per Membership: UNIQUE (membership_id) WHERE status = 'pending'.
+-- Declining or cancelling deletes the Membership and so this row: 'declined' and
+-- 'revoked' are not stored, the audit log has them. Accepting clears token_hash.
 ```
 
 ### 2.3 Clients, Roles, Permissions, Claims

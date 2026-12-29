@@ -698,6 +698,8 @@ type Invitation struct {
 	LastSentAt       pgtype.Timestamptz
 	InvitedBy        uuid.NullUUID
 	CreatedAt        pgtype.Timestamptz
+	Resends          int32
+	ResendsOn        pgtype.Date
 }
 
 type LastUsedTenant struct {

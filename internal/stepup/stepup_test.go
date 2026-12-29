@@ -261,6 +261,8 @@ func TestEvaluate(t *testing.T) {
 		{"6: password shorter than the minimum", with(func(in *stepup.Input) {
 			in.Policy.Password.MinLength = ptr(20)
 		}), &stepup.Step{Kind: stepup.ChangePassword, MinLength: 20, Supported: true}},
+		{"6: a temporary password", with(func(in *stepup.Input) { in.MustChangePassword = true }),
+			&stepup.Step{Kind: stepup.ChangePassword, MinLength: 10, Supported: true}},
 		{"6: no password, nothing to change", with(func(in *stepup.Input) {
 			in.Policy.Password.MinLength, in.PasswordLength = ptr(20), 0
 		}), nil},

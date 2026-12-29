@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/events"
@@ -104,27 +105,42 @@ func AddMember(ctx context.Context, tx pgx.Tx, in NewMembership, by audit.Actor)
 	if err != nil {
 		return Membership{}, err
 	}
-	action, payload := "membership.created", map[string]any{"membership_id": m.ID, "account_id": m.AccountID, "status": m.Status}
-	if m.Status == MembershipPending {
-		// Without the Account: the same one twice would tell the Tenant that
-		// it existed before (docs/07 §3).
-		action = "membership.invited"
-		delete(payload, "account_id")
+	if m.Status != MembershipPending {
+		return m, membershipCreated(ctx, tx, m, map[string]any{}, by)
 	}
-	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
-		TenantID: &m.TenantID, Action: action, TargetType: "membership", TargetID: &m.ID,
-		SubjectAccountID: &m.AccountID, Result: audit.Success,
-		Details: map[string]any{
-			"status": string(m.Status), "added_via": string(m.AddedVia),
-			"attributes": slices.Sorted(maps.Keys(m.Attributes)), // the keys only
-		},
-	}); err != nil {
+	if _, err := audit.AppendBy(ctx, tx, by, membershipAudit(m, "membership.invited", map[string]any{})); err != nil {
 		return Membership{}, fmt.Errorf("tenancy: %w", err)
 	}
-	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &m.TenantID, Type: action, Payload: payload}); err != nil {
+	// Without the Account: the same one twice would tell the Tenant that it
+	// existed before (docs/07 §3).
+	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &m.TenantID, Type: "membership.invited",
+		Payload: map[string]any{"membership_id": m.ID, "status": m.Status}}); err != nil {
 		return Membership{}, fmt.Errorf("tenancy: %w", err)
 	}
 	return m, nil
+}
+
+// membershipCreated audits and publishes membership.created: the Account is
+// a Member now, added directly or by accepting an Invitation.
+func membershipCreated(ctx context.Context, tx pgx.Tx, m Membership, details map[string]any, by audit.Actor) error {
+	if _, err := audit.AppendBy(ctx, tx, by, membershipAudit(m, "membership.created", details)); err != nil {
+		return fmt.Errorf("tenancy: %w", err)
+	}
+	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &m.TenantID, Type: "membership.created",
+		Payload: map[string]any{"membership_id": m.ID, "account_id": m.AccountID, "status": m.Status}}); err != nil {
+		return fmt.Errorf("tenancy: %w", err)
+	}
+	return nil
+}
+
+// membershipAudit is the audit event of a new Membership, with details added.
+func membershipAudit(m Membership, action string, details map[string]any) audit.Event {
+	details["status"], details["added_via"] = string(m.Status), string(m.AddedVia)
+	details["attributes"] = slices.Sorted(maps.Keys(m.Attributes)) // the keys only
+	return audit.Event{
+		TenantID: &m.TenantID, Action: action, TargetType: "membership", TargetID: &m.ID,
+		SubjectAccountID: &m.AccountID, Result: audit.Success, Details: details,
+	}
 }
 
 // GetMembership returns the Account's Membership in the Tenant. Under
@@ -230,6 +246,16 @@ func nullUUID(id *uuid.UUID) uuid.NullUUID {
 		return uuid.NullUUID{}
 	}
 	return uuid.NullUUID{UUID: *id, Valid: true}
+}
+
+// optional is NULL for uuid.Nil.
+func optional(id uuid.UUID) uuid.NullUUID { return uuid.NullUUID{UUID: id, Valid: id != uuid.Nil} }
+
+func nullBool(b *bool) pgtype.Bool {
+	if b == nil {
+		return pgtype.Bool{}
+	}
+	return pgtype.Bool{Bool: *b, Valid: true}
 }
 
 // ActiveTenants are the active Tenants an Account is an active Member of,

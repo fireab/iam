@@ -112,6 +112,18 @@ var texts = map[string]string{ // #nosec G101 -- message IDs, not credentials
 	"reset_done":         "login.reset.done",
 	"reset_done_return":  "login.reset.done_return",
 	"reset_back":         "login.reset.back",
+	"invite_title":       "invite.title",
+	"invite_roles":       "invite.roles",
+	"invite_accept":      "invite.accept",
+	"invite_decline":     "invite.decline",
+	"invite_sign_in":     "invite.sign_in",
+	"invite_activate":    "invite.activate",
+	"invite_temporary":   "invite.temporary",
+	"invite_submit":      "invite.submit",
+	"invite_declined":    "invite.declined",
+	"invite_app":         "invite.app",
+	"invite_factor":      "invite.factor",
+	"newpw_choose":       "invite.password",
 }
 
 // translate returns the template strings in the localizer's language.

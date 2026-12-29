@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 
+	"github.com/google/uuid"
+
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/oidcprovider"
@@ -17,9 +19,9 @@ type Server struct {
 	Onboarding *onboarding.Service
 }
 
-// actor is the caller in audit events.
-func actor(c oidcprovider.ServiceCaller) audit.Actor {
-	return audit.Actor{Type: audit.ActorServiceClient, ID: &c.ID}
+// clientActor is the Service Client in audit events.
+func clientActor(id uuid.UUID) audit.Actor {
+	return audit.Actor{Type: audit.ActorServiceClient, ID: &id}
 }
 
 // caller is CallerFrom for a handler: authorize has put it there.

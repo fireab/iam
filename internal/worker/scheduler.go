@@ -11,6 +11,7 @@ import (
 
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
+	"github.com/fireab/iam/internal/tenancy"
 )
 
 // Job is a scheduled task. Every run takes a transaction-scoped advisory lock
@@ -115,6 +116,15 @@ func defaultJobs() []Job {
 			Name: "idempotency_purge", LockKey: db.LockJobIdempotency, Interval: time.Hour,
 			Run: func(ctx context.Context, tx pgx.Tx) error {
 				_, err := dbgen.New(tx).PurgeIdempotencyKeys(ctx)
+				return err
+			},
+		},
+		{
+			// The link stops working on time without it; this is for the
+			// audit log and the Tenant's list (docs/04 F8).
+			Name: "invitation_expiry", LockKey: db.LockJobInvitations, Interval: 15 * time.Minute,
+			Run: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tenancy.ExpireInvitations(ctx, tx)
 				return err
 			},
 		},

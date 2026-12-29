@@ -1844,7 +1844,7 @@ type Invitation struct {
 	// CreatedAt When it was created.
 	CreatedAt time.Time `json:"created_at"`
 
-	// ExpiresAt When the link or code stops working.
+	// ExpiresAt When the link stops working.
 	ExpiresAt time.Time `json:"expires_at"`
 
 	// Id An Invitation.
@@ -1856,8 +1856,8 @@ type Invitation struct {
 	// email address in lower case, a phone number in E.164 form.
 	Identifier Identifier `json:"identifier"`
 
-	// LastSentAt When the last message was sent.
-	LastSentAt time.Time `json:"last_sent_at"`
+	// LastSentAt When the last message was sent; `null` until the first one is.
+	LastSentAt nullable.Nullable[time.Time] `json:"last_sent_at"`
 
 	// MembershipId A Membership (a Member of this Tenant).
 	//

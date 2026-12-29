@@ -30,6 +30,7 @@ import (
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/oidcprovider"
+	"github.com/fireab/iam/internal/onboarding"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/ratelimit"
@@ -103,6 +104,9 @@ type LoginConfig struct {
 	Contact *contact.Service
 	// Recovery resets forgotten passwords; nil offers no reset.
 	Recovery *recovery.Service
+	// Invitations opens and answers the Invitations of links; nil serves
+	// no links.
+	Invitations *onboarding.Service
 	// PhoneRegion is the country (ISO 3166-1 alpha-2) of phone numbers
 	// typed without a country code.
 	PhoneRegion string
@@ -142,7 +146,7 @@ func NewLogin(cfg LoginConfig) (*Login, error) {
 		return nil, err
 	}
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"identifier", "password", "tenant", "stepup", "consent", "error", "logged_out", "reset"} {
+	for _, name := range []string{"identifier", "password", "tenant", "stepup", "consent", "error", "logged_out", "reset", "invite"} {
 		t, err := template.ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html")
 		if err != nil {
 			return nil, err
@@ -159,7 +163,7 @@ func NewLogin(cfg LoginConfig) (*Login, error) {
 	}, nil
 }
 
-// Handler serves /login and /login/*.
+// Handler serves /login, /login/* and /invite/*.
 func (l *Login) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+LoginPath, l.identifierPage)
@@ -188,6 +192,12 @@ func (l *Login) Handler() http.Handler {
 	mux.HandleFunc("POST "+resetCodePath, l.resetCode)
 	mux.HandleFunc("POST "+resetPasswordPath, l.resetPassword)
 	mux.HandleFunc("GET "+oidcprovider.LoggedOutPath, l.loggedOut)
+	if l.cfg.Invitations != nil {
+		mux.HandleFunc("GET "+invitePattern, l.invitePage)
+		mux.HandleFunc("POST "+invitePattern+inviteSignIn, l.inviteSignInSubmit)
+		mux.HandleFunc("POST "+invitePattern+inviteActivate, l.inviteActivateSubmit)
+		mux.HandleFunc("POST "+invitePattern+inviteAnswer, l.inviteAnswerSubmit)
+	}
 	mux.Handle("GET "+staticPrefix, l.static)
 	return mux
 }
@@ -202,6 +212,7 @@ type page struct {
 	SigningInAs string
 	Error       string
 	CanReset    bool            // password page: a forgotten one can be reset
+	Invite      *inviteForm     // Invitation
 	Ticket      string          // password reset: stands for the right code
 	Tenants     []tenantOption  // tenant chooser
 	Scopes      []consentOption // Consent
@@ -383,16 +394,22 @@ func (l *Login) checkedPost(w http.ResponseWriter, r *http.Request) (string, boo
 		return "", false
 	}
 	id := r.PostFormValue("authRequest")
+	return id, l.checkedForm(w, r, id)
+}
+
+// checkedForm is checkedPost for a parsed form whose CSRF token is bound to
+// id.
+func (l *Login) checkedForm(w http.ResponseWriter, r *http.Request, id string) bool {
 	if !l.checkCSRF(r, id) {
 		l.fail(w, http.StatusForbidden, l.localizer(r, nil), "login.error.forbidden")
-		return "", false
+		return false
 	}
 	lim := l.cfg.Limits
 	if d := lim.Limiter.Allow(r.Context(), redis.RateLimitIP, "login", ratelimit.PeerIP(r), lim.PerIP); !d.Allowed {
 		l.tooMany(w, l.localizer(r, nil), d.RetryAfter)
-		return "", false
+		return false
 	}
-	return id, true
+	return true
 }
 
 // tooMany renders the generic "too many attempts" page (429, Retry-After).
@@ -419,32 +436,56 @@ func (l *Login) pseudonym(identifier string) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-// passwordSubmit is step 2. Unknown addresses, inactive Accounts and wrong
-// passwords cost the same (one hash) and get the same generic page; every
-// failure writes the same audit and outbox records (docs/04 F1, docs/08 §5).
+// passwordSubmit is step 2.
 func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	v, ok := l.posted(w, r)
 	if !ok {
 		return
 	}
+	identifier := r.PostFormValue("identifier")
+	c, answered := l.checkPassword(w, r, v.lc, identifier, v.ar.ClientID)
+	switch {
+	case answered:
+	case !c.ok:
+		l.passwordForm(v, c.value, "login.error.credentials")
+	default:
+		l.signIn(v, c.account, c.auth, requestActor(r))
+	}
+}
+
+// passwordCheck is the outcome of checkPassword.
+type passwordCheck struct {
+	ok      bool
+	value   string // the Identifier, normalised; empty if it is not one
+	account uuid.UUID
+	auth    primaryAuth
+}
+
+// checkPassword checks the form's password for an Identifier. Unknown
+// addresses, inactive Accounts and wrong passwords cost the same (one hash)
+// and are told apart nowhere; every failure writes the same audit and outbox
+// records (docs/04 F1, docs/08 §5). answered means that it wrote an error
+// page. clientID is empty outside a sign-in request.
+func (l *Login) checkPassword(w http.ResponseWriter, r *http.Request, lc *i18n.Localizer, identifier, clientID string) (c passwordCheck, answered bool) {
 	ctx := r.Context()
-	kind, value, parseErr := identity.ParseIdentifier(r.PostFormValue("identifier"), l.cfg.PhoneRegion)
+	kind, value, parseErr := identity.ParseIdentifier(identifier, l.cfg.PhoneRegion)
+	c.value = value
 	password := r.PostFormValue("password")
-	actor := audit.Actor{Type: audit.ActorAccount, IP: clientIP(r), UserAgent: r.UserAgent()}
+	actor := requestActor(r)
 
 	// Back-off and lock per Identifier, checked and counted in one step
 	// before any lookup or hash (docs/08 §5); the same for known and
 	// unknown addresses. A success clears the count.
 	lim := l.cfg.Limits
-	subject := l.pseudonym(r.PostFormValue("identifier"))
+	subject := l.pseudonym(identifier)
 	if d := lim.Limiter.Attempt(ctx, subject, lim.Failures); !d.Allowed {
 		// One audit record per Identifier and lock period, so refusals
 		// cannot be turned into a stream of writes.
 		if lim.Limiter.Allow(ctx, redis.RateLimitIdentifier, "audit", subject, ratelimit.Rule{Limit: 1, Window: lim.Failures.LockFor}).Allowed {
-			l.recordFailure(ctx, actor, nil, v.ar.ClientID, "rate_limited")
+			l.recordFailure(ctx, actor, nil, clientID, "rate_limited")
 		}
-		l.tooMany(w, v.lc, d.RetryAfter)
-		return
+		l.tooMany(w, lc, d.RetryAfter)
+		return c, true
 	}
 
 	var acc identity.Account
@@ -460,8 +501,8 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 			return err
 		})
 		if err != nil && !errors.Is(err, identity.ErrNotFound) {
-			l.serverError(w, r, v.lc, "look up identifier", err)
-			return
+			l.serverError(w, r, lc, "look up identifier", err)
+			return c, true
 		}
 	}
 
@@ -475,25 +516,26 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case errors.Is(err, identity.ErrHasherBusy):
-		l.fail(w, http.StatusServiceUnavailable, v.lc, "login.error.busy")
-		return
+		l.fail(w, http.StatusServiceUnavailable, lc, "login.error.busy")
+		return c, true
 	case err != nil:
-		l.serverError(w, r, v.lc, "verify password", err)
-		return
+		l.serverError(w, r, lc, "verify password", err)
+		return c, true
 	}
 	if !verified {
 		var account *uuid.UUID
 		if found {
 			account = &acc.ID
 		}
-		l.recordFailure(ctx, actor, account, v.ar.ClientID, "bad_credentials")
-		l.passwordForm(v, value, "login.error.credentials")
-		return
+		l.recordFailure(ctx, actor, account, clientID, "bad_credentials")
+		return c, false
 	}
 	lim.Limiter.Succeeded(ctx, subject)
-	l.signIn(v, acc.ID, primaryAuth{kind: kind, amr: token.AMRPassword, hold: func(tx pgx.Tx) error {
+	c.ok, c.account = true, acc.ID
+	c.auth = primaryAuth{kind: kind, amr: token.AMRPassword, hold: func(tx pgx.Tx) error {
 		return l.cfg.Passwords.Unchanged(ctx, tx, acc.ID, setAt)
-	}}, actor)
+	}}
+	return c, false
 }
 
 // primaryAuth is how the user signed in: with a password or a passkey.
@@ -536,48 +578,76 @@ func (l *Login) signIn(v view, accountID uuid.UUID, auth primaryAuth, actor audi
 		l.toClient(v, next.URL)
 		return
 	}
+	err = l.startSession(v.w, v.r, session.New{
+		ID: sessionID, AccountID: accountID, AuthTime: now, AMR: amr, ACR: acr, Timeouts: next.SessionTimeouts, LoginKind: string(auth.kind),
+	}, auth, v.ar.ClientID)
+	switch {
+	case signInGone(err):
+		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
+	case err != nil:
+		// The request is claimed but no session exists: the browser gets
+		// an error and never reaches the callback.
+		l.serverError(v.w, v.r, v.lc, "create session", err)
+	default:
+		l.continueLogin(v, next)
+	}
+}
+
+// signInGone reports whether startSession failed because the Account or the
+// Credential changed after it was checked.
+func signInGone(err error) bool {
+	return errors.Is(err, identity.ErrNotActive) || errors.Is(err, identity.ErrPasswordChanged) || errors.Is(err, mfa.ErrNotFound)
+}
+
+// startSession creates the IAM Session in, with its audit and outbox
+// records, in one transaction, and gives the browser its cookie.
+func (l *Login) startSession(w http.ResponseWriter, r *http.Request, in session.New, auth primaryAuth, clientID string) error {
+	ctx := r.Context()
+	actor := requestActor(r)
+	in.UserAgent, in.IP = actor.UserAgent, actor.IP
 	var sess session.Session
 	var cookieValue string
-	err = l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		if err := identity.HoldActive(ctx, tx, accountID); err != nil {
+	err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		if err := identity.HoldActive(ctx, tx, in.AccountID); err != nil {
 			return err
 		}
 		err := auth.hold(tx)
 		if err != nil {
 			return err
 		}
-		sess, cookieValue, err = l.cfg.Sessions.Create(ctx, tx, session.New{
-			ID: sessionID, AccountID: accountID, AuthTime: now, AMR: amr, ACR: acr,
-			UserAgent: actor.UserAgent, IP: actor.IP, Timeouts: next.SessionTimeouts, LoginKind: string(auth.kind),
-		})
+		sess, cookieValue, err = l.cfg.Sessions.Create(ctx, tx, in)
 		if err != nil {
 			return err
 		}
-		actor.ID = &accountID
+		actor.ID = &in.AccountID
 		if _, err := audit.AppendBy(ctx, tx, actor, audit.Event{
-			Action: actionLoginSucceeded, TargetType: "session", TargetID: &sess.ID, SubjectAccountID: &accountID,
-			Result: audit.Success, Details: map[string]any{"client_id": v.ar.ClientID, "amr": amr},
+			Action: actionLoginSucceeded, TargetType: "session", TargetID: &sess.ID, SubjectAccountID: &in.AccountID,
+			Result: audit.Success, Details: loginDetails(clientID, map[string]any{"amr": in.AMR}),
 		}); err != nil {
 			return err
 		}
-		_, err = events.Publish(ctx, tx, events.Event{Type: actionLoginSucceeded, Payload: map[string]any{
-			"account_id": accountID, "session_id": sess.ID, "client_id": v.ar.ClientID,
-		}})
+		_, err = events.Publish(ctx, tx, events.Event{Type: actionLoginSucceeded, Payload: loginDetails(clientID, map[string]any{
+			"account_id": in.AccountID, "session_id": sess.ID,
+		})})
 		return err
 	})
-	if errors.Is(err, identity.ErrNotActive) || errors.Is(err, identity.ErrPasswordChanged) || errors.Is(err, mfa.ErrNotFound) {
-		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
-		return
-	}
 	if err != nil {
-		// The request is claimed but no session exists: the browser gets
-		// an error and never reaches the callback.
-		l.serverError(v.w, v.r, v.lc, "create session", err)
-		return
+		return err
 	}
 	l.cfg.Sessions.Cache(ctx, cookieValue, sess)
-	http.SetCookie(v.w, session.Cookie(cookieValue, sess.ExpiresAt))
-	l.continueLogin(v, next)
+	http.SetCookie(w, session.Cookie(cookieValue, sess.ExpiresAt))
+	return nil
+}
+
+// loginDetails adds where a sign-in happened to details: the Client's
+// sign-in request, or the page of an Invitation, which has none.
+func loginDetails(clientID string, details map[string]any) map[string]any {
+	if clientID == "" {
+		details["via"] = "invitation"
+	} else {
+		details["client_id"] = clientID
+	}
+	return details
 }
 
 // reuseSession completes the sign-in request with the browser's IAM
@@ -707,11 +777,11 @@ func (l *Login) recordFailure(ctx context.Context, actor audit.Actor, subject *u
 		actor.ID = subject
 		if _, err := audit.AppendBy(ctx, tx, actor, audit.Event{
 			Action: actionLoginFailed, SubjectAccountID: subject, Result: audit.Failure,
-			Details: map[string]any{"client_id": clientID, "reason": reason},
+			Details: loginDetails(clientID, map[string]any{"reason": reason}),
 		}); err != nil {
 			return err
 		}
-		payload := map[string]any{"client_id": clientID, "reason": reason}
+		payload := loginDetails(clientID, map[string]any{"reason": reason})
 		if subject != nil {
 			payload["account_id"] = *subject
 		}

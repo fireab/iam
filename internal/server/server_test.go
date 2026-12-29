@@ -160,6 +160,26 @@ func TestSpansCarryNoQuerySecrets(t *testing.T) {
 	}
 }
 
+// TestInvitationLinksAreNotTraced: a span would record the path, which is
+// the link's secret.
+func TestInvitationLinksAreNotTraced(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	prev := otel.GetTracerProvider()
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() { otel.SetTracerProvider(prev) })
+
+	h := NewHandler(testDeps())
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/invite/secret", nil))
+	if n := len(rec.Ended()); n != 0 {
+		t.Errorf("got %d spans for the link of an invitation, want 0", n)
+	}
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/login", nil))
+	if n := len(rec.Ended()); n != 1 {
+		t.Errorf("got %d spans for another page, want 1", n)
+	}
+}
+
 func TestHealthRequestsAreNotTraced(t *testing.T) {
 	rec := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))

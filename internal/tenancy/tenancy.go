@@ -73,7 +73,15 @@ func IsActive(ctx context.Context, tx pgx.Tx, id uuid.UUID) (bool, error) {
 
 // GetBySlug returns the Tenant with this slug.
 func GetBySlug(ctx context.Context, tx pgx.Tx, slug string) (Tenant, error) {
-	row, err := dbgen.New(tx).GetTenantBySlug(ctx, slug)
+	return tenantFrom(dbgen.New(tx).GetTenantBySlug(ctx, slug))
+}
+
+// GetTenant returns the Tenant with this ID.
+func GetTenant(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Tenant, error) {
+	return tenantFrom(dbgen.New(tx).GetTenant(ctx, id))
+}
+
+func tenantFrom(row dbgen.Tenant, err error) (Tenant, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Tenant{}, ErrNotFound
 	}

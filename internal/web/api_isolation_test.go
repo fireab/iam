@@ -9,7 +9,12 @@ import (
 // isolationCases are the cross-tenant tests of the served operations of the
 // Management API (internal/isolation/README.md).
 var isolationCases = map[string]func(*testing.T){
-	"POST /api/v1/users": TestIsolationCreateUser,
+	"POST /api/v1/users":                        TestIsolationCreateUser,
+	"GET /api/v1/invitations":                   TestIsolationInvitations,
+	"POST /api/v1/invitations/{inv}/resend":     TestIsolationInvitations,
+	"DELETE /api/v1/invitations/{inv}":          TestIsolationInvitations,
+	"POST /api/v1/me/invitations/{inv}:accept":  TestIsolationMyInvitations,
+	"POST /api/v1/me/invitations/{inv}:decline": TestIsolationMyInvitations,
 }
 
 // TestIsolationEveryRouteHasACase is the route coverage guard.

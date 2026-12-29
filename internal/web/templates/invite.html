@@ -1,0 +1,46 @@
+{{define "content"}}
+<h1>{{.Title}}</h1>
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+<p>{{.Intro}}</p>
+{{if eq .Step "accepted"}}
+{{if .Reason}}<p>{{.Reason}}</p>{{end}}
+<p>{{.T.invite_app}}</p>
+{{else if ne .Step "declined"}}
+{{if .Invite.Roles}}<p>{{.T.invite_roles}}</p>
+<ul class="scopes">{{range .Invite.Roles}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{if .Reason}}<p>{{.Reason}}</p>{{end}}
+{{if eq .Step "sign_in"}}
+<p>{{.T.invite_sign_in}}</p>
+<p class="who">{{.Email}}</p>
+<form method="post" action="{{.Invite.Path}}/sign-in" novalidate>
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="username" value="{{.Email}}" autocomplete="username">
+  <label for="password">{{.T.password_label}}</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+  <button type="submit">{{.T.submit}}</button>
+</form>
+{{if .CanReset}}<p class="alt"><a href="/login/reset">{{.T.reset_link}}</a></p>{{end}}
+{{else if eq .Step "activate"}}
+<p>{{.T.invite_activate}} {{.Invite.Min}}</p>
+<p class="who">{{.Email}}</p>
+<form method="post" action="{{.Invite.Path}}/activate" novalidate>
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="username" value="{{.Email}}" autocomplete="username">
+  {{if .Invite.Temporary}}<label for="temporary_password">{{.T.invite_temporary}}</label>
+  <input id="temporary_password" name="temporary_password" type="password" autocomplete="off" required autofocus>
+  {{end}}<label for="new_password">{{.T.newpw_choose}}</label>
+  <input id="new_password" name="new_password" type="password" autocomplete="new-password" required{{if not .Invite.Temporary}} autofocus{{end}}>
+  <label for="confirm_password">{{.T.newpw_confirm}}</label>
+  <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" required>
+  <button type="submit">{{.T.invite_submit}}</button>
+</form>
+{{end}}
+{{if .Invite.Answers}}
+<form method="post" action="{{.Invite.Path}}/answer">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  {{if eq .Step "answer"}}<button type="submit" name="decision" value="accept">{{.T.invite_accept}}</button>
+  {{end}}<button type="submit" name="decision" value="decline" class="secondary">{{.T.invite_decline}}</button>
+</form>
+{{end}}
+{{end}}
+{{end}}

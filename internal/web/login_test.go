@@ -24,6 +24,7 @@ import (
 	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/notify"
 	"github.com/fireab/iam/internal/oidcprovider"
+	"github.com/fireab/iam/internal/onboarding"
 	"github.com/fireab/iam/internal/platform/config"
 	iamcrypto "github.com/fireab/iam/internal/platform/crypto"
 	"github.com/fireab/iam/internal/platform/db/dbtest"
@@ -62,6 +63,7 @@ type env struct {
 	tenantID  uuid.UUID // the Client's owner Tenant
 	provider  *oidcprovider.Provider
 	keyring   *iamcrypto.Keyring
+	login     *web.Login
 }
 
 // newEnv runs the whole public handler (provider + login UI) over TLS, so
@@ -192,7 +194,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 	}
 	login, err := web.NewLogin(web.LoginConfig{
 		Requests: provider, Pool: d.Pool, Passwords: passwords, Recovery: resets, Sessions: sessions,
-		MFA: factors, Passkeys: passkeys,
+		MFA: factors, Passkeys: passkeys, Invitations: onboarding.New(d.Pool, passwords, codes.Sends),
 		Issuer: srv.URL, CSRFKey: csrfKey, Contact: codes, PhoneRegion: "ET",
 		Limits: func() web.LoginLimits {
 			if lim == nil {
@@ -208,7 +210,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		Metrics: telemetry.NewMetrics(), Readiness: telemetry.NewReadiness(time.Second),
 		OIDC: provider.Handler(), Login: login.Handler(),
 	})
-	return &env{keyring: keyring, provider: provider, signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID, out: out, mfa: factors, resets: resets, contact: codes, passwords: passwords}
+	return &env{login: login, keyring: keyring, provider: provider, signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID, out: out, mfa: factors, resets: resets, contact: codes, passwords: passwords}
 }
 
 // browser is a client with cookies that does not follow redirects.
