@@ -165,7 +165,14 @@ func (w *world) deliver() {
 
 func (w *world) send() {
 	w.Helper()
-	for w.once(w.sender) > 0 {
+	w.drain(w.sender)
+}
+
+// drain sends until nothing is due.
+func (w *world) drain(s *Sender) {
+	w.Helper()
+	for n := 1; n > 0; {
+		n = w.once(s)
 	}
 }
 
@@ -533,8 +540,7 @@ func TestClaimSharesAndLeases(t *testing.T) {
 	for range 4 {
 		wg.Go(func() {
 			other := NewSender(w.d.Pool, w.svc.keyring, true) // another worker
-			for w.once(other) > 0 {
-			}
+			w.drain(other)
 		})
 	}
 	wg.Wait()
