@@ -185,8 +185,7 @@ var policyPointer = strings.NewReplacer("~", "~0", "/", "~1", ".", "/", "[", "/"
 
 func policyError(err error) error {
 	var bad *policy.ValidationError
-	switch {
-	case !errors.As(err, &bad):
+	if !errors.As(err, &bad) {
 		return err
 	}
 	e := &Error{Status: http.StatusUnprocessableEntity, Code: "policy_invalid", Title: "The Policy is not valid"}
