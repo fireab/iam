@@ -61,7 +61,7 @@ func (q *Queries) DeleteAttributeDef(ctx context.Context, arg DeleteAttributeDef
 }
 
 const holdAttributeDefs = `-- name: HoldAttributeDefs :many
-SELECT id, tenant_id, key, type, enum_values, required, user_editable, created_at, updated_at FROM tenant_attribute_defs WHERE tenant_id = $1 ORDER BY key FOR SHARE
+SELECT id, tenant_id, key, type, enum_values, required, user_editable, created_at, updated_at, version FROM tenant_attribute_defs WHERE tenant_id = $1 ORDER BY key FOR SHARE
 `
 
 // For writing values: until they are committed, no definition they were
@@ -86,6 +86,7 @@ func (q *Queries) HoldAttributeDefs(ctx context.Context, tenantID uuid.UUID) ([]
 			&i.UserEditable,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Version,
 		); err != nil {
 			return nil, err
 		}
@@ -131,7 +132,7 @@ func (q *Queries) InsertAttributeDef(ctx context.Context, arg InsertAttributeDef
 }
 
 const listAttributeDefs = `-- name: ListAttributeDefs :many
-SELECT id, tenant_id, key, type, enum_values, required, user_editable, created_at, updated_at FROM tenant_attribute_defs WHERE tenant_id = $1 ORDER BY key
+SELECT id, tenant_id, key, type, enum_values, required, user_editable, created_at, updated_at, version FROM tenant_attribute_defs WHERE tenant_id = $1 ORDER BY key
 `
 
 func (q *Queries) ListAttributeDefs(ctx context.Context, tenantID uuid.UUID) ([]TenantAttributeDef, error) {
@@ -153,6 +154,57 @@ func (q *Queries) ListAttributeDefs(ctx context.Context, tenantID uuid.UUID) ([]
 			&i.UserEditable,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAttributeDefsPage = `-- name: ListAttributeDefsPage :many
+SELECT id, tenant_id, key, type, enum_values, required, user_editable, created_at, updated_at, version FROM tenant_attribute_defs
+WHERE tenant_id = $1 AND id > $2::uuid AND ($3::uuid IS NULL OR id = $3::uuid)
+ORDER BY id LIMIT $4
+`
+
+type ListAttributeDefsPageParams struct {
+	TenantID uuid.UUID
+	After    uuid.UUID
+	ID       uuid.NullUUID
+	PageSize int32
+}
+
+// A page of definitions by ID, or one of them.
+func (q *Queries) ListAttributeDefsPage(ctx context.Context, arg ListAttributeDefsPageParams) ([]TenantAttributeDef, error) {
+	rows, err := q.db.Query(ctx, listAttributeDefsPage,
+		arg.TenantID,
+		arg.After,
+		arg.ID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TenantAttributeDef{}
+	for rows.Next() {
+		var i TenantAttributeDef
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.Key,
+			&i.Type,
+			&i.EnumValues,
+			&i.Required,
+			&i.UserEditable,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Version,
 		); err != nil {
 			return nil, err
 		}
@@ -196,7 +248,7 @@ func (q *Queries) LockActiveMembership(ctx context.Context, arg LockActiveMember
 }
 
 const lockAttributeDef = `-- name: LockAttributeDef :one
-SELECT id, tenant_id, key, type, enum_values, required, user_editable, created_at, updated_at FROM tenant_attribute_defs WHERE tenant_id = $1 AND key = $2 FOR UPDATE
+SELECT id, tenant_id, key, type, enum_values, required, user_editable, created_at, updated_at, version FROM tenant_attribute_defs WHERE tenant_id = $1 AND key = $2 FOR UPDATE
 `
 
 type LockAttributeDefParams struct {
@@ -218,6 +270,34 @@ func (q *Queries) LockAttributeDef(ctx context.Context, arg LockAttributeDefPara
 		&i.UserEditable,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
+	)
+	return i, err
+}
+
+const lockAttributeDefByID = `-- name: LockAttributeDefByID :one
+SELECT id, tenant_id, key, type, enum_values, required, user_editable, created_at, updated_at, version FROM tenant_attribute_defs WHERE tenant_id = $1 AND id = $2 FOR UPDATE
+`
+
+type LockAttributeDefByIDParams struct {
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
+
+func (q *Queries) LockAttributeDefByID(ctx context.Context, arg LockAttributeDefByIDParams) (TenantAttributeDef, error) {
+	row := q.db.QueryRow(ctx, lockAttributeDefByID, arg.TenantID, arg.ID)
+	var i TenantAttributeDef
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.Key,
+		&i.Type,
+		&i.EnumValues,
+		&i.Required,
+		&i.UserEditable,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -281,7 +361,8 @@ func (q *Queries) SetMembershipAttributes(ctx context.Context, arg SetMembership
 
 const updateAttributeDef = `-- name: UpdateAttributeDef :exec
 UPDATE tenant_attribute_defs
-SET type = $1, enum_values = $2::text[], required = $3, user_editable = $4, updated_at = now()
+SET type = $1, enum_values = $2::text[], required = $3, user_editable = $4,
+    version = version + 1, updated_at = now()
 WHERE id = $5 AND tenant_id = $6
 `
 

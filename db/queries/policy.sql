@@ -1,5 +1,8 @@
 -- name: GetTenantPolicyForUpdate :one
-SELECT policy, version FROM tenant_policies WHERE tenant_id = @tenant_id FOR UPDATE;
+SELECT policy, version, updated_at FROM tenant_policies WHERE tenant_id = @tenant_id FOR UPDATE;
+
+-- name: GetStoredTenantPolicy :one
+SELECT policy, version, updated_at FROM tenant_policies WHERE tenant_id = @tenant_id;
 
 -- name: GetTenantPolicy :one
 SELECT policy FROM tenant_policies WHERE tenant_id = @tenant_id;
@@ -12,9 +15,12 @@ RETURNING version;
 
 -- name: GetClientPolicyForUpdate :one
 -- tenant_id NULL: the Platform Client's row for every Tenant.
-SELECT policy, version FROM client_policies
+SELECT policy, version, updated_at FROM client_policies
 WHERE client_id = @client_id AND tenant_id IS NOT DISTINCT FROM sqlc.narg(tenant_id)
 FOR UPDATE;
+
+-- name: GetStoredClientPolicy :one
+SELECT policy, version, updated_at FROM client_policies WHERE client_id = @client_id AND tenant_id = @tenant_id::uuid;
 
 -- name: UpsertClientPolicy :one
 INSERT INTO client_policies (client_id, tenant_id, policy, updated_by)

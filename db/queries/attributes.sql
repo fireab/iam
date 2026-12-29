@@ -17,9 +17,19 @@ SELECT * FROM tenant_attribute_defs WHERE tenant_id = @tenant_id ORDER BY key FO
 -- For changing a definition: waits for value writes that hold it.
 SELECT * FROM tenant_attribute_defs WHERE tenant_id = @tenant_id AND key = @key FOR UPDATE;
 
+-- name: ListAttributeDefsPage :many
+-- A page of definitions by ID, or one of them.
+SELECT * FROM tenant_attribute_defs
+WHERE tenant_id = @tenant_id AND id > @after::uuid AND (sqlc.narg(id)::uuid IS NULL OR id = sqlc.narg(id)::uuid)
+ORDER BY id LIMIT @page_size;
+
+-- name: LockAttributeDefByID :one
+SELECT * FROM tenant_attribute_defs WHERE tenant_id = @tenant_id AND id = @id FOR UPDATE;
+
 -- name: UpdateAttributeDef :exec
 UPDATE tenant_attribute_defs
-SET type = @type, enum_values = sqlc.narg(enum_values)::text[], required = @required, user_editable = @user_editable, updated_at = now()
+SET type = @type, enum_values = sqlc.narg(enum_values)::text[], required = @required, user_editable = @user_editable,
+    version = version + 1, updated_at = now()
 WHERE id = @id AND tenant_id = @tenant_id;
 
 -- name: DeleteAttributeDef :exec

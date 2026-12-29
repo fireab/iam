@@ -170,7 +170,7 @@ func newTokenMatrix(t *testing.T) tokenMatrix {
 			for key, typ := range map[string]tenancy.AttributeType{
 				"employee_id": tenancy.AttributeString, "region": tenancy.AttributeString, "hectares": tenancy.AttributeNumber,
 			} {
-				if err := tenancy.DefineAttribute(ctx, tx, ten.ID, tenancy.AttributeDef{Key: key, Type: typ}, system); err != nil {
+				if _, err := tenancy.DefineAttribute(ctx, tx, ten.ID, tenancy.AttributeDef{Key: key, Type: typ}, system); err != nil {
 					return err
 				}
 			}
@@ -225,7 +225,7 @@ func (m tokenMatrix) newKind(t *testing.T, kind string, owned, firstParty bool) 
 				return err
 			}
 			for _, p := range []string{"inventory:read", "inventory:write", kind + ":view", kind + ":manage"} {
-				if err := clients.DeclarePermission(ctx, tx, c, p, "", system); err != nil {
+				if _, err := clients.DeclarePermission(ctx, tx, c, p, "", system); err != nil {
 					return err
 				}
 			}

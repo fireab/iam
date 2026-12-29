@@ -254,6 +254,17 @@ func RolesChanged(ctx context.Context, tx pgx.Tx, tenantID, membershipID uuid.UU
 	return nil
 }
 
+// RolesRemoved gives every Member who has one of the Roles, but those in
+// skip, a new version, before internal/clients deletes the Roles. It returns
+// their Membership IDs.
+func RolesRemoved(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, roles, skip []uuid.UUID) ([]uuid.UUID, error) {
+	ids, err := dbgen.New(tx).TouchMembersWithRoles(ctx, dbgen.TouchMembersWithRolesParams{TenantID: tenantID, Roles: roles, Skip: append([]uuid.UUID{}, skip...)})
+	if err != nil {
+		return nil, fmt.Errorf("tenancy: touch members: %w", err)
+	}
+	return ids, nil
+}
+
 // AttributeFromText reads a value of a Tenant Attribute written as text, as
 // in a query string: true or false for a bool, plain decimals for a number.
 // Its errors are those of Attributes.

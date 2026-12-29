@@ -92,26 +92,30 @@ var unmappableClaims = []string{
 
 const maxStaticValue = 1024 // bytes: it goes into every token
 
-func invalidMapping(format string, args ...any) error {
-	return fmt.Errorf("%w: %s", ErrInvalidMapping, fmt.Sprintf(format, args...))
+// maxMappings bounds one Client's mappings in one Tenant.
+const maxMappings = 100
+
+// invalidMapping says what is wrong with one member of a mapping.
+func invalidMapping(member, format string, args ...any) error {
+	return &FieldError{Path: member, Message: fmt.Sprintf(format, args...), reason: ErrInvalidMapping}
 }
 
 func (m ClaimMapping) validate() error {
 	invalid := invalidMapping
 	if !scopePattern.MatchString(m.Claim) {
-		return invalid("claim name must be 1-128 printable ASCII characters without spaces, quotes or backslashes")
+		return invalid("claim", "must be 1-128 printable ASCII characters without spaces, quotes or backslashes")
 	}
 	if token.ReservedClaim(m.Claim) {
-		return fmt.Errorf("%w: %s", ErrReservedClaim, m.Claim)
+		return &FieldError{Path: "claim", Message: "is a claim the IAM sets itself", reason: ErrReservedClaim}
 	}
 	if !scopePattern.MatchString(m.RequiredScope) {
-		return invalid("%s: required scope is missing or malformed", m.Claim)
+		return invalid("required_scope", "is missing or malformed")
 	}
 	if (m.StaticValue != nil) != (m.Source == SourceStatic) {
-		return invalid("%s: a static value goes with the static source, and only there", m.Claim)
+		return invalid("static_value", "goes with the static source, and only there")
 	}
 	if hasKey := m.Source == SourceProfile || m.Source == SourceAttribute; !hasKey && m.SourceKey != "" {
-		return invalid("%s: source %s takes no key", m.Claim, m.Source)
+		return invalid("source_key", "is for the profile and attribute sources only")
 	}
 	// A standard claim always means what OIDC says: a Client that trusts
 	// email or permissions must not get a Tenant's own text there.
@@ -121,7 +125,7 @@ func (m ClaimMapping) validate() error {
 		ProfileScope(standard) != "" && (m.Source != SourceProfile || m.SourceKey != m.Claim),
 		standard == "roles" && (m.Source != SourceRoles || m.Claim != standard),
 		standard == "permissions" && (m.Source != SourcePermissions || m.Claim != standard):
-		return invalid("%s: a standard claim can only come from its own source", m.Claim)
+		return invalid("claim", "is a standard claim, which can only come from its own source")
 	}
 	switch m.Source {
 	case SourceProfile:
@@ -129,22 +133,22 @@ func (m ClaimMapping) validate() error {
 		// behind another scope than its own.
 		scope := ProfileScope(m.SourceKey)
 		if scope == "" {
-			return invalid("%s: unknown profile field %q", m.Claim, m.SourceKey)
+			return invalid("source_key", "is not a profile field")
 		}
 		if m.RequiredScope != scope {
-			return invalid("%s: profile field %s needs the scope %s", m.Claim, m.SourceKey, scope)
+			return invalid("required_scope", "must be %s for this profile field", scope)
 		}
 	case SourceAttribute:
 		if !tenancy.ValidAttributeKey(m.SourceKey) {
-			return invalid("%s: malformed attribute key", m.Claim)
+			return invalid("source_key", "is not an attribute key")
 		}
 	case SourceStatic:
 		if _, err := plainJSON(m.StaticValue); err != nil {
-			return invalid("%s: static value: %v", m.Claim, err)
+			return invalid("static_value", "is refused: %v", err)
 		}
 	case SourceRoles, SourcePermissions:
 	default:
-		return invalid("%s: unknown source", m.Claim)
+		return invalid("source", "must be profile, attribute, roles, permissions or static")
 	}
 	return nil
 }
@@ -223,13 +227,13 @@ func SetClaimMapping(ctx context.Context, tx pgx.Tx, c Client, tenantID *uuid.UU
 			return err
 		}
 		if len(declared) == 0 {
-			return invalidMapping("%s: scope %q is neither a standard scope nor a permission of the client", m.Claim, m.RequiredScope)
+			return invalidMapping("required_scope", "is neither a standard scope nor a Permission of the Client")
 		}
 	}
 	if m.StaticValue != nil {
 		var err error
 		if m.StaticValue, err = plainJSON(m.StaticValue); err != nil {
-			return invalidMapping("%s: static value: %v", m.Claim, err)
+			return invalidMapping("static_value", "is refused: %v", err)
 		}
 	}
 	n, err := q.UpsertClaimMapping(ctx, dbgen.UpsertClaimMappingParams{
@@ -281,6 +285,10 @@ func EffectiveClaimMappings(ctx context.Context, tx pgx.Tx, clientID, tenantID u
 	if err != nil {
 		return nil, fmt.Errorf("clients: claim mappings: %w", err)
 	}
+	return mappings(rows), nil
+}
+
+func mappings(rows []dbgen.ClaimMapping) []ClaimMapping {
 	out := make([]ClaimMapping, len(rows))
 	for i, r := range rows {
 		out[i] = ClaimMapping{
@@ -288,7 +296,72 @@ func EffectiveClaimMappings(ctx context.Context, tx pgx.Tx, clientID, tenantID u
 			RequiredScope: r.RequiredScope, InIDToken: r.InIDToken, InAccessToken: r.InAccessToken, InUserinfo: r.InUserinfo,
 		}
 	}
-	return out, nil
+	return out
+}
+
+// TenantClaimMappings returns the mappings the Tenant itself set for the
+// Client, by claim: for a Platform Client without those for every Tenant.
+func TenantClaimMappings(ctx context.Context, tx pgx.Tx, tenantID, clientID uuid.UUID) ([]ClaimMapping, error) {
+	rows, err := dbgen.New(tx).ListTenantClaimMappings(ctx, dbgen.ListTenantClaimMappingsParams{ClientID: clientID, TenantID: tenantID})
+	if err != nil {
+		return nil, fmt.Errorf("clients: tenant claim mappings: %w", err)
+	}
+	return mappings(rows), nil
+}
+
+// LockClaimMappings is TenantClaimMappings for a change: until tx ends
+// nobody else replaces them.
+func LockClaimMappings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, c Client) ([]ClaimMapping, error) {
+	var err error
+	if c.IsPlatform() { // its row is every Tenant's
+		err = dbgen.New(tx).LockClaimMappings(ctx, "claim_mappings:"+tenantID.String()+":"+c.ID.String())
+	} else {
+		_, err = LockOwn(ctx, tx, tenantID, c.ID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("clients: lock claim mappings: %w", err)
+	}
+	return TenantClaimMappings(ctx, tx, tenantID, c.ID)
+}
+
+// ReplaceClaimMappings makes want the Client's mappings in the Tenant
+// instead of have, which LockClaimMappings returned. Each claim that changes
+// is audited. A refusal is a *ValidationError with paths like "0/claim".
+func ReplaceClaimMappings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, c Client, have, want []ClaimMapping, by audit.Actor) error {
+	bad := &ValidationError{}
+	if len(want) > maxMappings {
+		bad.add("", "must have at most %d items", maxMappings)
+		return bad
+	}
+	claims := map[string]bool{}
+	for i, m := range want {
+		if claims[m.Claim] {
+			bad.addErr(fmt.Sprintf("%d/claim", i), "is in the list twice", ErrInvalidMapping)
+			continue
+		}
+		claims[m.Claim] = true
+		err := SetClaimMapping(ctx, tx, c, &tenantID, m, by)
+		var f *FieldError
+		if errors.As(err, &f) {
+			bad.addErr(fmt.Sprintf("%d/%s", i, f.Path), f.Message, f.reason)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := bad.err(); err != nil {
+		return err
+	}
+	for _, m := range have {
+		if claims[m.Claim] {
+			continue
+		}
+		if err := RemoveClaimMapping(ctx, tx, c, &tenantID, m.Claim, by); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ownsMapping gives the refusals of row-level security and the table's

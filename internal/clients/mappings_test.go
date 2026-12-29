@@ -141,7 +141,8 @@ func TestClaimMappingScopesAndOverride(t *testing.T) {
 		}
 	}
 	if err := w.d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
-		return DeclarePermission(ctx, tx, w.platform, ScopeTenantAttributes, "", system)
+		_, err := DeclarePermission(ctx, tx, w.platform, ScopeTenantAttributes, "", system)
+		return err
 	}); err == nil {
 		t.Error("a Permission may take the name of a standard scope")
 	}

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"text/template"
 	"text/template/parse"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Kind is what a message is for. Only these values select templates.
@@ -87,6 +89,53 @@ func (m Message) Render(d any) (subject, body string, err error) {
 	}
 	body, err = fillIn(m.Body, d)
 	return subject, body, err
+}
+
+// maxSMSLength bounds a Tenant's own SMS text, filled in: longer ones are
+// sent, and charged, as many parts, while the budget counts messages.
+const maxSMSLength = 320
+
+// CheckSMS refuses a filled-in SMS body that is too long.
+func CheckSMS(body string) error {
+	if n := utf8.RuneCountInString(body); n > maxSMSLength {
+		return fmt.Errorf("%w: %d characters, an SMS has at most %d", ErrBadTemplate, n, maxSMSLength)
+	}
+	return nil
+}
+
+// Validate checks a Tenant's own text for a message before it is saved, by
+// filling it in with data as long as what is really sent.
+func (m Message) Validate(kind Kind, ch Channel) error {
+	if (ch == ChannelEmail) != (strings.TrimSpace(m.Subject) != "") {
+		return fmt.Errorf("%w: an email needs a subject, an SMS has none", ErrBadTemplate)
+	}
+	for _, text := range []string{m.Subject, m.Body} {
+		if !utf8.ValidString(text) || strings.ContainsFunc(text, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }) {
+			return fmt.Errorf("%w: control characters are not allowed", ErrBadTemplate)
+		}
+	}
+	_, body, err := m.Render(sample(kind))
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(body) == "" {
+		return fmt.Errorf("%w: the body is empty", ErrBadTemplate)
+	}
+	if ch == ChannelSMS {
+		return CheckSMS(body)
+	}
+	return nil
+}
+
+func sample(kind Kind) any {
+	switch kind {
+	case KindCode, KindReset:
+		return CodeData{Code: "123456", Minutes: 10}
+	case KindInvitation:
+		return InvitationData{Tenant: "Example Farmers Union", URL: "https://iam.example.com/invite?token=" + strings.Repeat("x", 43), Expires: "2030-01-31 09:00 UTC"}
+	default:
+		return NoticeData{Reason: "An example reason", Tenant: "Example Farmers Union"}
+	}
 }
 
 func fillIn(text string, data any) (string, error) {

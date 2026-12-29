@@ -31,6 +31,35 @@ func (q *Queries) DeleteClaimMapping(ctx context.Context, arg DeleteClaimMapping
 	return result.RowsAffected(), nil
 }
 
+const deleteMappingsNeedingScope = `-- name: DeleteMappingsNeedingScope :many
+DELETE FROM claim_mappings WHERE client_id = $1 AND required_scope = $2 RETURNING claim_name
+`
+
+type DeleteMappingsNeedingScopeParams struct {
+	ClientID uuid.UUID
+	Scope    string
+}
+
+func (q *Queries) DeleteMappingsNeedingScope(ctx context.Context, arg DeleteMappingsNeedingScopeParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, deleteMappingsNeedingScope, arg.ClientID, arg.Scope)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var claim_name string
+		if err := rows.Scan(&claim_name); err != nil {
+			return nil, err
+		}
+		items = append(items, claim_name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const effectiveClaimMappings = `-- name: EffectiveClaimMappings :many
 SELECT DISTINCT ON (claim_name) id, client_id, tenant_id, claim_name, source, source_key, static_value, required_scope, in_id_token, in_access_token, in_userinfo, created_at, updated_at
 FROM claim_mappings
@@ -77,6 +106,59 @@ func (q *Queries) EffectiveClaimMappings(ctx context.Context, arg EffectiveClaim
 		return nil, err
 	}
 	return items, nil
+}
+
+const listTenantClaimMappings = `-- name: ListTenantClaimMappings :many
+SELECT id, client_id, tenant_id, claim_name, source, source_key, static_value, required_scope, in_id_token, in_access_token, in_userinfo, created_at, updated_at FROM claim_mappings WHERE client_id = $1 AND tenant_id = $2::uuid ORDER BY claim_name
+`
+
+type ListTenantClaimMappingsParams struct {
+	ClientID uuid.UUID
+	TenantID uuid.UUID
+}
+
+func (q *Queries) ListTenantClaimMappings(ctx context.Context, arg ListTenantClaimMappingsParams) ([]ClaimMapping, error) {
+	rows, err := q.db.Query(ctx, listTenantClaimMappings, arg.ClientID, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimMapping{}
+	for rows.Next() {
+		var i ClaimMapping
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClientID,
+			&i.TenantID,
+			&i.ClaimName,
+			&i.Source,
+			&i.SourceKey,
+			&i.StaticValue,
+			&i.RequiredScope,
+			&i.InIDToken,
+			&i.InAccessToken,
+			&i.InUserinfo,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockClaimMappings = `-- name: LockClaimMappings :exec
+SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
+`
+
+// Serialises changes of one Client's mappings in one Tenant.
+func (q *Queries) LockClaimMappings(ctx context.Context, lockKey string) error {
+	_, err := q.db.Exec(ctx, lockClaimMappings, lockKey)
+	return err
 }
 
 const upsertClaimMapping = `-- name: UpsertClaimMapping :execrows

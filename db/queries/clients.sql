@@ -42,11 +42,46 @@ SELECT * FROM clients WHERE client_id = @client_id;
 -- name: GetClientByID :one
 SELECT * FROM clients WHERE id = @id;
 
--- name: ListClientRedirectURIs :many
-SELECT uri FROM client_redirect_uris WHERE client_id = @client_id ORDER BY uri;
+-- name: ListRedirectURIsOfClients :many
+SELECT client_id, uri FROM client_redirect_uris WHERE client_id = ANY(@client_ids::uuid[]) ORDER BY uri;
 
--- name: ListClientJWKs :many
-SELECT kid, jwk FROM client_jwks WHERE client_id = @client_id ORDER BY kid;
+-- name: ListJWKsOfClients :many
+SELECT client_id, kid, jwk FROM client_jwks WHERE client_id = ANY(@client_ids::uuid[]) ORDER BY kid;
+
+-- name: ListTenantClients :many
+-- A page of the Clients a Tenant owns.
+SELECT * FROM clients
+WHERE owner_tenant_id = @tenant_id::uuid AND id > @after::uuid
+  AND (sqlc.narg(type)::client_type IS NULL OR type = sqlc.narg(type)::client_type)
+ORDER BY id LIMIT @page_size;
+
+-- name: LockTenantClient :one
+-- For any change of a Client or of what it defines (Roles, Permissions): one
+-- at a time. Members keep signing in meanwhile (their Grants only need the
+-- row to stay).
+SELECT * FROM clients WHERE id = @id AND owner_tenant_id = @tenant_id::uuid FOR NO KEY UPDATE;
+
+-- name: HoldTenantClient :one
+-- Keeps an enabled Client the Tenant owns from being changed until the
+-- transaction ends.
+SELECT id FROM clients WHERE id = @id AND owner_tenant_id = @tenant_id::uuid AND enabled FOR SHARE;
+
+-- name: HoldEnablement :one
+-- The same for a Platform Client's enablement in the Tenant.
+SELECT client_id FROM tenant_client_enablements
+WHERE tenant_id = @tenant_id AND client_id = @client_id AND enabled FOR SHARE;
+
+-- name: UpdateClient :exec
+UPDATE clients
+SET name = @name, post_logout_redirect_uris = @post_logout_redirect_uris, allowed_scopes = @allowed_scopes,
+    backchannel_logout_uri = sqlc.narg(backchannel_logout_uri), introspection_enabled = @introspection_enabled, enabled = @enabled
+WHERE id = @id;
+
+-- name: DeleteClient :execrows
+DELETE FROM clients WHERE id = @id;
+
+-- name: DeleteClientJWKs :exec
+DELETE FROM client_jwks WHERE client_id = @client_id;
 
 -- name: ListActiveClientSecretHashes :many
 SELECT secret_hash FROM client_secrets
@@ -67,26 +102,38 @@ DELETE FROM used_client_assertions WHERE expires_at < now() - interval '5 minute
 -- affected when it was enabled already, so concurrent calls change it once.
 INSERT INTO tenant_client_enablements (tenant_id, client_id, enabled)
 VALUES (@tenant_id, @client_id, true)
-ON CONFLICT (tenant_id, client_id) DO UPDATE SET enabled = true, updated_at = now()
+ON CONFLICT (tenant_id, client_id) DO UPDATE SET enabled = true, version = tenant_client_enablements.version + 1, updated_at = now()
 WHERE NOT tenant_client_enablements.enabled;
 
 -- name: DisableClientInTenant :execrows
 -- Disables it; no row is affected when it was not enabled.
-UPDATE tenant_client_enablements SET enabled = false, updated_at = now()
+UPDATE tenant_client_enablements SET enabled = false, version = version + 1, updated_at = now()
 WHERE tenant_id = @tenant_id AND client_id = @client_id AND enabled;
 
 -- name: ListPlatformClients :many
--- Every Platform Client that is enabled globally, with its enablement in
--- the Tenant (false when it has no row there).
-SELECT c.client_id, COALESCE(e.enabled, false)::boolean AS tenant_enabled
+-- A page of the Platform Clients that are enabled globally, with their
+-- enablement in the Tenant (false, version 0 without a row there).
+SELECT c.id, c.client_id, c.name, c.type, COALESCE(e.enabled, false)::boolean AS tenant_enabled,
+       COALESCE(e.version, 0)::bigint AS enablement_version
 FROM clients c
 LEFT JOIN tenant_client_enablements e ON e.client_id = c.id AND e.tenant_id = @tenant_id
-WHERE c.owner = 'platform' AND c.enabled
-ORDER BY c.client_id;
+WHERE c.owner = 'platform' AND c.enabled AND c.id > @after::uuid
+ORDER BY c.id LIMIT @page_size;
+
+-- name: LockEnablement :one
+SELECT enabled, version FROM tenant_client_enablements
+WHERE tenant_id = @tenant_id AND client_id = @client_id FOR UPDATE;
+
+-- name: GetEnablement :one
+SELECT enabled, version FROM tenant_client_enablements
+WHERE tenant_id = @tenant_id AND client_id = @client_id;
 
 -- name: InsertServiceClientSettings :exec
 INSERT INTO service_client_settings (client_id, tenant_id, api_scopes, onboarding_methods)
 VALUES (@client_id, @tenant_id, @api_scopes, @onboarding_methods);
 
--- name: GetServiceClientSettings :one
-SELECT * FROM service_client_settings WHERE client_id = @client_id;
+-- name: UpdateServiceClientSettings :exec
+UPDATE service_client_settings SET api_scopes = @api_scopes, onboarding_methods = @onboarding_methods WHERE client_id = @client_id;
+
+-- name: ListServiceSettingsOfClients :many
+SELECT * FROM service_client_settings WHERE client_id = ANY(@client_ids::uuid[]);

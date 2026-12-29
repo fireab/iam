@@ -85,7 +85,6 @@ func (e ActivityResult) Valid() bool {
 const (
 	Imagejpeg AssetContentType = "image/jpeg"
 	Imagepng  AssetContentType = "image/png"
-	Imagewebp AssetContentType = "image/webp"
 )
 
 // Valid indicates whether the value is a known member of the AssetContentType enum.
@@ -94,8 +93,6 @@ func (e AssetContentType) Valid() bool {
 	case Imagejpeg:
 		return true
 	case Imagepng:
-		return true
-	case Imagewebp:
 		return true
 	default:
 		return false
@@ -312,6 +309,27 @@ func (e InvitationStatus) Valid() bool {
 	}
 }
 
+// Defines values for JwkAlg.
+const (
+	JwkAlgES256 JwkAlg = "ES256"
+	JwkAlgPS256 JwkAlg = "PS256"
+	JwkAlgRS256 JwkAlg = "RS256"
+)
+
+// Valid indicates whether the value is a known member of the JwkAlg enum.
+func (e JwkAlg) Valid() bool {
+	switch e {
+	case JwkAlgES256:
+		return true
+	case JwkAlgPS256:
+		return true
+	case JwkAlgRS256:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for JwkKty.
 const (
 	EC  JwkKty = "EC"
@@ -449,16 +467,16 @@ func (e ProfileUpdateLocale) Valid() bool {
 
 // Defines values for SigningKeyAlg.
 const (
-	ES256 SigningKeyAlg = "ES256"
-	RS256 SigningKeyAlg = "RS256"
+	SigningKeyAlgES256 SigningKeyAlg = "ES256"
+	SigningKeyAlgRS256 SigningKeyAlg = "RS256"
 )
 
 // Valid indicates whether the value is a known member of the SigningKeyAlg enum.
 func (e SigningKeyAlg) Valid() bool {
 	switch e {
-	case ES256:
+	case SigningKeyAlgES256:
 		return true
-	case RS256:
+	case SigningKeyAlgRS256:
 		return true
 	default:
 		return false
@@ -635,6 +653,7 @@ const (
 	WebhookEventTypeAccountCreated               WebhookEventType = "account.created"
 	WebhookEventTypeAccountDeleted               WebhookEventType = "account.deleted"
 	WebhookEventTypeClientCreated                WebhookEventType = "client.created"
+	WebhookEventTypeClientDeleted                WebhookEventType = "client.deleted"
 	WebhookEventTypeClientDisabled               WebhookEventType = "client.disabled"
 	WebhookEventTypeClientSecretReset            WebhookEventType = "client.secret_reset"
 	WebhookEventTypeClientUpdated                WebhookEventType = "client.updated"
@@ -652,6 +671,7 @@ const (
 	WebhookEventTypeMfaEnrolled                  WebhookEventType = "mfa.enrolled"
 	WebhookEventTypeMfaRemoved                   WebhookEventType = "mfa.removed"
 	WebhookEventTypeRoleAssigned                 WebhookEventType = "role.assigned"
+	WebhookEventTypeRoleDeleted                  WebhookEventType = "role.deleted"
 	WebhookEventTypeRoleUnassigned               WebhookEventType = "role.unassigned"
 	WebhookEventTypeSecurityRefreshReuseDetected WebhookEventType = "security.refresh_reuse_detected"
 	WebhookEventTypeSessionRevoked               WebhookEventType = "session.revoked"
@@ -667,6 +687,8 @@ func (e WebhookEventType) Valid() bool {
 	case WebhookEventTypeAccountDeleted:
 		return true
 	case WebhookEventTypeClientCreated:
+		return true
+	case WebhookEventTypeClientDeleted:
 		return true
 	case WebhookEventTypeClientDisabled:
 		return true
@@ -701,6 +723,8 @@ func (e WebhookEventType) Valid() bool {
 	case WebhookEventTypeMfaRemoved:
 		return true
 	case WebhookEventTypeRoleAssigned:
+		return true
+	case WebhookEventTypeRoleDeleted:
 		return true
 	case WebhookEventTypeRoleUnassigned:
 		return true
@@ -1892,11 +1916,17 @@ type InvitationPage struct {
 
 // Jwk A public JSON Web Key (RFC 7517) with a `kid`. A private key is refused.
 type Jwk struct {
-	Alg                  *string        `json:"alg,omitempty"`
+	// Alg `ES256` for an EC key on P-256; `RS256` or `PS256` for an RSA key of 2048 to
+	// 4096 bits.
+	Alg                  JwkAlg         `json:"alg"`
 	Kid                  string         `json:"kid"`
 	Kty                  JwkKty         `json:"kty"`
 	AdditionalProperties map[string]any `json:"-"`
 }
+
+// JwkAlg `ES256` for an EC key on P-256; `RS256` or `PS256` for an RSA key of 2048 to
+// 4096 bits.
+type JwkAlg string
 
 // JwkKty defines model for Jwk.Kty.
 type JwkKty string
@@ -2556,7 +2586,8 @@ type ServiceSettings struct {
 	// ApiScopes The scopes the Service Client may request.
 	ApiScopes []TenantScope `json:"api_scopes"`
 
-	// OnboardingMethods The Onboarding Methods it may use, a subset of the Tenant Policy's. `null`: all of those.
+	// OnboardingMethods The Onboarding Methods it may use, a subset of the Tenant Policy's. `null`: all of
+	// those. Left out it is `null` at registration, and stays as it is in an update.
 	OnboardingMethods nullable.Nullable[[]OnboardingMethod] `json:"onboarding_methods,omitempty"`
 }
 
@@ -2661,7 +2692,8 @@ type TemplateLocale string
 // TemplateUpdate defines model for TemplateUpdate.
 type TemplateUpdate struct {
 	// Body Plain text. Only `{{.Name}}` placeholders the kind of message has; a message
-	// with a code must have `{{.Code}}`. At most 320 characters for `sms`.
+	// with a code must have `{{.Code}}` and an Invitation `{{.URL}}`. At most 320
+	// characters for `sms`, with the placeholders filled in.
 	Body string `json:"body"`
 
 	// Subject For `email` only, where it is required.
@@ -4942,11 +4974,9 @@ func (a Jwk) MarshalJSON() ([]byte, error) {
 	var err error
 	object := make(map[string]json.RawMessage)
 
-	if a.Alg != nil {
-		object["alg"], err = runtime.JSONMarshal(a.Alg)
-		if err != nil {
-			return nil, fmt.Errorf("error marshaling 'alg': %w", err)
-		}
+	object["alg"], err = runtime.JSONMarshal(a.Alg)
+	if err != nil {
+		return nil, fmt.Errorf("error marshaling 'alg': %w", err)
 	}
 
 	object["kid"], err = runtime.JSONMarshal(a.Kid)
@@ -12238,6 +12268,22 @@ func (response CreateAttributeDefinition409ApplicationProblemPlusJSONResponse) V
 	return err
 }
 
+type CreateAttributeDefinition413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response CreateAttributeDefinition413ApplicationProblemPlusJSONResponse) VisitCreateAttributeDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateAttributeDefinition415ApplicationProblemPlusJSONResponse struct {
 	UnsupportedMediaTypeApplicationProblemPlusJSONResponse
 }
@@ -12750,6 +12796,22 @@ func (response UpdateAttributeDefinition412ApplicationProblemPlusJSONResponse) V
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateAttributeDefinition413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateAttributeDefinition413ApplicationProblemPlusJSONResponse) VisitUpdateAttributeDefinitionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -13360,6 +13422,22 @@ func (response ReplaceBranding412ApplicationProblemPlusJSONResponse) VisitReplac
 	return err
 }
 
+type ReplaceBranding413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response ReplaceBranding413ApplicationProblemPlusJSONResponse) VisitReplaceBrandingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ReplaceBranding415ApplicationProblemPlusJSONResponse struct {
 	UnsupportedMediaTypeApplicationProblemPlusJSONResponse
 }
@@ -13671,6 +13749,22 @@ func (response CreateClient409ApplicationProblemPlusJSONResponse) VisitCreateCli
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateClient413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response CreateClient413ApplicationProblemPlusJSONResponse) VisitCreateClientResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -14159,6 +14253,22 @@ func (response UpdateClient412ApplicationProblemPlusJSONResponse) VisitUpdateCli
 	return err
 }
 
+type UpdateClient413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateClient413ApplicationProblemPlusJSONResponse) VisitUpdateClientResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type UpdateClient415ApplicationProblemPlusJSONResponse struct {
 	UnsupportedMediaTypeApplicationProblemPlusJSONResponse
 }
@@ -14513,6 +14623,22 @@ func (response ReplaceClaimMappings412ApplicationProblemPlusJSONResponse) VisitR
 	return err
 }
 
+type ReplaceClaimMappings413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response ReplaceClaimMappings413ApplicationProblemPlusJSONResponse) VisitReplaceClaimMappingsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ReplaceClaimMappings415ApplicationProblemPlusJSONResponse struct {
 	UnsupportedMediaTypeApplicationProblemPlusJSONResponse
 }
@@ -14858,6 +14984,22 @@ func (response CreatePermission409ApplicationProblemPlusJSONResponse) VisitCreat
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePermission413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePermission413ApplicationProblemPlusJSONResponse) VisitCreatePermissionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -15349,6 +15491,22 @@ func (response UpdatePermission412ApplicationProblemPlusJSONResponse) VisitUpdat
 	return err
 }
 
+type UpdatePermission413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response UpdatePermission413ApplicationProblemPlusJSONResponse) VisitUpdatePermissionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type UpdatePermission415ApplicationProblemPlusJSONResponse struct {
 	UnsupportedMediaTypeApplicationProblemPlusJSONResponse
 }
@@ -15703,6 +15861,22 @@ func (response ReplaceClientPolicy412ApplicationProblemPlusJSONResponse) VisitRe
 	return err
 }
 
+type ReplaceClientPolicy413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response ReplaceClientPolicy413ApplicationProblemPlusJSONResponse) VisitReplaceClientPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ReplaceClientPolicy415ApplicationProblemPlusJSONResponse struct {
 	UnsupportedMediaTypeApplicationProblemPlusJSONResponse
 }
@@ -16048,6 +16222,22 @@ func (response CreateRole409ApplicationProblemPlusJSONResponse) VisitCreateRoleR
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateRole413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response CreateRole413ApplicationProblemPlusJSONResponse) VisitCreateRoleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -16535,6 +16725,22 @@ func (response UpdateRole412ApplicationProblemPlusJSONResponse) VisitUpdateRoleR
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateRole413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateRole413ApplicationProblemPlusJSONResponse) VisitUpdateRoleResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -22674,6 +22880,22 @@ func (response SetPlatformClientEnablement412ApplicationProblemPlusJSONResponse)
 	return err
 }
 
+type SetPlatformClientEnablement413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response SetPlatformClientEnablement413ApplicationProblemPlusJSONResponse) VisitSetPlatformClientEnablementResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type SetPlatformClientEnablement415ApplicationProblemPlusJSONResponse struct {
 	UnsupportedMediaTypeApplicationProblemPlusJSONResponse
 }
@@ -26950,6 +27172,22 @@ func (response ReplaceTenantPolicy412ApplicationProblemPlusJSONResponse) VisitRe
 	return err
 }
 
+type ReplaceTenantPolicy413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response ReplaceTenantPolicy413ApplicationProblemPlusJSONResponse) VisitReplaceTenantPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ReplaceTenantPolicy415ApplicationProblemPlusJSONResponse struct {
 	UnsupportedMediaTypeApplicationProblemPlusJSONResponse
 }
@@ -27304,6 +27542,22 @@ func (response ReplaceTemplate412ApplicationProblemPlusJSONResponse) VisitReplac
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReplaceTemplate413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response ReplaceTemplate413ApplicationProblemPlusJSONResponse) VisitReplaceTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PayloadTooLargeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }

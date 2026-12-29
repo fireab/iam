@@ -228,7 +228,7 @@ func TestRegistryCacheFollowsVersion(t *testing.T) {
 
 	// A change bumps the version; the next read ignores the old entry.
 	err = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
-		_, err := SetRedirectURIs(ctx, tx, c, []string{"https://spa.example.com/new"}, system)
+		_, err := Update(ctx, tx, c, Change{RedirectURIs: &[]string{"https://spa.example.com/new"}}, system)
 		return err
 	})
 	if err != nil {

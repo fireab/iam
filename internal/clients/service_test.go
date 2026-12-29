@@ -59,7 +59,7 @@ func TestCreateServiceClient(t *testing.T) {
 		}
 	}
 	if err := d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
-		_, err := SetRedirectURIs(ctx, tx, c, []string{"https://a.example.com/cb"}, system)
+		_, err := Update(ctx, tx, c, Change{RedirectURIs: &[]string{"https://a.example.com/cb"}}, system)
 		return err
 	}); err == nil {
 		t.Error("a Service Client took a redirect URI")

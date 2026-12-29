@@ -11,13 +11,13 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/branding"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/notify"
 	"github.com/fireab/iam/internal/platform/db"
@@ -94,10 +94,6 @@ func (s *Service) Sends(kind identity.Kind) bool {
 		return false
 	}
 }
-
-// maxSMSLength bounds a Tenant's own SMS text: longer ones are sent, and
-// charged, as many parts, while the budget counts messages.
-const maxSMSLength = 320
 
 // To is where a code goes and for whom: Value is an email address or phone
 // number (Kind), normalised, that AccountID says it controls. The code works
@@ -343,27 +339,25 @@ func (s *Service) Check(ctx context.Context, to To, code string) error {
 // bad template must not lock a Tenant's Members out.
 func (s *Service) text(ctx context.Context, c Origin, kind notify.Kind, ch notify.Channel, data any) (subject, body string, err error) {
 	for _, locale := range notify.Locales(c.Locale) {
-		var row dbgen.GetNotificationTemplateRow
-		err := pgx.ErrNoRows
+		var own notify.Message
+		err := branding.ErrTemplateNotFound
 		if c.TenantID != uuid.Nil {
 			err = s.pool.InTenantTx(ctx, c.TenantID, func(tx pgx.Tx) error {
 				var err error
-				row, err = dbgen.New(tx).GetNotificationTemplate(ctx, dbgen.GetNotificationTemplateParams{
-					TenantID: c.TenantID, Kind: string(kind), Channel: string(ch), Locale: locale,
-				})
+				own, err = branding.OwnMessage(ctx, tx, c.TenantID, branding.TemplateKey{Kind: kind, Channel: ch, Locale: locale})
 				return err
 			})
 		}
 		if err == nil {
-			subject, body, err = notify.Message{Subject: row.Subject.String, Body: row.Body}.Render(data)
-			if err == nil && ch == notify.ChannelSMS && utf8.RuneCountInString(body) > maxSMSLength {
-				err = fmt.Errorf("sms longer than %d characters", maxSMSLength)
+			subject, body, err = own.Render(data)
+			if err == nil && ch == notify.ChannelSMS {
+				err = notify.CheckSMS(body)
 			}
 			if err == nil {
 				return subject, body, nil
 			}
 			slog.WarnContext(ctx, "tenant message template skipped", "tenant_id", c.TenantID, "channel", ch, "locale", locale, "err", err)
-		} else if !errors.Is(err, pgx.ErrNoRows) {
+		} else if !errors.Is(err, branding.ErrTemplateNotFound) {
 			return "", "", fmt.Errorf("contact: message template: %w", err)
 		}
 		// The platform's text in the user's language comes before the

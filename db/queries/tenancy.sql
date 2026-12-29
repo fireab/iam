@@ -115,3 +115,16 @@ ORDER BY 1;
 -- name: DeleteMembership :one
 DELETE FROM memberships WHERE tenant_id = @tenant_id AND account_id = @account_id
 RETURNING *;
+
+-- name: TouchMembersWithRoles :many
+-- Gives every Member who has one of the Roles, but those in skip, a new
+-- version: the Roles are about to go.
+WITH holders AS ( -- always in the same order, or two deletions could wait for each other
+  SELECT m.id FROM memberships m
+  WHERE m.tenant_id = @tenant_id AND m.id <> ALL(@skip::uuid[])
+    AND EXISTS (SELECT 1 FROM membership_roles mr WHERE mr.membership_id = m.id AND mr.role_id = ANY(@roles::uuid[]))
+  ORDER BY m.id FOR NO KEY UPDATE
+)
+UPDATE memberships SET version = memberships.version + 1, updated_at = now()
+FROM holders WHERE memberships.id = holders.id
+RETURNING memberships.id;

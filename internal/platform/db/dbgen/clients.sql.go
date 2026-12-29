@@ -12,6 +12,27 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteClient = `-- name: DeleteClient :execrows
+DELETE FROM clients WHERE id = $1
+`
+
+func (q *Queries) DeleteClient(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteClient, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteClientJWKs = `-- name: DeleteClientJWKs :exec
+DELETE FROM client_jwks WHERE client_id = $1
+`
+
+func (q *Queries) DeleteClientJWKs(ctx context.Context, clientID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteClientJWKs, clientID)
+	return err
+}
+
 const deleteClientRedirectURIs = `-- name: DeleteClientRedirectURIs :exec
 DELETE FROM client_redirect_uris WHERE client_id = $1
 `
@@ -31,7 +52,7 @@ func (q *Queries) DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) e
 }
 
 const disableClientInTenant = `-- name: DisableClientInTenant :execrows
-UPDATE tenant_client_enablements SET enabled = false, updated_at = now()
+UPDATE tenant_client_enablements SET enabled = false, version = version + 1, updated_at = now()
 WHERE tenant_id = $1 AND client_id = $2 AND enabled
 `
 
@@ -52,7 +73,7 @@ func (q *Queries) DisableClientInTenant(ctx context.Context, arg DisableClientIn
 const enableClientInTenant = `-- name: EnableClientInTenant :execrows
 INSERT INTO tenant_client_enablements (tenant_id, client_id, enabled)
 VALUES ($1, $2, true)
-ON CONFLICT (tenant_id, client_id) DO UPDATE SET enabled = true, updated_at = now()
+ON CONFLICT (tenant_id, client_id) DO UPDATE SET enabled = true, version = tenant_client_enablements.version + 1, updated_at = now()
 WHERE NOT tenant_client_enablements.enabled
 `
 
@@ -145,19 +166,25 @@ func (q *Queries) GetClientVersion(ctx context.Context, clientID string) (int64,
 	return version, err
 }
 
-const getServiceClientSettings = `-- name: GetServiceClientSettings :one
-SELECT client_id, tenant_id, api_scopes, onboarding_methods FROM service_client_settings WHERE client_id = $1
+const getEnablement = `-- name: GetEnablement :one
+SELECT enabled, version FROM tenant_client_enablements
+WHERE tenant_id = $1 AND client_id = $2
 `
 
-func (q *Queries) GetServiceClientSettings(ctx context.Context, clientID uuid.UUID) (ServiceClientSetting, error) {
-	row := q.db.QueryRow(ctx, getServiceClientSettings, clientID)
-	var i ServiceClientSetting
-	err := row.Scan(
-		&i.ClientID,
-		&i.TenantID,
-		&i.ApiScopes,
-		&i.OnboardingMethods,
-	)
+type GetEnablementParams struct {
+	TenantID uuid.UUID
+	ClientID uuid.UUID
+}
+
+type GetEnablementRow struct {
+	Enabled bool
+	Version int64
+}
+
+func (q *Queries) GetEnablement(ctx context.Context, arg GetEnablementParams) (GetEnablementRow, error) {
+	row := q.db.QueryRow(ctx, getEnablement, arg.TenantID, arg.ClientID)
+	var i GetEnablementRow
+	err := row.Scan(&i.Enabled, &i.Version)
 	return i, err
 }
 
@@ -179,6 +206,42 @@ func (q *Queries) GetTenantBySlug(ctx context.Context, slug string) (Tenant, err
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const holdEnablement = `-- name: HoldEnablement :one
+SELECT client_id FROM tenant_client_enablements
+WHERE tenant_id = $1 AND client_id = $2 AND enabled FOR SHARE
+`
+
+type HoldEnablementParams struct {
+	TenantID uuid.UUID
+	ClientID uuid.UUID
+}
+
+// The same for a Platform Client's enablement in the Tenant.
+func (q *Queries) HoldEnablement(ctx context.Context, arg HoldEnablementParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, holdEnablement, arg.TenantID, arg.ClientID)
+	var client_id uuid.UUID
+	err := row.Scan(&client_id)
+	return client_id, err
+}
+
+const holdTenantClient = `-- name: HoldTenantClient :one
+SELECT id FROM clients WHERE id = $1 AND owner_tenant_id = $2::uuid AND enabled FOR SHARE
+`
+
+type HoldTenantClientParams struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+}
+
+// Keeps an enabled Client the Tenant owns from being changed until the
+// transaction ends.
+func (q *Queries) HoldTenantClient(ctx context.Context, arg HoldTenantClientParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, holdTenantClient, arg.ID, arg.TenantID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const insertClient = `-- name: InsertClient :one
@@ -377,52 +440,29 @@ func (q *Queries) ListActiveClientSecretHashes(ctx context.Context, clientID uui
 	return items, nil
 }
 
-const listClientJWKs = `-- name: ListClientJWKs :many
-SELECT kid, jwk FROM client_jwks WHERE client_id = $1 ORDER BY kid
+const listJWKsOfClients = `-- name: ListJWKsOfClients :many
+SELECT client_id, kid, jwk FROM client_jwks WHERE client_id = ANY($1::uuid[]) ORDER BY kid
 `
 
-type ListClientJWKsRow struct {
-	Kid string
-	Jwk []byte
+type ListJWKsOfClientsRow struct {
+	ClientID uuid.UUID
+	Kid      string
+	Jwk      []byte
 }
 
-func (q *Queries) ListClientJWKs(ctx context.Context, clientID uuid.UUID) ([]ListClientJWKsRow, error) {
-	rows, err := q.db.Query(ctx, listClientJWKs, clientID)
+func (q *Queries) ListJWKsOfClients(ctx context.Context, clientIds []uuid.UUID) ([]ListJWKsOfClientsRow, error) {
+	rows, err := q.db.Query(ctx, listJWKsOfClients, clientIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListClientJWKsRow{}
+	items := []ListJWKsOfClientsRow{}
 	for rows.Next() {
-		var i ListClientJWKsRow
-		if err := rows.Scan(&i.Kid, &i.Jwk); err != nil {
+		var i ListJWKsOfClientsRow
+		if err := rows.Scan(&i.ClientID, &i.Kid, &i.Jwk); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listClientRedirectURIs = `-- name: ListClientRedirectURIs :many
-SELECT uri FROM client_redirect_uris WHERE client_id = $1 ORDER BY uri
-`
-
-func (q *Queries) ListClientRedirectURIs(ctx context.Context, clientID uuid.UUID) ([]string, error) {
-	rows, err := q.db.Query(ctx, listClientRedirectURIs, clientID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var uri string
-		if err := rows.Scan(&uri); err != nil {
-			return nil, err
-		}
-		items = append(items, uri)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -431,22 +471,33 @@ func (q *Queries) ListClientRedirectURIs(ctx context.Context, clientID uuid.UUID
 }
 
 const listPlatformClients = `-- name: ListPlatformClients :many
-SELECT c.client_id, COALESCE(e.enabled, false)::boolean AS tenant_enabled
+SELECT c.id, c.client_id, c.name, c.type, COALESCE(e.enabled, false)::boolean AS tenant_enabled,
+       COALESCE(e.version, 0)::bigint AS enablement_version
 FROM clients c
 LEFT JOIN tenant_client_enablements e ON e.client_id = c.id AND e.tenant_id = $1
-WHERE c.owner = 'platform' AND c.enabled
-ORDER BY c.client_id
+WHERE c.owner = 'platform' AND c.enabled AND c.id > $2::uuid
+ORDER BY c.id LIMIT $3
 `
 
-type ListPlatformClientsRow struct {
-	ClientID      string
-	TenantEnabled bool
+type ListPlatformClientsParams struct {
+	TenantID uuid.UUID
+	After    uuid.UUID
+	PageSize int32
 }
 
-// Every Platform Client that is enabled globally, with its enablement in
-// the Tenant (false when it has no row there).
-func (q *Queries) ListPlatformClients(ctx context.Context, tenantID uuid.UUID) ([]ListPlatformClientsRow, error) {
-	rows, err := q.db.Query(ctx, listPlatformClients, tenantID)
+type ListPlatformClientsRow struct {
+	ID                uuid.UUID
+	ClientID          string
+	Name              string
+	Type              ClientType
+	TenantEnabled     bool
+	EnablementVersion int64
+}
+
+// A page of the Platform Clients that are enabled globally, with their
+// enablement in the Tenant (false, version 0 without a row there).
+func (q *Queries) ListPlatformClients(ctx context.Context, arg ListPlatformClientsParams) ([]ListPlatformClientsRow, error) {
+	rows, err := q.db.Query(ctx, listPlatformClients, arg.TenantID, arg.After, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -454,7 +505,14 @@ func (q *Queries) ListPlatformClients(ctx context.Context, tenantID uuid.UUID) (
 	items := []ListPlatformClientsRow{}
 	for rows.Next() {
 		var i ListPlatformClientsRow
-		if err := rows.Scan(&i.ClientID, &i.TenantEnabled); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClientID,
+			&i.Name,
+			&i.Type,
+			&i.TenantEnabled,
+			&i.EnablementVersion,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -463,6 +521,180 @@ func (q *Queries) ListPlatformClients(ctx context.Context, tenantID uuid.UUID) (
 		return nil, err
 	}
 	return items, nil
+}
+
+const listRedirectURIsOfClients = `-- name: ListRedirectURIsOfClients :many
+SELECT client_id, uri FROM client_redirect_uris WHERE client_id = ANY($1::uuid[]) ORDER BY uri
+`
+
+func (q *Queries) ListRedirectURIsOfClients(ctx context.Context, clientIds []uuid.UUID) ([]ClientRedirectUri, error) {
+	rows, err := q.db.Query(ctx, listRedirectURIsOfClients, clientIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClientRedirectUri{}
+	for rows.Next() {
+		var i ClientRedirectUri
+		if err := rows.Scan(&i.ClientID, &i.Uri); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listServiceSettingsOfClients = `-- name: ListServiceSettingsOfClients :many
+SELECT client_id, tenant_id, api_scopes, onboarding_methods FROM service_client_settings WHERE client_id = ANY($1::uuid[])
+`
+
+func (q *Queries) ListServiceSettingsOfClients(ctx context.Context, clientIds []uuid.UUID) ([]ServiceClientSetting, error) {
+	rows, err := q.db.Query(ctx, listServiceSettingsOfClients, clientIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ServiceClientSetting{}
+	for rows.Next() {
+		var i ServiceClientSetting
+		if err := rows.Scan(
+			&i.ClientID,
+			&i.TenantID,
+			&i.ApiScopes,
+			&i.OnboardingMethods,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTenantClients = `-- name: ListTenantClients :many
+SELECT id, client_id, version, owner, owner_tenant_id, type, name, first_party, development, token_endpoint_auth, backchannel_logout_uri, post_logout_redirect_uris, audience, introspection_enabled, allowed_scopes, enabled, created_at, updated_at, pkce_optional FROM clients
+WHERE owner_tenant_id = $1::uuid AND id > $2::uuid
+  AND ($3::client_type IS NULL OR type = $3::client_type)
+ORDER BY id LIMIT $4
+`
+
+type ListTenantClientsParams struct {
+	TenantID uuid.UUID
+	After    uuid.UUID
+	Type     NullClientType
+	PageSize int32
+}
+
+// A page of the Clients a Tenant owns.
+func (q *Queries) ListTenantClients(ctx context.Context, arg ListTenantClientsParams) ([]Client, error) {
+	rows, err := q.db.Query(ctx, listTenantClients,
+		arg.TenantID,
+		arg.After,
+		arg.Type,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Client{}
+	for rows.Next() {
+		var i Client
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClientID,
+			&i.Version,
+			&i.Owner,
+			&i.OwnerTenantID,
+			&i.Type,
+			&i.Name,
+			&i.FirstParty,
+			&i.Development,
+			&i.TokenEndpointAuth,
+			&i.BackchannelLogoutUri,
+			&i.PostLogoutRedirectUris,
+			&i.Audience,
+			&i.IntrospectionEnabled,
+			&i.AllowedScopes,
+			&i.Enabled,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.PkceOptional,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockEnablement = `-- name: LockEnablement :one
+SELECT enabled, version FROM tenant_client_enablements
+WHERE tenant_id = $1 AND client_id = $2 FOR UPDATE
+`
+
+type LockEnablementParams struct {
+	TenantID uuid.UUID
+	ClientID uuid.UUID
+}
+
+type LockEnablementRow struct {
+	Enabled bool
+	Version int64
+}
+
+func (q *Queries) LockEnablement(ctx context.Context, arg LockEnablementParams) (LockEnablementRow, error) {
+	row := q.db.QueryRow(ctx, lockEnablement, arg.TenantID, arg.ClientID)
+	var i LockEnablementRow
+	err := row.Scan(&i.Enabled, &i.Version)
+	return i, err
+}
+
+const lockTenantClient = `-- name: LockTenantClient :one
+SELECT id, client_id, version, owner, owner_tenant_id, type, name, first_party, development, token_endpoint_auth, backchannel_logout_uri, post_logout_redirect_uris, audience, introspection_enabled, allowed_scopes, enabled, created_at, updated_at, pkce_optional FROM clients WHERE id = $1 AND owner_tenant_id = $2::uuid FOR NO KEY UPDATE
+`
+
+type LockTenantClientParams struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+}
+
+// For any change of a Client or of what it defines (Roles, Permissions): one
+// at a time. Members keep signing in meanwhile (their Grants only need the
+// row to stay).
+func (q *Queries) LockTenantClient(ctx context.Context, arg LockTenantClientParams) (Client, error) {
+	row := q.db.QueryRow(ctx, lockTenantClient, arg.ID, arg.TenantID)
+	var i Client
+	err := row.Scan(
+		&i.ID,
+		&i.ClientID,
+		&i.Version,
+		&i.Owner,
+		&i.OwnerTenantID,
+		&i.Type,
+		&i.Name,
+		&i.FirstParty,
+		&i.Development,
+		&i.TokenEndpointAuth,
+		&i.BackchannelLogoutUri,
+		&i.PostLogoutRedirectUris,
+		&i.Audience,
+		&i.IntrospectionEnabled,
+		&i.AllowedScopes,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PkceOptional,
+	)
+	return i, err
 }
 
 const purgeUsedClientAssertions = `-- name: PurgeUsedClientAssertions :execrows
@@ -476,6 +708,51 @@ func (q *Queries) PurgeUsedClientAssertions(ctx context.Context) (int64, error) 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const updateClient = `-- name: UpdateClient :exec
+UPDATE clients
+SET name = $1, post_logout_redirect_uris = $2, allowed_scopes = $3,
+    backchannel_logout_uri = $4, introspection_enabled = $5, enabled = $6
+WHERE id = $7
+`
+
+type UpdateClientParams struct {
+	Name                   string
+	PostLogoutRedirectUris []string
+	AllowedScopes          []string
+	BackchannelLogoutUri   pgtype.Text
+	IntrospectionEnabled   bool
+	Enabled                bool
+	ID                     uuid.UUID
+}
+
+func (q *Queries) UpdateClient(ctx context.Context, arg UpdateClientParams) error {
+	_, err := q.db.Exec(ctx, updateClient,
+		arg.Name,
+		arg.PostLogoutRedirectUris,
+		arg.AllowedScopes,
+		arg.BackchannelLogoutUri,
+		arg.IntrospectionEnabled,
+		arg.Enabled,
+		arg.ID,
+	)
+	return err
+}
+
+const updateServiceClientSettings = `-- name: UpdateServiceClientSettings :exec
+UPDATE service_client_settings SET api_scopes = $1, onboarding_methods = $2 WHERE client_id = $3
+`
+
+type UpdateServiceClientSettingsParams struct {
+	ApiScopes         []string
+	OnboardingMethods []string
+	ClientID          uuid.UUID
+}
+
+func (q *Queries) UpdateServiceClientSettings(ctx context.Context, arg UpdateServiceClientSettingsParams) error {
+	_, err := q.db.Exec(ctx, updateServiceClientSettings, arg.ApiScopes, arg.OnboardingMethods, arg.ClientID)
+	return err
 }
 
 const useClientAssertion = `-- name: UseClientAssertion :execrows

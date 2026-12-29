@@ -12,10 +12,6 @@ VALUES (@id, @client_id, @tenant_id, @name, sqlc.narg(description))
 ON CONFLICT ON CONSTRAINT roles_client_name DO NOTHING
 RETURNING *;
 
--- name: LockRole :one
--- Serialises changes of one Role's Permissions.
-SELECT * FROM roles WHERE id = @id AND client_id = @client_id FOR UPDATE;
-
 -- name: GetAssignableRole :one
 -- A Role as seen from the Tenant: its own Clients' Roles and the Platform
 -- Clients' (RLS shows no others in tenant scope).
@@ -35,16 +31,50 @@ WHERE (r.id = sqlc.narg(id)::uuid OR r.name = sqlc.narg(name)::text)
              SELECT 1 FROM tenant_client_enablements e
              WHERE e.client_id = c.id AND e.tenant_id = @tenant_id::uuid AND e.enabled)));
 
+-- name: ListRoleIDs :many
+SELECT id FROM roles WHERE client_id = @client_id ORDER BY id;
+
+-- name: LockRolesForDelete :exec
+-- Waits for the assignments of these Roles that are not committed yet.
+SELECT 1 FROM roles WHERE id = ANY(@ids::uuid[]) ORDER BY id FOR UPDATE;
+
+-- name: DescribeRole :exec
+-- A new version of the Role: its description, its Permissions or both changed.
+UPDATE roles SET description = sqlc.narg(description), version = version + 1 WHERE id = @id;
+
+-- name: DeleteRole :exec
+DELETE FROM roles WHERE id = @id AND client_id = @client_id;
+
+-- name: ListClientPermissions :many
+-- A page of a Client's Permissions as seen from the Tenant, or one of them.
+SELECT * FROM permissions
+WHERE client_id = @client_id AND (tenant_id IS NULL OR tenant_id = @tenant_id::uuid)
+  AND id > @after::uuid AND (sqlc.narg(id)::uuid IS NULL OR id = sqlc.narg(id)::uuid)
+ORDER BY id LIMIT @page_size;
+
+-- name: DescribePermission :exec
+UPDATE permissions SET description = sqlc.narg(description), version = version + 1 WHERE id = @id;
+
+-- name: TouchRolesOfPermission :many
+-- The Roles that lose the Permission have a new version.
+UPDATE roles SET version = version + 1
+WHERE id IN (SELECT role_id FROM role_permissions WHERE permission_id = @permission_id)
+RETURNING name;
+
+-- name: DeletePermission :exec
+DELETE FROM permissions WHERE id = @id AND client_id = @client_id;
+
 -- name: ListClientRoles :many
--- A Client's Roles as seen from the Tenant.
-SELECT r.id, r.name, r.description,
+-- A page of a Client's Roles as seen from the Tenant, or one of them.
+SELECT r.id, r.name, r.description, r.version, r.created_at,
        coalesce(array_agg(p.name ORDER BY p.name) FILTER (WHERE p.name IS NOT NULL), '{}')::text[] AS permissions
 FROM roles r
 LEFT JOIN role_permissions rp ON rp.role_id = r.id
 LEFT JOIN permissions p ON p.id = rp.permission_id
 WHERE r.client_id = @client_id AND (r.tenant_id IS NULL OR r.tenant_id = @tenant_id::uuid)
+  AND r.id > @after::uuid AND (sqlc.narg(id)::uuid IS NULL OR r.id = sqlc.narg(id)::uuid)
 GROUP BY r.id
-ORDER BY r.name;
+ORDER BY r.id LIMIT @page_size;
 
 -- name: ListPermissionsByName :many
 SELECT id, name, description FROM permissions WHERE client_id = @client_id AND name = ANY(@names::text[]);

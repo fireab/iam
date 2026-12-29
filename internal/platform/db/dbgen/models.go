@@ -518,6 +518,14 @@ type AccountIdentifier struct {
 	CreatedAt  pgtype.Timestamptz
 }
 
+type Asset struct {
+	ID          uuid.UUID
+	TenantID    uuid.UUID
+	ContentType string
+	Bytes       []byte
+	CreatedAt   pgtype.Timestamptz
+}
+
 type AuditEvent struct {
 	ID               uuid.UUID
 	OccurredAt       pgtype.Timestamptz
@@ -739,6 +747,7 @@ type NotificationTemplate struct {
 	Subject   pgtype.Text
 	Body      string
 	UpdatedAt pgtype.Timestamptz
+	Version   int64
 }
 
 type OutboxEvent struct {
@@ -770,6 +779,7 @@ type Permission struct {
 	Name        string
 	Description pgtype.Text
 	CreatedAt   pgtype.Timestamptz
+	Version     int64
 }
 
 type RecoveryCode struct {
@@ -801,6 +811,7 @@ type Role struct {
 	Name        string
 	Description pgtype.Text
 	CreatedAt   pgtype.Timestamptz
+	Version     int64
 }
 
 type RolePermission struct {
@@ -863,6 +874,7 @@ type TenantAttributeDef struct {
 	UserEditable bool
 	CreatedAt    pgtype.Timestamptz
 	UpdatedAt    pgtype.Timestamptz
+	Version      int64
 }
 
 type TenantClientEnablement struct {
@@ -870,6 +882,7 @@ type TenantClientEnablement struct {
 	ClientID  uuid.UUID
 	Enabled   bool
 	UpdatedAt pgtype.Timestamptz
+	Version   int64
 }
 
 type TenantPolicy struct {

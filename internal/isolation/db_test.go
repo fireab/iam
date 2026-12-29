@@ -75,6 +75,9 @@ var cases = map[string]tableCase{
 		return `INSERT INTO notification_templates (id, tenant_id, kind, channel, locale, body)
 			VALUES ($1, $2, 'code', 'sms', $3, '{{.Code}}')`, []any{uuid.New(), t.id, uuid.NewString()}
 	}},
+	"assets": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		return `INSERT INTO assets (id, tenant_id, content_type, bytes) VALUES ($1, $2, 'image/png', 'x')`, []any{uuid.New(), t.id}
+	}},
 	"tenant_policies": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
 		// One row per Tenant: replace it (the upsert still writes t's row).
 		return `INSERT INTO tenant_policies (tenant_id) VALUES ($1) ON CONFLICT (tenant_id) DO UPDATE SET version = tenant_policies.version + 1`, []any{t.id}

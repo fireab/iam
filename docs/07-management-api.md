@@ -19,7 +19,7 @@ The spec has the exact schemas, errors and examples; this page has the rules beh
 - Errors use RFC 9457 `application/problem+json` with a stable `type`, e.g. `https://iam.example.com/errors/onboarding_method_not_allowed`. The `Problem` schema in the spec lists every code.
 - `422` answers list the invalid parts in `errors`, each with a JSON Pointer; no answer repeats a value of the request.
 - An action on one resource is a verb after a colon: `POST /tenants/{ten}:suspend`. Three keep a path segment: `/invitations/{inv}/resend`, `/webhooks/{whk}/test` and `/webhooks/deliveries/{whd}/replay`.
-- An unknown member of a body is refused (`400`), so `tenant_id` or `first_party` in a tenant request is never ignored silently. Bodies are at most 1 MB (`413`), of the content type in the spec (`415`).
+- An unknown member of a body is refused (`400`), so `tenant_id` or `first_party` in a tenant request is never ignored silently. So is `null` where the spec does not allow it (`422`), and a NUL character anywhere (`400`). Bodies are at most 1 MB (`413`), of the content type in the spec (`415`).
 - Rate limits are per Service Client and are reported in `RateLimit-*` headers (not sent yet: 123ru7v3k7j); when exceeded the response is `429` with `Retry-After`.
 
 ## 3. Tenant-scoped endpoints
@@ -54,6 +54,16 @@ Members (built in 123ru7v3k7f):
 - **A pending Member** has an empty list of Grants, and revoking them writes nothing. What else it shows is below.
 - **Filters.** `attribute` is `key:value`, read by the type of the definition. `identifier` matches the primary email or phone, which are the ones shown. In a query string `+` is `%2B`.
 - **Another Tenant's** Member answers `404` on every one of these endpoints, exactly like one that does not exist. A Role the Tenant cannot use is `422 role_not_assignable`, whether or not it exists elsewhere.
+
+Tenant configuration (built in 123ru7v3k7g):
+
+- **ETags.** The Tenant Policy and the branding share one, since the branding is a section of the Policy: changing either makes the other's tag old. A Claim Mapping's is a hash of the list, and the others are versions. What was never saved (a Client Policy, an enablement, a Tenant's own message template) has `"0"`. A change to what is already so keeps the tag and writes no event; a refused one changes nothing.
+- **Policies.** `422 policy_invalid`, `policy_looser` (a Client Policy) or `policy_conflict` (a Tenant Policy that contradicts a Client Policy) lists every setting at fault. The answer to a PUT has the `diff`.
+- **Clients.** `/clients/{cli}` itself is for the Tenant's own Clients; a Platform Client is `404` there. Its Claim Mapping, Client Policy, Roles and Permissions can be read, and the first two set, while the Tenant has it enabled. `type`, `auth_method`, `development` and `client_id` never change. `enabled: false` and DELETE revoke the Client's Grants. A deleted Client gets no back-channel logout, as nothing is left to say where to send it.
+- **No gain of rights.** `clients:manage` would otherwise be every scope: its holder could make a Service Client with more, or take one over. So a token cannot create a Service Client with a scope it lacks, or an Onboarding Method its own Client may not use, nor change the `service` settings or keys, or reset the secret, of one that has such. It can disable or delete it. The refusal is `403 insufficient_scope`.
+- **Deleting a Role or a Client** takes its Roles from every Member, whose versions grow. There is one event, `role.deleted` or `client.deleted`, not a `role.unassigned` for each Member. Deleting a Permission takes it from every Role, and removes the Claim Mappings that need it as a scope.
+- **Assets** are PNG or JPEG, at most 256 KB as sent and as stored, and at most 2048 pixels on each side. The IAM decodes the image and encodes it again, so metadata and anything hidden behind the image are gone. WebP is left out for now: Go's standard library cannot read it. Nothing serves an asset yet; the login page will (M6).
+- **Message templates** are plain text with the placeholders of that message, and must have its code or link. A kind, channel or locale the IAM does not send is `404`.
 
 What can be changed with PATCH also has `GET .../{id}`, with its `ETag`. Besides the table: `POST /clients/{cli}:reset-secret` (new secret, shown once; the earlier one stops at once) and `GET /webhooks/{whk}/deliveries` (the delivery log, which gives the ID to replay).
 

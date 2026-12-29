@@ -248,7 +248,8 @@ func TestCreateUserRefusals(t *testing.T) {
 	e := newEnv(t, fastArgon2)
 	a := e.userAPI(t)
 	e.inTenant(t, func(ctx context.Context, tx pgx.Tx) error {
-		return tenancy.DefineAttribute(ctx, tx, e.tenantID, tenancy.AttributeDef{Key: "region", Type: tenancy.AttributeString}, system)
+		_, err := tenancy.DefineAttribute(ctx, tx, e.tenantID, tenancy.AttributeDef{Key: "region", Type: tenancy.AttributeString}, system)
+		return err
 	})
 	people := e.count(t, `SELECT count(*) FROM accounts`)
 	e.stranger(t, "known@example.com")

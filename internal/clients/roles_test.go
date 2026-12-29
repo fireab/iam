@@ -75,7 +75,7 @@ func newRolesWorld(t *testing.T) rolesWorld {
 // define declares the Permissions and a Role holding them.
 func (w rolesWorld) define(tx pgx.Tx, c Client, name string, role *Role, permissions ...string) error {
 	for _, p := range permissions {
-		if err := DeclarePermission(context.Background(), tx, c, p, "", system); err != nil {
+		if _, err := DeclarePermission(context.Background(), tx, c, p, "", system); err != nil {
 			return err
 		}
 	}
@@ -135,12 +135,17 @@ func TestTenantDefinesOnlyItsOwnRoles(t *testing.T) {
 		role Role
 	}{"platform client": {w.platform, w.platformRole}, "another tenant's client": {w.beta.client, w.betaRole}} {
 		for what, fn := range map[string]func(pgx.Tx) error{
-			"declare": func(tx pgx.Tx) error { return DeclarePermission(ctx, tx, tc.c, "report:delete", "", system) },
+			"declare": func(tx pgx.Tx) error {
+				_, err := DeclarePermission(ctx, tx, tc.c, "report:delete", "", system)
+				return err
+			},
 			"define": func(tx pgx.Tx) error {
 				_, err := DefineRole(ctx, tx, tc.c, NewRole{Name: "owner"}, system)
 				return err
 			},
-			"change": func(tx pgx.Tx) error { return SetRolePermissions(ctx, tx, tc.c, tc.role.ID, nil, system) },
+			"change": func(tx pgx.Tx) error {
+				return UpdateRole(ctx, tx, tc.c, tc.role, RoleChange{Permissions: &[]string{}}, system)
+			},
 		} {
 			if err := w.tenantErr(w.acme, fn); !errors.Is(err, ErrNotRoleOwner) {
 				t.Errorf("%s, %s: err = %v, want ErrNotRoleOwner", name, what, err)
@@ -168,7 +173,7 @@ func TestTenantDefinesOnlyItsOwnRoles(t *testing.T) {
 	}
 	// A Role holds its own Client's Permissions only.
 	if err := w.tenantErr(w.acme, func(tx pgx.Tx) error {
-		return SetRolePermissions(ctx, tx, w.acme.client, w.acmeRole.ID, []string{"report:read"}, system)
+		return UpdateRole(ctx, tx, w.acme.client, w.acmeRole, RoleChange{Permissions: &[]string{"report:read"}}, system)
 	}); !errors.Is(err, ErrUnknownPermission) {
 		t.Errorf("another client's permission: err = %v", err)
 	}
@@ -196,7 +201,7 @@ func TestTenantCannotSeeOrAssignForeignRoles(t *testing.T) {
 			c    Client
 			want int
 		}{{w.beta.client, 0}, {w.platform, 1}, {w.acme.client, 2}} {
-			roles, err := ListRoles(ctx, tx, w.acme.id, tc.c)
+			roles, err := ListRoles(ctx, tx, w.acme.id, tc.c, uuid.Nil, 100)
 			if err != nil {
 				return err
 			}
@@ -282,7 +287,7 @@ func TestAssignedRolesResolvePerAudience(t *testing.T) {
 	// A Role that loses a Permission, and one taken away.
 	w.inTenant(t, w.acme, func(tx pgx.Tx) error {
 		for range 2 {
-			if err := SetRolePermissions(ctx, tx, w.acme.client, w.acmeRole.ID, []string{"inventory:write"}, system); err != nil {
+			if err := UpdateRole(ctx, tx, w.acme.client, w.acmeRole, RoleChange{Permissions: &[]string{"inventory:write"}}, system); err != nil {
 				return err
 			}
 			if err := UnassignRole(ctx, tx, w.acme.id, w.acme.membership, w.acmeSecondRole.ID, system); err != nil {
@@ -294,7 +299,7 @@ func TestAssignedRolesResolvePerAudience(t *testing.T) {
 	if got, want := w.authority(t, w.acme, w.acme.client), (token.Authority{Roles: []string{"manager"}, Permissions: []string{"inventory:write"}}); !reflect.DeepEqual(got, want) {
 		t.Errorf("after the changes = %+v, want %+v", got, want)
 	}
-	for _, action := range []string{actionRoleUnassigned, "role.permissions_changed"} {
+	for _, action := range []string{actionRoleUnassigned, "role.updated"} {
 		if n := w.count(t, `SELECT count(*) FROM audit_events WHERE action = $1`, action); n != 1 {
 			t.Errorf("%d %s events, want 1", n, action)
 		}
@@ -362,7 +367,10 @@ func TestRoleAndPermissionNames(t *testing.T) {
 	ctx := context.Background()
 	long := strings.Repeat("a", maxNameLength)
 	for _, name := range []string{"", "openid", "Inventory:read", "inventory:", ":read", "a b:read", long + ":x"} {
-		if err := w.tenantErr(w.acme, func(tx pgx.Tx) error { return DeclarePermission(ctx, tx, w.acme.client, name, "", system) }); err == nil {
+		if err := w.tenantErr(w.acme, func(tx pgx.Tx) error {
+			_, err := DeclarePermission(ctx, tx, w.acme.client, name, "", system)
+			return err
+		}); err == nil {
 			t.Errorf("permission %q accepted", name)
 		}
 	}
@@ -376,13 +384,13 @@ func TestRoleAndPermissionNames(t *testing.T) {
 	}
 	// The same names again; another Client may use them.
 	w.inTenant(t, w.acme, func(tx pgx.Tx) error {
-		if err := DeclarePermission(ctx, tx, w.acme.client, "inventory:read", "", system); !errors.Is(err, ErrPermissionExists) {
+		if _, err := DeclarePermission(ctx, tx, w.acme.client, "inventory:read", "", system); !errors.Is(err, ErrPermissionExists) {
 			t.Errorf("declared twice: err = %v", err)
 		}
 		if _, err := DefineRole(ctx, tx, w.acme.client, NewRole{Name: "manager"}, system); !errors.Is(err, ErrRoleExists) {
 			t.Errorf("defined twice: err = %v", err)
 		}
-		if err := SetRolePermissions(ctx, tx, w.acme.client, uuid.New(), nil, system); !errors.Is(err, ErrRoleNotFound) {
+		if _, err := GetRole(ctx, tx, w.acme.id, w.acme.client, uuid.New()); !errors.Is(err, ErrRoleNotFound) {
 			t.Errorf("unknown role: err = %v", err)
 		}
 		return nil

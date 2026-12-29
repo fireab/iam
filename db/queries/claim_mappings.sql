@@ -23,3 +23,13 @@ SELECT DISTINCT ON (claim_name) *
 FROM claim_mappings
 WHERE client_id = @client_id AND (tenant_id = @tenant_id::uuid OR tenant_id IS NULL)
 ORDER BY claim_name, tenant_id NULLS LAST;
+
+-- name: ListTenantClaimMappings :many
+SELECT * FROM claim_mappings WHERE client_id = @client_id AND tenant_id = @tenant_id::uuid ORDER BY claim_name;
+
+-- name: DeleteMappingsNeedingScope :many
+DELETE FROM claim_mappings WHERE client_id = @client_id AND required_scope = @scope RETURNING claim_name;
+
+-- name: LockClaimMappings :exec
+-- Serialises changes of one Client's mappings in one Tenant.
+SELECT pg_advisory_xact_lock(hashtextextended(@lock_key::text, 0));
