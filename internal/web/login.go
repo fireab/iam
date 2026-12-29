@@ -691,7 +691,11 @@ func (l *Login) reuseSession(v view) bool {
 	if err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		acc, err = identity.GetAccount(ctx, tx, sess.AccountID)
 		return err
-	}); err != nil || acc.Status != identity.StatusActive {
+	}); err != nil {
+		slog.WarnContext(ctx, "account lookup failed; asking for credentials", "err", err)
+		return false
+	}
+	if acc.Status != identity.StatusActive {
 		return false
 	}
 	actor := audit.Actor{Type: audit.ActorAccount, ID: &sess.AccountID, IP: clientIP(v.r), UserAgent: v.r.UserAgent()}
