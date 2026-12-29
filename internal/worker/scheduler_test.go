@@ -43,6 +43,12 @@ func TestDefaultJobsRunAsAppRole(t *testing.T) {
 		_, err = tx.Exec(ctx, `
 			INSERT INTO used_client_assertions (client_id, jti, expires_at) VALUES
 			  ('svc', 'expired', now() - interval '1 hour'), ('svc', 'current', now() + interval '1 minute')`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO idempotency_keys (caller, key, request_mac, key_version, expires_at) VALUES
+			  ('client:x', 'expired', '\x00', 1, now() - interval '1 second'), ('client:x', 'current', '\x00', 1, now() + interval '1 minute')`)
 		return err
 	})
 	if err != nil {
@@ -73,6 +79,13 @@ func TestDefaultJobsRunAsAppRole(t *testing.T) {
 		}
 		if jtis != "current" {
 			t.Errorf("used assertions after purge = %s, want only the current one", jtis)
+		}
+		var keys string
+		if err := tx.QueryRow(ctx, `SELECT string_agg(key, ',') FROM idempotency_keys`).Scan(&keys); err != nil {
+			t.Fatal(err)
+		}
+		if keys != "current" {
+			t.Errorf("idempotency keys after purge = %s, want only the current one", keys)
 		}
 		if !slices.Equal(types, []string{"in a log", "pending"}) {
 			t.Errorf("outbox after purge = %v, want the pending event and the one in a delivery log", types)

@@ -34,7 +34,13 @@ info:
     RFC 3339 in UTC. Lists return `data` and `next_cursor`. Errors are RFC 9457
     problems: decide on `type`. Clients must accept new members, enum values and
     error codes. Rate limits are per Service Client, or per Account in the
-    consoles and the portal, and are reported in the `RateLimit-*` headers.
+    consoles and the portal. The limit slides: each request counts until a
+    window's length after it was made. Every answer to an authenticated
+    caller reports it in the `RateLimit-*` headers, errors included; `401`,
+    and `404` for a path that is not served, do not. The headers are also
+    absent while the IAM cannot count (requests are then not limited). Over
+    the limit the answer is `429 rate_limited` with `Retry-After`, and
+    nothing was done: a POST may be repeated with the same `Idempotency-Key`.
 
     **Operational endpoints.** They are served on the public listener
     (`IAM_HTTP_ADDR`, default :8080). The same `/health/*` endpoints and
@@ -175,8 +181,6 @@ paths:
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
@@ -226,8 +230,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
@@ -288,8 +290,6 @@ paths:
 
         Webhooks: `membership.suspended`, or `membership.updated` with the new `status` or
         `attributes_changed` (the keys, not the values).
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
@@ -360,8 +360,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
@@ -408,8 +406,6 @@ paths:
         Errors of its own:
 
         - `422 role_not_assignable`: the Role belongs to a Client this Tenant cannot use, or does not exist.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
@@ -478,8 +474,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
@@ -520,8 +514,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
@@ -573,8 +565,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7f
       security:
@@ -631,8 +621,6 @@ paths:
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-
-        The `RateLimit-*` headers and `429` come with 123ru7v3k7j.
 
         Errors of its own:
 
@@ -702,8 +690,6 @@ paths:
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7e
       security:
@@ -760,8 +746,6 @@ paths:
         - `429 resend_limit_reached`: the daily limit of this Invitation is used up.
           `Retry-After` lasts until the next UTC day.
         - `404 not_found`: also when it was accepted, declined or cancelled.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7e
       security:
@@ -816,8 +800,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7e
       security:
@@ -854,8 +836,6 @@ paths:
       description: |
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -905,8 +885,6 @@ paths:
 
         - `422 policy_conflict`: together with the Client Policy of one of the Tenant's Clients the settings contradict each other; `errors` names the Client.
         - `422 policy_invalid`: the document breaks the schema or a platform limit; `errors` lists each one.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -967,8 +945,6 @@ paths:
       description: |
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1015,8 +991,6 @@ paths:
 
         - `409 already_exists`: the key is taken.
         - `409 in_use`: Members still have values from an earlier definition of the key.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1079,8 +1053,6 @@ paths:
       description: |
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1131,8 +1103,6 @@ paths:
         Errors of its own:
 
         - `409 in_use`: a Member has a value and `type` would change, or has an enum value that would go away.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1203,8 +1173,6 @@ paths:
         Errors of its own:
 
         - `409 in_use`: a Member has a value for it.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1245,8 +1213,6 @@ paths:
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1297,8 +1263,6 @@ paths:
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1364,8 +1328,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1419,8 +1381,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1488,8 +1448,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1535,8 +1493,6 @@ paths:
         Errors of its own:
 
         - `409 invalid_state`: the `auth_method` of the Client uses no secret.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1589,8 +1545,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1643,8 +1597,6 @@ paths:
         Errors of its own:
 
         - `422 claim_reserved`: the claim is one the IAM sets itself.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1711,8 +1663,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1766,8 +1716,6 @@ paths:
 
         - `422 policy_invalid`: the document breaks the schema or a platform limit; `errors` lists each one.
         - `422 policy_looser`: a setting is looser than the Tenant Policy; `errors` lists each one.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1833,8 +1781,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1884,8 +1830,6 @@ paths:
 
         - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
         - `409 already_exists`: the Client already has one with this name.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -1953,8 +1897,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -2007,8 +1949,6 @@ paths:
         Errors of its own:
 
         - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -2079,8 +2019,6 @@ paths:
         Errors of its own:
 
         - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -2120,8 +2058,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -2171,8 +2107,6 @@ paths:
 
         - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
         - `409 already_exists`: the Client already has one with this name.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -2240,8 +2174,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -2293,8 +2225,6 @@ paths:
         Errors of its own:
 
         - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -2365,8 +2295,6 @@ paths:
         Errors of its own:
 
         - `403 not_owner`: the Client is a Platform Client: only the Platform defines its Roles and Permissions.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -2407,8 +2335,6 @@ paths:
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -2454,8 +2380,6 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -3057,8 +2981,6 @@ paths:
       description: |
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -3102,8 +3024,6 @@ paths:
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -3172,8 +3092,6 @@ paths:
         Errors of its own:
 
         - `422 validation_failed`: the bytes are not a whole image of the stated type, or it has too many pixels.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -3236,8 +3154,6 @@ paths:
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -3288,8 +3204,6 @@ paths:
         Errors of its own:
 
         - `422 template_invalid`: a placeholder the message does not have, a missing `subject`, `{{.Code}}` or `{{.URL}}`, or a text too long for an SMS.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7g
       security:
@@ -5741,8 +5655,6 @@ paths:
 
         - `409 invitation_expired`: the Invitation is no longer open: expired or already
           answered, or the Account no longer has the invited identifier.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7e
       security:
@@ -5801,8 +5713,6 @@ paths:
 
         - `409 invitation_expired`: the Invitation is no longer open: expired or accepted.
         - `404 not_found`: also when it was declined already.
-
-        Not enforced yet: rate limits (the `RateLimit-*` headers and `429 rate_limited`), 123ru7v3k7j.
       x-status: implemented
       x-ticket: 123ru7v3k7e
       security:
@@ -6299,7 +6209,10 @@ components:
       description: |
         A value the caller makes once per intended change, such as a UUID, and sends
         again when it retries. The same key with the same request answers the first
-        response again without doing anything twice. It belongs to the caller and is
+        response again without doing anything twice. The one exception: if the IAM
+        crashes between making a change and storing its answer, a retry more than a
+        minute later runs again, so check the resource after a lost answer that a
+        retry did not return. It belongs to the caller and is
         kept for 24 hours. An answer that shows a secret once is kept encrypted, so
         a retry gets it too.
 
@@ -6348,17 +6261,17 @@ components:
         type: string
         const: no-store
     RateLimit-Limit:
-      description: Requests allowed per window.
+      description: Requests the caller may make within the window (by default a minute).
       schema:
         type: integer
       example: 600
     RateLimit-Remaining:
-      description: Requests left in this window.
+      description: Requests the caller can still make now.
       schema:
         type: integer
       example: 598
     RateLimit-Reset:
-      description: Seconds until the window starts again.
+      description: Seconds until the oldest counted request leaves the window, which allows one more.
       schema:
         type: integer
       example: 42
@@ -6647,8 +6560,16 @@ components:
                 instance: urn:trace:4bf92f3577b34da6a3ce929d0e0e4736
     InternalError:
       description: |
-        Something failed on our side. Repeating a POST with the same
-        `Idempotency-Key` is safe.
+        Something failed on our side. Repeat a POST with the same
+        `Idempotency-Key`. The `RateLimit-*` headers are absent when it failed
+        before the caller was known.
+      headers:
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimit-Limit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimit-Remaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimit-Reset'
       content:
         application/problem+json:
           schema:

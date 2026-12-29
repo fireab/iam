@@ -3726,7 +3726,10 @@ type UnsupportedMediaType = Problem
 type UploadAssetParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -3750,7 +3753,10 @@ type ListAttributeDefinitionsParams struct {
 type CreateAttributeDefinitionParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -3852,7 +3858,10 @@ type ListClientsParams struct {
 type CreateClientParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -3890,7 +3899,10 @@ type ListPermissionsParams struct {
 type CreatePermissionParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -3928,7 +3940,10 @@ type ListRolesParams struct {
 type CreateRoleParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -3949,7 +3964,10 @@ type UpdateRoleParams struct {
 type ResetClientSecretParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -3979,7 +3997,10 @@ type ListInvitationsParamsStatus string
 type ResendInvitationParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4010,7 +4031,10 @@ type ListMyActivityParams struct {
 type AddMyPasskeyParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4024,7 +4048,10 @@ type AddMyPasskeyParams struct {
 type BeginMyPasskeyParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4038,7 +4065,10 @@ type BeginMyPasskeyParams struct {
 type ChangeMyPasswordParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4052,7 +4082,10 @@ type ChangeMyPasswordParams struct {
 type RegenerateMyRecoveryCodesParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4066,7 +4099,10 @@ type RegenerateMyRecoveryCodesParams struct {
 type EnableMySmsFactorParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4080,7 +4116,10 @@ type EnableMySmsFactorParams struct {
 type BeginMyTotpParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4094,7 +4133,10 @@ type BeginMyTotpParams struct {
 type ConfirmMyTotpParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4108,7 +4150,10 @@ type ConfirmMyTotpParams struct {
 type AddMyIdentifierParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4122,7 +4167,10 @@ type AddMyIdentifierParams struct {
 type MakeMyIdentifierPrimaryParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4136,7 +4184,10 @@ type MakeMyIdentifierPrimaryParams struct {
 type VerifyMyIdentifierParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4150,7 +4201,10 @@ type VerifyMyIdentifierParams struct {
 type AcceptMyInvitationParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4164,7 +4218,10 @@ type AcceptMyInvitationParams struct {
 type DeclineMyInvitationParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4185,7 +4242,10 @@ type UpdateMyMembershipParams struct {
 type DeleteMeParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4229,7 +4289,10 @@ type UpdateMemberParams struct {
 type AssignRoleParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4253,7 +4316,10 @@ type ListMemberGrantsParams struct {
 type RevokeMemberGrantsParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4299,7 +4365,10 @@ type DisableAccountParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4319,7 +4388,10 @@ type EnableAccountParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4339,7 +4411,10 @@ type ResetAccountMfaParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4359,7 +4434,10 @@ type RevokeAccountSessionsParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4395,7 +4473,10 @@ type GrantPlatformAdminParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4480,7 +4561,10 @@ type CreatePlatformClientParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4544,7 +4628,10 @@ type RotateSigningKeysParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4583,7 +4670,10 @@ type CreateTenantParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4625,7 +4715,10 @@ type AddMemberDirectlyParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4645,7 +4738,10 @@ type DeleteTenantParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4665,7 +4761,10 @@ type RestoreTenantParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4685,7 +4784,10 @@ type SuspendTenantParams struct {
 
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4725,7 +4827,10 @@ type ReplaceTemplateParamsLocale string
 type CreateUserParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4749,7 +4854,10 @@ type ListWebhooksParams struct {
 type CreateWebhookParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4763,7 +4871,10 @@ type CreateWebhookParams struct {
 type ReplayWebhookDeliveryParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//
@@ -4800,7 +4911,10 @@ type ListWebhookDeliveriesParamsStatus string
 type TestWebhookParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
 	// again when it retries. The same key with the same request answers the first
-	// response again without doing anything twice. It belongs to the caller and is
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
 	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
 	// a retry gets it too.
 	//

@@ -114,6 +114,9 @@ type RateLimits struct {
 	// Introspection is called by APIs, often once per request they serve.
 	IntrospectIP     RateRule // IAM_RL_INTROSPECT_IP, default 6000/1m
 	IntrospectClient RateRule // IAM_RL_INTROSPECT_CLIENT, default 6000/1m
+	// The Management API: per Service Client, and per Account under /me.
+	APIClient  RateRule // IAM_RL_API_CLIENT, default 600/1m
+	APIAccount RateRule // IAM_RL_API_ACCOUNT, default 120/1m
 	// Password reset codes asked for, whether or not an Account has the
 	// Identifier (docs/04 F12).
 	ResetIdentifier RateRule // IAM_RL_RESET_IDENTIFIER, default 5/1h
@@ -189,6 +192,8 @@ func load(getenv func(string) string, readFile func(string) ([]byte, error)) (Co
 		RevokeIP:           r.rate("IAM_RL_REVOKE_IP", RateRule{60, time.Minute}),
 		IntrospectIP:       r.rate("IAM_RL_INTROSPECT_IP", RateRule{6000, time.Minute}),
 		IntrospectClient:   r.rate("IAM_RL_INTROSPECT_CLIENT", RateRule{6000, time.Minute}),
+		APIClient:          r.rate("IAM_RL_API_CLIENT", RateRule{600, time.Minute}),
+		APIAccount:         r.rate("IAM_RL_API_ACCOUNT", RateRule{120, time.Minute}),
 		ResetIdentifier:    r.rate("IAM_RL_RESET_IDENTIFIER", RateRule{5, time.Hour}),
 		ResetIP:            r.rate("IAM_RL_RESET_IP", RateRule{30, time.Hour}),
 		SMSNumber:          r.rate("IAM_RL_SMS_NUMBER", RateRule{5, time.Hour}),

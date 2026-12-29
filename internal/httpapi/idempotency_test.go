@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -21,14 +22,18 @@ import (
 type creator struct {
 	apigen.StrictServerInterface
 	runs    int
+	left    time.Duration // the time the last run had
 	body    *apigen.UserCreate
 	err     error
 	started chan struct{} // when set, a run tells it started and waits for finish
 	finish  chan struct{}
 }
 
-func (c *creator) CreateUser(_ context.Context, r apigen.CreateUserRequestObject) (apigen.CreateUserResponseObject, error) {
+func (c *creator) CreateUser(ctx context.Context, r apigen.CreateUserRequestObject) (apigen.CreateUserResponseObject, error) {
 	c.runs++
+	if until, ok := ctx.Deadline(); ok {
+		c.left = time.Until(until)
+	}
 	c.body = r.Body
 	if c.started != nil {
 		c.started <- struct{}{}
@@ -96,6 +101,10 @@ func TestIdempotencyKey(t *testing.T) {
 	again := post("one", "k1", jsonType, person)
 	if first.Code != 202 || again.Code != 202 || first.Body.String() != again.Body.String() || s.runs != 1 {
 		t.Errorf("repeated: %d %s, then %d %s, %d runs", first.Code, first.Body, again.Code, again.Body, s.runs)
+	}
+	// A run ends before its key is free again.
+	if s.left <= 0 || s.left >= idempotencyLease {
+		t.Errorf("a POST may run for %s, its key is held for %s", s.left, idempotencyLease)
 	}
 	if again.Header().Get("Content-Type") != first.Header().Get("Content-Type") {
 		t.Errorf("repeated content type %q", again.Header().Get("Content-Type"))

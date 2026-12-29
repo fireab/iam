@@ -39,14 +39,15 @@ func TestSlidingWindow(t *testing.T) {
 	rule := Rule{Limit: 3, Window: 10 * time.Second}
 
 	for i := range 3 {
-		if d := l.Allow(ctx, redis.RateLimitIP, "test", who, rule); !d.Allowed {
-			t.Fatalf("event %d refused", i+1)
+		want := Decision{Allowed: true, Limit: 3, Remaining: 2 - i, Reset: time.Duration(10-2*i) * time.Second}
+		if d := l.Allow(ctx, redis.RateLimitIP, "test", who, rule); d != want {
+			t.Fatalf("event %d = %+v, want %+v", i+1, d, want)
 		}
 		now = now.Add(2 * time.Second)
 	}
 	// 4th at t=6s: the oldest (t=0) leaves the window at t=10s.
 	d := l.Allow(ctx, redis.RateLimitIP, "test", who, rule)
-	if d.Allowed || d.RetryAfter <= 3*time.Second || d.RetryAfter > 4*time.Second {
+	if d.Allowed || d.RetryAfter <= 3*time.Second || d.RetryAfter > 4*time.Second || d.Limit != 3 || d.Remaining != 0 || d.Reset != d.RetryAfter {
 		t.Fatalf("4th event = %+v, want refused for about 4 s", d)
 	}
 	if ttl := rdb.PTTL(ctx, redis.RateLimitKey(redis.RateLimitIP, "test", who)).Val(); ttl <= 0 || ttl > rule.Window {
@@ -76,7 +77,7 @@ func TestCheckThenRecord(t *testing.T) {
 	rule := Rule{Limit: 2, Window: time.Minute}
 	// Checks alone never use up the allowance.
 	for range 5 {
-		if d := l.Check(ctx, redis.RateLimitClient, "test", who, rule); !d.Allowed {
+		if d := l.Check(ctx, redis.RateLimitClient, "test", who, rule); d != (Decision{Allowed: true, Limit: 2, Remaining: 2}) {
 			t.Fatal("a check counted as an event")
 		}
 	}
@@ -226,5 +227,18 @@ func TestFailsOpenWithoutRedis(t *testing.T) {
 		}
 		off.Succeeded(ctx, "x")
 		off.Record(ctx, redis.RateLimitIP, "test", "x", Rule{Limit: 1, Window: time.Minute})
+	}
+}
+
+// TestRuleWithoutLimit: a rule nobody configured does not lock everyone out,
+// but events that cost money are refused.
+func TestRuleWithoutLimit(t *testing.T) {
+	l, _ := testLimiter(t)
+	who := unique(t)
+	if d := l.Allow(context.Background(), redis.RateLimitIP, "test", who, Rule{}); d != allowed {
+		t.Errorf("Allow = %+v", d)
+	}
+	if d, err := l.AllowStrict(context.Background(), redis.RateLimitIP, "test", who, Rule{}); err == nil || d.Allowed {
+		t.Errorf("AllowStrict = %+v, %v", d, err)
 	}
 }

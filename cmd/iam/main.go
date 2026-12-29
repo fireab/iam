@@ -186,7 +186,8 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		}
 		deps.OIDC = provider.Handler()
 		deps.Login = login.Handler()
-		if deps.API, err = newAPI(issuer, cfg.Env == config.EnvDev, provider, infra, people, login); err != nil {
+		if deps.API, err = newAPI(issuer, cfg.Env == config.EnvDev, provider, infra, people, login,
+			httpapi.Limits{Limiter: limiter, PerClient: rule(rl.APIClient), PerAccount: rule(rl.APIAccount)}); err != nil {
 			return err
 		}
 		return server.Run(ctx, cfg, deps, args)
@@ -195,7 +196,7 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 
 // newAPI builds the Management API: the operations of api/openapi.yaml whose
 // x-status is implemented.
-func newAPI(issuer string, dev bool, provider *oidcprovider.Provider, in infra, people *onboarding.Service, login *web.Login) (http.Handler, error) {
+func newAPI(issuer string, dev bool, provider *oidcprovider.Provider, in infra, people *onboarding.Service, login *web.Login, limits httpapi.Limits) (http.Handler, error) {
 	ops, err := httpapi.ContractOperations()
 	if err != nil {
 		return nil, err
@@ -204,7 +205,7 @@ func newAPI(issuer string, dev bool, provider *oidcprovider.Provider, in infra, 
 		Issuer: issuer, Verify: provider.VerifyServiceToken, Operations: ops,
 		Server:      &httpapi.Server{Onboarding: people, Pool: in.pool, Webhooks: webhooks.New(in.keyring, dev)},
 		Idempotency: httpapi.NewIdempotency(in.pool, in.keyring),
-		Session:     login.RequestSession, CSRF: login.CheckAPICSRF,
+		Session:     login.RequestSession, CSRF: login.CheckAPICSRF, Limits: limits,
 	})
 }
 

@@ -740,7 +740,7 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | `ses:{sha256 of the cookie token}` | Cached IAM Session (no token in the key or value) | ≤ idle timeout |
 | `otp:{purpose}:{identifier}` (HMAC of the Identifier, and of the Account for a sign-in code) | HMAC of the email/SMS one-time code, wrong-attempt count, send count, last send time (Redis hash) | 10 min from the last send; 15 min for a password reset |
 | `reset:{sha256 of the ticket}` | Account and Identifier (IDs) of a password reset whose code was right (F12) | 15 min, consumed with `GETDEL` |
-| `rl:{scope}:{key}` | Sliding-window rate-limit counters (IP, Identifier, Client, country) | window |
+| `rl:{scope}:{key}` | Sliding-window rate-limit counters (IP, Identifier, Client, Account, country) | window |
 | `pol:{tenant}:{client}:{defaults}:{ver}` | Effective policy | 10 min |
 | `cli:{client_id}:{ver}` | Client config | 10 min |
 | `wa:{id}` | WebAuthn ceremony: challenge, sign-in request, Account and purpose; used once | 5 min |

@@ -27,9 +27,16 @@ type bodyKey struct{}
 var nulEscape = regexp.MustCompile(`(^|[^\\])(\\\\)*\\u0000`)
 
 // readBody reads the whole body, bounded, before anything decodes it, and
-// refuses a content type the operation does not take.
+// refuses a content type the operation does not take. An operation that takes
+// no body never sees one.
 func (h *handler) readBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		accepts := h.operation(r).Accepts
+		if len(accepts) == 0 {
+			r.Body = http.NoBody
+			next.ServeHTTP(w, r)
+			return
+		}
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 		var tooLarge *http.MaxBytesError
 		switch {
@@ -40,15 +47,13 @@ func (h *handler) readBody(next http.Handler) http.Handler {
 			h.writeError(w, r, badRequest("The body could not be read"))
 			return
 		}
-		if accepts := h.operation(r).Accepts; len(accepts) > 0 {
-			mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-			if err != nil || !slices.Contains(accepts, mt) {
-				h.writeError(w, r, &Error{Status: http.StatusUnsupportedMediaType, Code: "unsupported_media_type",
-					Title: "The content type is not supported", Detail: "Send " + strings.Join(accepts, " or ")})
-				return
-			}
+		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || !slices.Contains(accepts, mt) {
+			h.writeError(w, r, &Error{Status: http.StatusUnsupportedMediaType, Code: "unsupported_media_type",
+				Title: "The content type is not supported", Detail: "Send " + strings.Join(accepts, " or ")})
+			return
 		}
-		if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt == "application/json" && nulEscape.Match(raw) {
+		if mt == "application/json" && nulEscape.Match(raw) {
 			h.writeError(w, r, badRequest("The body has a NUL character (\\u0000)"))
 			return
 		}

@@ -161,6 +161,23 @@ func TestEveryOperationIsGuarded(t *testing.T) {
 	}
 }
 
+// TestBodyIsNotReadWithoutOne: an operation that takes no body ignores one,
+// whatever its size and type.
+func TestBodyIsNotReadWithoutOne(t *testing.T) {
+	h, err := NewHandler(Config{Issuer: "https://iam.example.com", Operations: served(t), Server: &stub{err: ErrNotFound}, Session: noSession, CSRF: noCSRF,
+		Idempotency: NewIdempotency(nil, nil), Verify: func(context.Context, string) (oidcprovider.ServiceCaller, error) {
+			return oidcprovider.ServiceCaller{TenantID: uuid.New(), Scopes: clients.APIScopes}, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/members/mem_x", strings.NewReader(strings.Repeat("a", maxBody+1)))
+	r.Header.Set("Authorization", "Bearer x")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	wantProblem(t, "a large body", rec, http.StatusNotFound, "not_found")
+}
+
 func TestNewHandlerNeedsAnImplementation(t *testing.T) {
 	c := Config{Issuer: "https://iam.example.com", Verify: func(context.Context, string) (oidcprovider.ServiceCaller, error) {
 		return oidcprovider.ServiceCaller{}, nil

@@ -16,6 +16,7 @@ import (
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/db"
+	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/ratelimit"
 	"github.com/fireab/iam/internal/session"
 )
@@ -38,6 +39,8 @@ type Config struct {
 	CSRF    func(r *http.Request, sessionID uuid.UUID) bool
 	// Idempotency keeps the answers of POSTs; required once one is served.
 	Idempotency *Idempotency
+	// Limits throttle authenticated callers.
+	Limits Limits
 }
 
 type handler struct {
@@ -48,7 +51,8 @@ type handler struct {
 
 // NewHandler returns the handler for /api/v1/. Before an operation's
 // parameters are read it checks, in this order, that the operation is
-// served, the token, and the token's scopes (docs/07 §1).
+// served, the token, the caller's rate limit, and the token's scopes
+// (docs/07 §1 and §2).
 func NewHandler(c Config) (http.Handler, error) {
 	if c.Issuer == "" || c.Verify == nil || len(c.Operations) == 0 {
 		return nil, errors.New("httpapi: issuer, token check and operations are required")
@@ -157,6 +161,9 @@ func (h *handler) authorize(next http.Handler) http.Handler {
 			h.writeError(w, r, err)
 			return
 		}
+		if !h.withinLimit(w, r, redis.RateLimitClient, caller.ID, h.Limits.PerClient) {
+			return
+		}
 		if !op.allows(caller.Scopes) {
 			h.writeError(w, r, &Error{Status: http.StatusForbidden, Code: "insufficient_scope",
 				Title: "The token does not allow this", Detail: op.needs()})
@@ -190,6 +197,9 @@ func (h *handler) authorizeAccount(next http.Handler, w http.ResponseWriter, r *
 	}
 	if err != nil {
 		h.writeError(w, r, err)
+		return
+	}
+	if !h.withinLimit(w, r, redis.RateLimitAccount, sess.AccountID, h.Limits.PerAccount) {
 		return
 	}
 	if r.Method != http.MethodGet && !h.CSRF(r, sess.ID) {

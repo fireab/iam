@@ -24,10 +24,14 @@ const (
 	idempotencyHeader = "Idempotency-Key"
 	maxIdempotencyKey = 255
 	// idempotencyLease is how long a request that never answered (a crash)
-	// holds its key. Longer than the server lets one run.
+	// holds its key. It must be longer than idempotencyRun, or a retry could
+	// run beside the first request.
 	idempotencyLease = time.Minute
-	idempotencyKept  = 24 * time.Hour
-	storeTimeout     = 10 * time.Second
+	// idempotencyRun is how long a POST may run: the server's write timeout,
+	// after which the caller cannot get the answer anyway.
+	idempotencyRun  = 30 * time.Second
+	idempotencyKept = 24 * time.Hour
+	storeTimeout    = 10 * time.Second
 )
 
 // Idempotency keeps the answers of POSTs by their Idempotency-Key (docs/07 §1).
@@ -96,7 +100,9 @@ func (h *handler) idempotent(next http.Handler) http.Handler {
 			}
 		}()
 		rec := &recorder{header: http.Header{}, status: http.StatusOK}
-		next.ServeHTTP(rec, r)
+		run, cancel := context.WithTimeout(r.Context(), idempotencyRun)
+		defer cancel()
+		next.ServeHTTP(rec, r.WithContext(run))
 		a := answer{Status: rec.status, ContentType: rec.header.Get("Content-Type"), ETag: rec.header.Get("ETag"),
 			Location: rec.header.Get("Location"), Body: rec.body.Bytes()}
 		if a.Status < 500 && a.Status != http.StatusTooManyRequests {
