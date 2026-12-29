@@ -358,7 +358,7 @@ func (q *Queries) ListPermissionsByName(ctx context.Context, arg ListPermissions
 }
 
 const lockMembershipAccount = `-- name: LockMembershipAccount :one
-SELECT account_id, status FROM memberships WHERE id = $1 AND tenant_id = $2 FOR KEY SHARE
+SELECT account_id, status FROM memberships WHERE id = $1 AND tenant_id = $2 FOR NO KEY UPDATE
 `
 
 type LockMembershipAccountParams struct {
@@ -371,7 +371,8 @@ type LockMembershipAccountRow struct {
 	Status    MembershipStatus
 }
 
-// Locked against removal until the assignment is written.
+// Locked against removal until the assignment is written, and at once as
+// strongly as TouchMembership needs: a lock raised later could deadlock.
 func (q *Queries) LockMembershipAccount(ctx context.Context, arg LockMembershipAccountParams) (LockMembershipAccountRow, error) {
 	row := q.db.QueryRow(ctx, lockMembershipAccount, arg.ID, arg.TenantID)
 	var i LockMembershipAccountRow
@@ -401,6 +402,21 @@ func (q *Queries) LockRole(ctx context.Context, arg LockRoleParams) (Role, error
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const touchMembership = `-- name: TouchMembership :exec
+UPDATE memberships SET version = version + 1, updated_at = now() WHERE id = $1 AND tenant_id = $2
+`
+
+type TouchMembershipParams struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+}
+
+// Its Roles changed, so it has a new version.
+func (q *Queries) TouchMembership(ctx context.Context, arg TouchMembershipParams) error {
+	_, err := q.db.Exec(ctx, touchMembership, arg.ID, arg.TenantID)
+	return err
 }
 
 const unassignRole = `-- name: UnassignRole :execrows

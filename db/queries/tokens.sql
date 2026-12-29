@@ -157,3 +157,14 @@ RETURNING id, session_id;
 SELECT max(revoked_at)::timestamptz AS revoked_at FROM grants
 WHERE session_id = @session_id AND tenant_id = @tenant_id AND status = 'revoked'
   AND revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled');
+
+-- name: ListAccountGrantsInTenant :many
+-- The active Grants of an Account in one Tenant (tenant scope), oldest
+-- first; keyset pagination by id.
+SELECT g.id, g.client_id, c.name AS client_name, g.scopes, g.created_at, g.last_used_at, g.expires_at
+FROM grants g
+JOIN clients c ON c.id = g.client_id
+WHERE g.tenant_id = @tenant_id AND g.account_id = @account_id AND g.status = 'active' AND g.expires_at > now()
+  AND g.id > @after
+ORDER BY g.id
+LIMIT @page_size;

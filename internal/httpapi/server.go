@@ -9,6 +9,7 @@ import (
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/onboarding"
+	"github.com/fireab/iam/internal/platform/db"
 )
 
 // Server implements the operations of the contract that are served. The
@@ -17,6 +18,7 @@ import (
 type Server struct {
 	apigen.StrictServerInterface
 	Onboarding *onboarding.Service
+	Pool       *db.Pool
 }
 
 // clientActor is the Service Client in audit events.

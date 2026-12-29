@@ -19,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/audit"
-	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 )
 
@@ -385,11 +384,11 @@ func updateAttributes(ctx context.Context, tx pgx.Tx, m Membership, changes Attr
 		v := changes[key]
 		switch {
 		case !ok:
-			return Membership{}, fmt.Errorf("%w: %q", ErrUnknownAttribute, key)
+			return Membership{}, &AttributeError{Key: key, Reason: ErrUnknownAttribute}
 		case own && !def.UserEditable:
 			return Membership{}, fmt.Errorf("%w: %s", ErrAttributeNotEditable, key)
 		case v == nil && def.Required:
-			return Membership{}, fmt.Errorf("%w: %s", ErrMissingAttribute, key)
+			return Membership{}, &AttributeError{Key: key, Reason: ErrMissingAttribute}
 		case v != nil:
 			if v, err = def.accept(v); err != nil {
 				return Membership{}, err
@@ -420,18 +419,7 @@ func updateAttributes(ctx context.Context, tx pgx.Tx, m Membership, changes Attr
 	if m, err = membershipFromRow(row); err != nil {
 		return Membership{}, err
 	}
-	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
-		TenantID: &m.TenantID, Action: "membership.updated", TargetType: "membership", TargetID: &m.ID,
-		SubjectAccountID: &m.AccountID, Result: audit.Success, Details: map[string]any{"attributes_changed": changed},
-	}); err != nil {
-		return Membership{}, fmt.Errorf("tenancy: %w", err)
-	}
-	if _, err := events.Publish(ctx, tx, events.Event{TenantID: &m.TenantID, Type: "membership.updated", Payload: map[string]any{
-		"membership_id": m.ID, "account_id": m.AccountID, "attributes_changed": changed,
-	}}); err != nil {
-		return Membership{}, fmt.Errorf("tenancy: %w", err)
-	}
-	return m, nil
+	return m, membershipUpdated(ctx, tx, m, "attributes_changed", changed, by)
 }
 
 // newAttributes checks the values of a Membership to create and returns

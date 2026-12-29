@@ -60,8 +60,13 @@ VALUES (@role_id, @permission_id, @client_id, @tenant_id)
 ON CONFLICT DO NOTHING;
 
 -- name: LockMembershipAccount :one
--- Locked against removal until the assignment is written.
-SELECT account_id, status FROM memberships WHERE id = @id AND tenant_id = @tenant_id FOR KEY SHARE;
+-- Locked against removal until the assignment is written, and at once as
+-- strongly as TouchMembership needs: a lock raised later could deadlock.
+SELECT account_id, status FROM memberships WHERE id = @id AND tenant_id = @tenant_id FOR NO KEY UPDATE;
+
+-- name: TouchMembership :exec
+-- Its Roles changed, so it has a new version.
+UPDATE memberships SET version = version + 1, updated_at = now() WHERE id = @id AND tenant_id = @tenant_id;
 
 -- name: AssignRole :execrows
 -- No row when the Membership holds the Role already.

@@ -14,20 +14,39 @@ RETURNING *;
 -- name: GetMembership :one
 SELECT * FROM memberships WHERE tenant_id = @tenant_id AND account_id = @account_id;
 
--- name: ListTenantMembers :many
+-- name: ListMembers :many
 -- Tenant-scoped user listing: joins through memberships to the global
 -- accounts, so a Tenant never sees Accounts that are not its Members
 -- (docs/05 §3). Filtered by tenant_id explicitly, and by RLS in tenant
 -- scope. Keyset pagination by membership id (uuid v7: creation order).
+-- While a Membership is pending, profile, email and phone are what its
+-- Invitation holds, never the Account's, and the identifier filter matches
+-- only those: anything else would tell that the Account existed (docs/07 §3).
 -- attributes is a filter, {} for none. It is applied to the rows of the
 -- Tenant's index: row-level security keeps @> off the GIN index (docs/05 §3).
-SELECT m.id AS membership_id, m.status AS membership_status, m.created_at AS member_since,
-       a.id AS account_id, a.status AS account_status, a.display_name,
-       coalesce(e.value_norm, '')::text AS email
+SELECT sqlc.embed(m),
+       (CASE WHEN m.status = 'pending' THEN coalesce(i.profile, '{}')
+             ELSE jsonb_strip_nulls(jsonb_build_object('name', a.display_name, 'given_name', a.given_name,
+                    'family_name', a.family_name, 'picture', a.picture_url, 'locale', a.locale)) END)::jsonb AS profile,
+       coalesce(CASE WHEN m.status <> 'pending' THEN e.value_norm WHEN i.channel = 'email' THEN i.identifier END, '')::text AS email,
+       coalesce(CASE WHEN m.status <> 'pending' THEN p.value_norm WHEN i.channel = 'sms' THEN i.identifier END, '')::text AS phone
 FROM memberships m
 JOIN accounts a ON a.id = m.account_id
 LEFT JOIN account_identifiers e ON e.account_id = a.id AND e.kind = 'email' AND e.is_primary
+LEFT JOIN account_identifiers p ON p.account_id = a.id AND p.kind = 'phone' AND p.is_primary
+LEFT JOIN LATERAL (
+  SELECT v.profile, v.channel, v.identifier FROM invitations v
+  WHERE v.membership_id = m.id AND v.tenant_id = m.tenant_id AND m.status = 'pending'
+  ORDER BY v.id DESC LIMIT 1) i ON true
 WHERE m.tenant_id = @tenant_id AND m.id > @after AND m.attributes @> @attributes::jsonb
+  AND (sqlc.narg(id)::uuid IS NULL OR m.id = sqlc.narg(id)::uuid)
+  AND (sqlc.narg(status)::membership_status IS NULL OR m.status = sqlc.narg(status)::membership_status)
+  AND (sqlc.narg(role_id)::uuid IS NULL OR EXISTS (
+        SELECT 1 FROM membership_roles mr
+        WHERE mr.membership_id = m.id AND mr.tenant_id = m.tenant_id AND mr.role_id = sqlc.narg(role_id)::uuid))
+  AND (sqlc.narg(identifier)::text IS NULL
+       OR sqlc.narg(identifier)::text = CASE WHEN m.status = 'pending' THEN i.identifier END
+       OR (m.status <> 'pending' AND sqlc.narg(identifier)::text IN (e.value_norm, p.value_norm)))
 ORDER BY m.id
 LIMIT @page_size;
 
@@ -66,12 +85,12 @@ ON CONFLICT ON CONSTRAINT last_used_tenants_pkey DO UPDATE SET tenant_id = EXCLU
 
 -- name: SetMembershipStatus :one
 -- No row when there is no Membership or it already has the status.
-UPDATE memberships SET status = @status, updated_at = now()
+UPDATE memberships SET status = @status, version = version + 1, updated_at = now()
 WHERE tenant_id = @tenant_id AND account_id = @account_id AND status <> @status
 RETURNING *;
 
 -- name: LockMembership :one
--- Holds off Role assignments (they lock the row FOR KEY SHARE) until the
+-- Holds off Role assignments (they lock the row too) until the
 -- Membership is gone.
 SELECT id FROM memberships WHERE tenant_id = @tenant_id AND account_id = @account_id FOR UPDATE;
 

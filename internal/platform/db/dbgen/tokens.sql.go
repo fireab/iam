@@ -222,6 +222,68 @@ func (q *Queries) InsertRefreshToken(ctx context.Context, arg InsertRefreshToken
 	return err
 }
 
+const listAccountGrantsInTenant = `-- name: ListAccountGrantsInTenant :many
+SELECT g.id, g.client_id, c.name AS client_name, g.scopes, g.created_at, g.last_used_at, g.expires_at
+FROM grants g
+JOIN clients c ON c.id = g.client_id
+WHERE g.tenant_id = $1 AND g.account_id = $2 AND g.status = 'active' AND g.expires_at > now()
+  AND g.id > $3
+ORDER BY g.id
+LIMIT $4
+`
+
+type ListAccountGrantsInTenantParams struct {
+	TenantID  uuid.UUID
+	AccountID uuid.UUID
+	After     uuid.UUID
+	PageSize  int32
+}
+
+type ListAccountGrantsInTenantRow struct {
+	ID         uuid.UUID
+	ClientID   uuid.UUID
+	ClientName string
+	Scopes     []string
+	CreatedAt  pgtype.Timestamptz
+	LastUsedAt pgtype.Timestamptz
+	ExpiresAt  pgtype.Timestamptz
+}
+
+// The active Grants of an Account in one Tenant (tenant scope), oldest
+// first; keyset pagination by id.
+func (q *Queries) ListAccountGrantsInTenant(ctx context.Context, arg ListAccountGrantsInTenantParams) ([]ListAccountGrantsInTenantRow, error) {
+	rows, err := q.db.Query(ctx, listAccountGrantsInTenant,
+		arg.TenantID,
+		arg.AccountID,
+		arg.After,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAccountGrantsInTenantRow{}
+	for rows.Next() {
+		var i ListAccountGrantsInTenantRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClientID,
+			&i.ClientName,
+			&i.Scopes,
+			&i.CreatedAt,
+			&i.LastUsedAt,
+			&i.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSessionsInScope = `-- name: ListSessionsInScope :many
 SELECT s.id, s.created_at, s.last_seen_at, s.device_label, s.user_agent, s.ip
 FROM iam_sessions s

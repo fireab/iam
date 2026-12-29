@@ -107,25 +107,64 @@ func RevokeAccountGrantsInTenant(ctx context.Context, tx pgx.Tx, tenantID, accou
 // (RevokeAccountGrantsInTenant), audited as grants.revoked on the Tenant's
 // chain, in one transaction. It returns how many Grants were revoked.
 func (s *Store) RevokeInTenant(ctx context.Context, tenantID, accountID uuid.UUID, by audit.Actor) (int, error) {
-	if err := RequireReason(by); err != nil {
-		return 0, err
-	}
 	var n int
 	err := s.pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var err error
-		if n, err = RevokeAccountGrantsInTenant(ctx, tx, tenantID, accountID, ReasonRevokedByAdmin); err != nil {
-			return err
-		}
-		if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
-			TenantID: &tenantID, Action: "grants.revoked", TargetType: "account", TargetID: &accountID,
-			SubjectAccountID: &accountID, Result: audit.Success,
-			Details: map[string]any{"reason": ReasonRevokedByAdmin, "grants": n},
-		}); err != nil {
-			return fmt.Errorf("session: %w", err)
-		}
-		return NotifyAccount(ctx, tx, &tenantID, accountID, NoticeTenantAccessRevoked, by, nil)
+		n, err = RevokeInTenantTx(ctx, tx, tenantID, accountID, by)
+		return err
 	})
 	return n, err
+}
+
+// RevokeInTenantTx is RevokeInTenant inside tx, scoped to the Tenant.
+func RevokeInTenantTx(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID, by audit.Actor) (int, error) {
+	if err := RequireReason(by); err != nil {
+		return 0, err
+	}
+	n, err := RevokeAccountGrantsInTenant(ctx, tx, tenantID, accountID, ReasonRevokedByAdmin)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
+		TenantID: &tenantID, Action: "grants.revoked", TargetType: "account", TargetID: &accountID,
+		SubjectAccountID: &accountID, Result: audit.Success,
+		Details: map[string]any{"reason": ReasonRevokedByAdmin, "grants": n},
+	}); err != nil {
+		return 0, fmt.Errorf("session: %w", err)
+	}
+	return n, NotifyAccount(ctx, tx, &tenantID, accountID, NoticeTenantAccessRevoked, by, nil)
+}
+
+// TenantGrant is an active Grant as its Tenant sees it: nothing of the IAM
+// Session, which spans Tenants.
+type TenantGrant struct {
+	ID         uuid.UUID
+	ClientID   uuid.UUID // clients.id
+	ClientName string
+	Scopes     []string
+	CreatedAt  time.Time
+	LastUsedAt time.Time
+	ExpiresAt  time.Time
+}
+
+// GrantsInTenant returns a page of the Account's active Grants in the
+// Tenant tx is scoped to, oldest first. after is the last ID of the page
+// before, uuid.Nil for the first.
+func GrantsInTenant(ctx context.Context, tx pgx.Tx, tenantID, accountID, after uuid.UUID, pageSize int32) ([]TenantGrant, error) {
+	rows, err := dbgen.New(tx).ListAccountGrantsInTenant(ctx, dbgen.ListAccountGrantsInTenantParams{
+		TenantID: tenantID, AccountID: accountID, After: after, PageSize: pageSize,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("session: list grants in tenant: %w", err)
+	}
+	out := make([]TenantGrant, len(rows))
+	for i, r := range rows {
+		out[i] = TenantGrant{
+			ID: r.ID, ClientID: r.ClientID, ClientName: r.ClientName, Scopes: r.Scopes,
+			CreatedAt: r.CreatedAt.Time, LastUsedAt: r.LastUsedAt.Time, ExpiresAt: r.ExpiresAt.Time,
+		}
+	}
+	return out, nil
 }
 
 // EndAccountSessions ends every active IAM Session of an Account except

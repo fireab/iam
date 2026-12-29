@@ -719,6 +719,7 @@ type Membership struct {
 	AddedVia   string
 	CreatedAt  pgtype.Timestamptz
 	UpdatedAt  pgtype.Timestamptz
+	Version    int64
 }
 
 type MembershipRole struct {

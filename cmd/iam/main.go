@@ -201,7 +201,7 @@ func newAPI(issuer string, provider *oidcprovider.Provider, in infra, people *on
 	}
 	return httpapi.NewHandler(httpapi.Config{
 		Issuer: issuer, Verify: provider.VerifyServiceToken, Operations: ops,
-		Server:      &httpapi.Server{Onboarding: people},
+		Server:      &httpapi.Server{Onboarding: people, Pool: in.pool},
 		Idempotency: httpapi.NewIdempotency(in.pool, in.keyring),
 		Session:     login.RequestSession, CSRF: login.CheckAPICSRF,
 	})

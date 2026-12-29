@@ -14,7 +14,7 @@ import (
 
 const deleteMembership = `-- name: DeleteMembership :one
 DELETE FROM memberships WHERE tenant_id = $1 AND account_id = $2
-RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at
+RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version
 `
 
 type DeleteMembershipParams struct {
@@ -35,12 +35,13 @@ func (q *Queries) DeleteMembership(ctx context.Context, arg DeleteMembershipPara
 		&i.AddedVia,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
 
 const getMembership = `-- name: GetMembership :one
-SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at FROM memberships WHERE tenant_id = $1 AND account_id = $2
+SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version FROM memberships WHERE tenant_id = $1 AND account_id = $2
 `
 
 type GetMembershipParams struct {
@@ -61,6 +62,7 @@ func (q *Queries) GetMembership(ctx context.Context, arg GetMembershipParams) (M
 		&i.AddedVia,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -89,7 +91,7 @@ const insertMembership = `-- name: InsertMembership :one
 INSERT INTO memberships (id, tenant_id, account_id, status, added_by, added_via, attributes)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT ON CONSTRAINT memberships_tenant_account DO NOTHING
-RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at
+RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version
 `
 
 type InsertMembershipParams struct {
@@ -124,6 +126,7 @@ func (q *Queries) InsertMembership(ctx context.Context, arg InsertMembershipPara
 		&i.AddedVia,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -249,6 +252,104 @@ func (q *Queries) ListEligibleTenants(ctx context.Context, arg ListEligibleTenan
 	return items, nil
 }
 
+const listMembers = `-- name: ListMembers :many
+SELECT m.id, m.tenant_id, m.account_id, m.status, m.attributes, m.added_by, m.added_via, m.created_at, m.updated_at, m.version,
+       (CASE WHEN m.status = 'pending' THEN coalesce(i.profile, '{}')
+             ELSE jsonb_strip_nulls(jsonb_build_object('name', a.display_name, 'given_name', a.given_name,
+                    'family_name', a.family_name, 'picture', a.picture_url, 'locale', a.locale)) END)::jsonb AS profile,
+       coalesce(CASE WHEN m.status <> 'pending' THEN e.value_norm WHEN i.channel = 'email' THEN i.identifier END, '')::text AS email,
+       coalesce(CASE WHEN m.status <> 'pending' THEN p.value_norm WHEN i.channel = 'sms' THEN i.identifier END, '')::text AS phone
+FROM memberships m
+JOIN accounts a ON a.id = m.account_id
+LEFT JOIN account_identifiers e ON e.account_id = a.id AND e.kind = 'email' AND e.is_primary
+LEFT JOIN account_identifiers p ON p.account_id = a.id AND p.kind = 'phone' AND p.is_primary
+LEFT JOIN LATERAL (
+  SELECT v.profile, v.channel, v.identifier FROM invitations v
+  WHERE v.membership_id = m.id AND v.tenant_id = m.tenant_id AND m.status = 'pending'
+  ORDER BY v.id DESC LIMIT 1) i ON true
+WHERE m.tenant_id = $1 AND m.id > $2 AND m.attributes @> $3::jsonb
+  AND ($4::uuid IS NULL OR m.id = $4::uuid)
+  AND ($5::membership_status IS NULL OR m.status = $5::membership_status)
+  AND ($6::uuid IS NULL OR EXISTS (
+        SELECT 1 FROM membership_roles mr
+        WHERE mr.membership_id = m.id AND mr.tenant_id = m.tenant_id AND mr.role_id = $6::uuid))
+  AND ($7::text IS NULL
+       OR $7::text = CASE WHEN m.status = 'pending' THEN i.identifier END
+       OR (m.status <> 'pending' AND $7::text IN (e.value_norm, p.value_norm)))
+ORDER BY m.id
+LIMIT $8
+`
+
+type ListMembersParams struct {
+	TenantID   uuid.UUID
+	After      uuid.UUID
+	Attributes []byte
+	ID         uuid.NullUUID
+	Status     NullMembershipStatus
+	RoleID     uuid.NullUUID
+	Identifier pgtype.Text
+	PageSize   int32
+}
+
+type ListMembersRow struct {
+	Membership Membership
+	Profile    []byte
+	Email      string
+	Phone      string
+}
+
+// Tenant-scoped user listing: joins through memberships to the global
+// accounts, so a Tenant never sees Accounts that are not its Members
+// (docs/05 §3). Filtered by tenant_id explicitly, and by RLS in tenant
+// scope. Keyset pagination by membership id (uuid v7: creation order).
+// While a Membership is pending, profile, email and phone are what its
+// Invitation holds, never the Account's, and the identifier filter matches
+// only those: anything else would tell that the Account existed (docs/07 §3).
+// attributes is a filter, {} for none. It is applied to the rows of the
+// Tenant's index: row-level security keeps @> off the GIN index (docs/05 §3).
+func (q *Queries) ListMembers(ctx context.Context, arg ListMembersParams) ([]ListMembersRow, error) {
+	rows, err := q.db.Query(ctx, listMembers,
+		arg.TenantID,
+		arg.After,
+		arg.Attributes,
+		arg.ID,
+		arg.Status,
+		arg.RoleID,
+		arg.Identifier,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMembersRow{}
+	for rows.Next() {
+		var i ListMembersRow
+		if err := rows.Scan(
+			&i.Membership.ID,
+			&i.Membership.TenantID,
+			&i.Membership.AccountID,
+			&i.Membership.Status,
+			&i.Membership.Attributes,
+			&i.Membership.AddedBy,
+			&i.Membership.AddedVia,
+			&i.Membership.CreatedAt,
+			&i.Membership.UpdatedAt,
+			&i.Membership.Version,
+			&i.Profile,
+			&i.Email,
+			&i.Phone,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMembershipRoleNames = `-- name: ListMembershipRoleNames :many
 SELECT (c.client_id || '/' || r.name)::text AS role
 FROM membership_roles mr
@@ -284,74 +385,6 @@ func (q *Queries) ListMembershipRoleNames(ctx context.Context, arg ListMembershi
 	return items, nil
 }
 
-const listTenantMembers = `-- name: ListTenantMembers :many
-SELECT m.id AS membership_id, m.status AS membership_status, m.created_at AS member_since,
-       a.id AS account_id, a.status AS account_status, a.display_name,
-       coalesce(e.value_norm, '')::text AS email
-FROM memberships m
-JOIN accounts a ON a.id = m.account_id
-LEFT JOIN account_identifiers e ON e.account_id = a.id AND e.kind = 'email' AND e.is_primary
-WHERE m.tenant_id = $1 AND m.id > $2 AND m.attributes @> $3::jsonb
-ORDER BY m.id
-LIMIT $4
-`
-
-type ListTenantMembersParams struct {
-	TenantID   uuid.UUID
-	After      uuid.UUID
-	Attributes []byte
-	PageSize   int32
-}
-
-type ListTenantMembersRow struct {
-	MembershipID     uuid.UUID
-	MembershipStatus MembershipStatus
-	MemberSince      pgtype.Timestamptz
-	AccountID        uuid.UUID
-	AccountStatus    AccountStatus
-	DisplayName      pgtype.Text
-	Email            string
-}
-
-// Tenant-scoped user listing: joins through memberships to the global
-// accounts, so a Tenant never sees Accounts that are not its Members
-// (docs/05 §3). Filtered by tenant_id explicitly, and by RLS in tenant
-// scope. Keyset pagination by membership id (uuid v7: creation order).
-// attributes is a filter, {} for none. It is applied to the rows of the
-// Tenant's index: row-level security keeps @> off the GIN index (docs/05 §3).
-func (q *Queries) ListTenantMembers(ctx context.Context, arg ListTenantMembersParams) ([]ListTenantMembersRow, error) {
-	rows, err := q.db.Query(ctx, listTenantMembers,
-		arg.TenantID,
-		arg.After,
-		arg.Attributes,
-		arg.PageSize,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListTenantMembersRow{}
-	for rows.Next() {
-		var i ListTenantMembersRow
-		if err := rows.Scan(
-			&i.MembershipID,
-			&i.MembershipStatus,
-			&i.MemberSince,
-			&i.AccountID,
-			&i.AccountStatus,
-			&i.DisplayName,
-			&i.Email,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockMembership = `-- name: LockMembership :one
 SELECT id FROM memberships WHERE tenant_id = $1 AND account_id = $2 FOR UPDATE
 `
@@ -361,7 +394,7 @@ type LockMembershipParams struct {
 	AccountID uuid.UUID
 }
 
-// Holds off Role assignments (they lock the row FOR KEY SHARE) until the
+// Holds off Role assignments (they lock the row too) until the
 // Membership is gone.
 func (q *Queries) LockMembership(ctx context.Context, arg LockMembershipParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, lockMembership, arg.TenantID, arg.AccountID)
@@ -387,9 +420,9 @@ func (q *Queries) SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantPa
 }
 
 const setMembershipStatus = `-- name: SetMembershipStatus :one
-UPDATE memberships SET status = $1, updated_at = now()
+UPDATE memberships SET status = $1, version = version + 1, updated_at = now()
 WHERE tenant_id = $2 AND account_id = $3 AND status <> $1
-RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at
+RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version
 `
 
 type SetMembershipStatusParams struct {
@@ -412,6 +445,7 @@ func (q *Queries) SetMembershipStatus(ctx context.Context, arg SetMembershipStat
 		&i.AddedVia,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }

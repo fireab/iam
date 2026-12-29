@@ -44,6 +44,6 @@ WHERE m.tenant_id = @tenant_id AND m.account_id = @account_id AND m.status = 'ac
 FOR UPDATE;
 
 -- name: SetMembershipAttributes :one
-UPDATE memberships SET attributes = @attributes, updated_at = now()
+UPDATE memberships SET attributes = @attributes, version = version + 1, updated_at = now()
 WHERE id = @id AND tenant_id = @tenant_id
 RETURNING *;

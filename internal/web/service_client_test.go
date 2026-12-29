@@ -24,12 +24,10 @@ import (
 
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/httpapi"
-	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/isolation/isolationtest"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/onboarding"
-	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/tenancy"
 	"github.com/fireab/iam/internal/token"
 )
@@ -131,51 +129,15 @@ func (e *env) wantRefused(t *testing.T, name string, form url.Values, status int
 	}
 }
 
-// memberAPI serves GET /members/{mem} as its ticket will: a lookup in the
-// caller's Tenant.
-type memberAPI struct {
-	apigen.StrictServerInterface
-	pool *db.Pool
-}
-
-type memberFound struct{ id string }
-
-func (m memberFound) VisitGetMemberResponse(w http.ResponseWriter) error {
-	w.WriteHeader(http.StatusOK)
-	_, err := w.Write([]byte(m.id))
-	return err
-}
-
-func (a memberAPI) GetMember(ctx context.Context, r apigen.GetMemberRequestObject) (apigen.GetMemberResponseObject, error) {
-	var found bool
-	err := httpapi.InTenant(ctx, a.pool, func(tx pgx.Tx) error {
-		// No tenant_id in the query on purpose: the transaction's scope is
-		// what keeps other Tenants out.
-		return tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM memberships WHERE 'mem_' || id = $1)`, r.Mem).Scan(&found)
-	})
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		return nil, httpapi.ErrNotFound
-	}
-	return memberFound{r.Mem}, nil
-}
-
-// api is the Management API with GET and DELETE /members/{mem} served.
+// api is the Management API.
 func (e *env) api(t *testing.T) http.Handler {
 	t.Helper()
 	ops, err := httpapi.ContractOperations()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"GET /api/v1/members/{mem}", "DELETE /api/v1/members/{mem}"} {
-		op := ops[name]
-		op.Served = true
-		ops[name] = op
-	}
 	h, err := httpapi.NewHandler(httpapi.Config{Issuer: e.srv.URL, Verify: e.provider.VerifyServiceToken, Operations: ops,
-		Server:      memberAPI{StrictServerInterface: &httpapi.Server{Onboarding: onboarding.New(e.d.Pool, e.passwords, e.contact.Sends)}, pool: e.d.Pool},
+		Server:      &httpapi.Server{Onboarding: onboarding.New(e.d.Pool, e.passwords, e.contact.Sends), Pool: e.d.Pool},
 		Idempotency: httpapi.NewIdempotency(e.d.Pool, e.keyring),
 		Session:     e.login.RequestSession, CSRF: e.login.CheckAPICSRF,
 	})
@@ -240,7 +202,7 @@ func TestIsolationServiceClient(t *testing.T) {
 	svc := e.newBackend(t, e.tenantID, nil)
 	at := svc.token(t, "users:read")
 
-	if status, body := callAPI(t, h, "GET", "/api/v1/members/"+own, at); status != 200 || body != own {
+	if status, body := callAPI(t, h, "GET", "/api/v1/members/"+own, at); status != 200 || !strings.Contains(body, own) {
 		t.Fatalf("own Member = %d %s", status, body)
 	}
 	isolationtest.ExpectNotFound(t, h, []string{foreign, otherTenant.String()}, isolationtest.Request{

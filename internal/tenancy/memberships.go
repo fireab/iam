@@ -55,7 +55,9 @@ type Membership struct {
 	AddedVia  AddedVia
 	// Attributes are the Tenant Attribute values.
 	Attributes Attributes
+	Version    int64 // grows with every change of status, Attributes or Roles
 	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // NewMembership describes a Membership to create.
@@ -156,54 +158,6 @@ func GetMembership(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID
 	return membershipFromRow(row)
 }
 
-// Member is one row of a Tenant's user listing.
-type Member struct {
-	MembershipID     uuid.UUID
-	MembershipStatus MembershipStatus
-	MemberSince      time.Time
-	AccountID        uuid.UUID
-	AccountStatus    string
-	DisplayName      string
-	Email            string // primary email, "" if none
-}
-
-// MemberQuery selects a page of a Tenant's Members.
-type MemberQuery struct {
-	After      uuid.UUID  // the last Membership ID of the page before; uuid.Nil for the first
-	PageSize   int32      // 1-200
-	Attributes Attributes // only Members that have all these values
-}
-
-// ListMembers returns a page of the Tenant's Members. A filter on an
-// attribute the Tenant does not define, or of the wrong type, is refused
-// with the errors of Attributes. The listing joins through
-// memberships (docs/05 §3) and filters by the Tenant itself; in tenant scope
-// (InTenantTx) row-level security also limits it to that Tenant.
-func ListMembers(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, page MemberQuery) ([]Member, error) {
-	if page.PageSize < 1 || page.PageSize > 200 {
-		return nil, fmt.Errorf("tenancy: page size must be 1–200")
-	}
-	q := dbgen.New(tx)
-	filter, err := attributeFilter(ctx, q, tenantID, page.Attributes)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := q.ListTenantMembers(ctx, dbgen.ListTenantMembersParams{
-		TenantID: tenantID, After: page.After, PageSize: page.PageSize, Attributes: filter,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("tenancy: list members: %w", err)
-	}
-	out := make([]Member, len(rows))
-	for i, r := range rows {
-		out[i] = Member{
-			MembershipID: r.MembershipID, MembershipStatus: r.MembershipStatus, MemberSince: r.MemberSince.Time,
-			AccountID: r.AccountID, AccountStatus: string(r.AccountStatus), DisplayName: r.DisplayName.String, Email: r.Email,
-		}
-	}
-	return out, nil
-}
-
 // AccountTenant is one Tenant an Account belongs to.
 type AccountTenant struct {
 	MembershipID     uuid.UUID
@@ -237,7 +191,8 @@ func membershipFromRow(r dbgen.Membership) (Membership, error) {
 	}
 	return Membership{
 		ID: r.ID, TenantID: r.TenantID, AccountID: r.AccountID, Status: r.Status,
-		AddedVia: AddedVia(r.AddedVia), Attributes: attributes, CreatedAt: r.CreatedAt.Time,
+		AddedVia: AddedVia(r.AddedVia), Attributes: attributes, Version: r.Version,
+		CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
 	}, nil
 }
 

@@ -47,6 +47,14 @@ The spec has the exact schemas, errors and examples; this page has the rules beh
 | `GET/PUT /branding`, `POST /assets` | `branding:manage` | Logo, colours, name |
 | `GET/PUT /templates/{kind}/{channel}/{locale}` | `branding:manage` | Email/SMS templates |
 
+Members (built in 123ru7v3k7f):
+
+- **ETag.** It is the version of the Membership (`memberships.version`), which grows by one with each change of its status, Tenant Attributes or Roles. The Global Profile and the Identifiers belong to the Account and do not change it. `*`, weak tags and lists of tags are refused with `400`, since each would let a change skip the check. A change to what is already so keeps the version and writes no event.
+- **PATCH.** `status` needs `users:update` and `attributes` needs `attributes:write`; all of the body is applied or none of it. A `pending` Member cannot be changed (`409 invalid_state`). `suspended` revokes the Tenant's Grants, so the next refresh fails; `active` again does not bring them back.
+- **A pending Member** shows what its Invitation holds, with no `account_id`, and the `identifier` filter matches only that. Its sessions are an empty list, and revoking them writes nothing. So nothing tells whether the person already had an Account.
+- **Filters.** `attribute` is `key:value`, read by the type of the definition. `identifier` matches the primary email or phone, which are the ones shown. In a query string `+` is `%2B`.
+- **Another Tenant's** Member answers `404` on every one of these endpoints, exactly like one that does not exist. A Role the Tenant cannot use is `422 role_not_assignable`, whether or not it exists elsewhere.
+
 What can be changed with PATCH also has `GET .../{id}`, with its `ETag`. Besides the table: `POST /clients/{cli}:reset-secret` (new secret, shown once; the earlier one stops at once) and `GET /webhooks/{whk}/deliveries` (the delivery log, which gives the ID to replay).
 
 **A pending Member** shows only what the request that created it gave, and no `account_id`. Otherwise reading it would tell what `POST /users` keeps quiet: that the person already had an Account. The same goes for the Tenant's audit log, for webhook payloads (the Account ID is left out while the Membership is `pending`) and for the `identifier` filter, which matches only the Identifier of the request. One thing is accepted: `409 already_member` tells a Tenant that a second Identifier belongs to one of its own Members.
