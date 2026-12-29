@@ -924,6 +924,32 @@ type WebauthnCredential struct {
 	CreatedAt      pgtype.Timestamptz
 }
 
+type WebhookDelivery struct {
+	ID             uuid.UUID
+	EndpointID     uuid.UUID
+	TenantID       uuid.UUID
+	EventID        uuid.UUID
+	Attempt        int32
+	Status         string
+	NextAttemptAt  pgtype.Timestamptz
+	LastStatusCode pgtype.Int4
+	LastError      pgtype.Text
+	CreatedAt      pgtype.Timestamptz
+	QueuedAt       pgtype.Timestamptz
+}
+
+type WebhookEndpoint struct {
+	ID         uuid.UUID
+	TenantID   uuid.UUID
+	Url        string
+	EventTypes []string
+	SecretEnc  []byte
+	KeyVersion int32
+	Enabled    bool
+	Version    int64
+	CreatedAt  pgtype.Timestamptz
+}
+
 type WorkerJobRun struct {
 	Name      string
 	LastRunAt pgtype.Timestamptz

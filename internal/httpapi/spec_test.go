@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/fireab/iam/internal/clients"
+	"github.com/fireab/iam/internal/events/webhooks"
 	"github.com/fireab/iam/internal/httpapi"
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/oidcprovider"
@@ -405,5 +406,17 @@ func TestSpecStatusMatchesServer(t *testing.T) {
 		default:
 			t.Errorf("%s %s: x-status = %v", op.Method, op.Path, status)
 		}
+	}
+}
+
+// TestWebhookEventTypes: the contract offers exactly the events that are sent.
+func TestWebhookEventTypes(t *testing.T) {
+	doc, _ := managementOps(t)
+	var got []string
+	for _, v := range schemas(doc)["WebhookEventType"].(spectest.Object)["enum"].([]any) {
+		got = append(got, v.(string))
+	}
+	if !slices.Equal(got, webhooks.EventTypes) {
+		t.Errorf("contract %v, code %v", got, webhooks.EventTypes)
 	}
 }

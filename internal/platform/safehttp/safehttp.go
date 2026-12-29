@@ -1,5 +1,5 @@
 // Package safehttp makes outbound HTTP requests to URLs that Clients and
-// Tenants register (back-channel logout now, webhooks in M5) without
+// Tenants register (back-channel logout, webhooks) without
 // letting them reach the IAM's own network (docs/08: no private, loopback
 // or link-local addresses; redirects are not followed).
 package safehttp

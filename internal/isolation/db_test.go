@@ -78,6 +78,15 @@ var cases = map[string]tableCase{
 	"assets": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
 		return `INSERT INTO assets (id, tenant_id, content_type, bytes) VALUES ($1, $2, 'image/png', 'x')`, []any{uuid.New(), t.id}
 	}},
+	"webhook_endpoints": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		return `INSERT INTO webhook_endpoints (id, tenant_id, url, event_types, secret_enc, key_version)
+			VALUES ($1, $2, 'https://a.test', '{role.deleted}', 'x', 1)`, []any{uuid.New(), t.id}
+	}},
+	"webhook_deliveries": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
+		// The event is the transaction's own, so that only this table refuses.
+		return `WITH e AS (INSERT INTO outbox_events (id, tenant_id, type, payload) VALUES ($1, app_tenant_id(), 'x', '{}') RETURNING id)
+			INSERT INTO webhook_deliveries (id, endpoint_id, tenant_id, event_id) SELECT $1, $1, $2, id FROM e`, []any{uuid.New(), t.id}
+	}},
 	"tenant_policies": {column: "tenant_id", insert: func(t tenantRows) (string, []any) {
 		// One row per Tenant: replace it (the upsert still writes t's row).
 		return `INSERT INTO tenant_policies (tenant_id) VALUES ($1) ON CONFLICT (tenant_id) DO UPDATE SET version = tenant_policies.version + 1`, []any{t.id}

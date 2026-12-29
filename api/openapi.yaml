@@ -2519,8 +2519,7 @@ paths:
       description: |
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-      x-status: planned
-      x-ticket: 123ru7v3k7h
+      x-status: implemented
       security:
         - managementToken: ['webhooks:manage']
       parameters:
@@ -2558,16 +2557,18 @@ paths:
       operationId: createWebhook
       summary: Register a webhook endpoint
       description: |
-        The signing secret is in this answer only (docs/03 §9).
+        The signing secret is in this answer only; the whole text is the HMAC key.
+        What the endpoint receives, and how to check it, is under `webhooks` in this
+        document (docs/03 §9).
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
 
         Errors of its own:
 
+        - `409 limit_reached`: the Tenant has 20 endpoints.
         - `422 url_not_allowed`: the URL is not HTTPS or names a private address.
-      x-status: planned
-      x-ticket: 123ru7v3k7h
+      x-status: implemented
       security:
         - managementToken: ['webhooks:manage']
       parameters:
@@ -2610,6 +2611,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -2626,8 +2629,7 @@ paths:
       description: |
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
-      x-ticket: 123ru7v3k7h
+      x-status: implemented
       security:
         - managementToken: ['webhooks:manage']
       parameters:
@@ -2668,14 +2670,17 @@ paths:
       operationId: updateWebhook
       summary: Update a webhook endpoint
       description: |
+        The signing secret stays. For a new one, register another endpoint and delete
+        this one. A delivery that falls due while the endpoint is disabled fails; it
+        can be replayed.
+
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
 
         Errors of its own:
 
         - `422 url_not_allowed`: the URL is not HTTPS or names a private address.
-      x-status: planned
-      x-ticket: 123ru7v3k7h
+      x-status: implemented
       security:
         - managementToken: ['webhooks:manage']
       parameters:
@@ -2719,6 +2724,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -2732,12 +2739,11 @@ paths:
       operationId: deleteWebhook
       summary: Delete a webhook endpoint
       description: |
-        Pending deliveries are dropped.
+        Its delivery log and its pending deliveries go with it.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
-      x-ticket: 123ru7v3k7h
+      x-status: implemented
       security:
         - managementToken: ['webhooks:manage']
       parameters:
@@ -2778,8 +2784,7 @@ paths:
         Errors of its own:
 
         - `409 invalid_state`: the endpoint is disabled.
-      x-status: planned
-      x-ticket: 123ru7v3k7h
+      x-status: implemented
       security:
         - managementToken: ['webhooks:manage']
       parameters:
@@ -2828,8 +2833,7 @@ paths:
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
-      x-status: planned
-      x-ticket: 123ru7v3k7h
+      x-status: implemented
       security:
         - managementToken: ['webhooks:manage']
       parameters:
@@ -2872,7 +2876,8 @@ paths:
       operationId: replayWebhookDelivery
       summary: Send a delivery again
       description: |
-        Queues it again with the same `X-IAM-Event-Id`.
+        Queues it again with the same `X-IAM-Event-Id`, for another 24 hours of
+        retries. A delivery that succeeded can be sent again too.
 
         `tenant_id` comes from the token only. An ID that belongs to another Tenant
         answers `404`, never `403`.
@@ -2880,8 +2885,7 @@ paths:
         Errors of its own:
 
         - `409 invalid_state`: the delivery is still `pending`, or the endpoint is disabled.
-      x-status: planned
-      x-ticket: 123ru7v3k7h
+      x-status: implemented
       security:
         - managementToken: ['webhooks:manage']
       parameters:
@@ -5926,6 +5930,66 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+webhooks:
+  event:
+    post:
+      tags: [Webhooks]
+      operationId: receiveEvent
+      summary: An event of the Tenant
+      description: |
+        The IAM sends this to a registered endpoint; it is not an endpoint of the IAM.
+
+        Check `X-IAM-Signature` over the raw body before reading it, compare in constant
+        time, and refuse an `X-IAM-Timestamp` more than 5 minutes off. Deliveries can
+        repeat and arrive out of order: deduplicate by `X-IAM-Event-Id`.
+
+        Any 2xx within 10 seconds is a delivery. Anything else, a redirect included, is
+        retried with exponential backoff for 24 hours, then marked `failed`.
+      security: []
+      parameters:
+        - name: X-IAM-Event-Id
+          in: header
+          required: true
+          description: The same at every attempt and replay.
+          schema:
+            $ref: '#/components/schemas/EventId'
+        - name: X-IAM-Event-Type
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-IAM-Timestamp
+          in: header
+          required: true
+          description: When this attempt was signed, in Unix seconds.
+          schema:
+            type: string
+        - name: X-IAM-Signature
+          in: header
+          required: true
+          description: '`v1=` and the hex HMAC-SHA256, keyed with the secret, of the timestamp, a dot and the raw body.'
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookEvent'
+            example:
+              id: evt_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c08
+              type: membership.created
+              tenant_id: ten_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c01
+              occurred_at: '2026-12-28T06:12:43Z'
+              data:
+                membership_id: mem_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c02
+                account_id: acc_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c03
+                status: active
+      responses:
+        '204':
+          description: Received.
+        4XX:
+          description: Not accepted; it is sent again later.
 components:
   securitySchemes:
     managementToken:
@@ -6721,6 +6785,7 @@ components:
         | 409 | `invalid_state` | The resource is in a state that does not allow it |
         | 409 | `identifier_taken` | Another Account has the Identifier |
         | 409 | `in_use` | Something still depends on it |
+        | 409 | `limit_reached` | The Tenant has as many as it can have |
         | 409 | `invitation_expired` | The Invitation is no longer open |
         | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
         | 412 | `precondition_failed` | `If-Match` names an older version |
@@ -8069,34 +8134,28 @@ components:
     WebhookEventType:
       type: string
       enum:
-        - account.created
-        - account.deleted
-        - membership.invited
-        - membership.created
-        - membership.updated
-        - membership.suspended
-        - membership.removed
-        - role.assigned
-        - role.unassigned
-        - session.revoked
-        - grant.revoked
+        - client.created
+        - client.deleted
+        - client.disabled
+        - client.secret_reset
+        - client.updated
         - consent.given
         - consent.withdrawn
-        - login.succeeded
-        - login.failed
-        - mfa.enrolled
-        - mfa.removed
-        - credential.changed
-        - security.refresh_reuse_detected
-        - client.created
-        - client.updated
-        - client.secret_reset
-        - client.disabled
-        - client.deleted
+        - grant.revoked
+        - membership.created
+        - membership.invited
+        - membership.removed
+        - membership.suspended
+        - membership.updated
+        - role.assigned
         - role.deleted
-        - tenant.created
+        - role.unassigned
+        - security.refresh_reuse_detected
         - tenant.suspended
-      description: An event type (docs/03 §9). New ones may be added.
+      description: |
+        An event of the Tenant (docs/03 §9). New ones may be added. What happens to an
+        Account as a whole (sign-ins, credentials, factors) is not among them: an
+        Account can be in several Tenants. A global sign-out shows as `grant.revoked`.
     WebhookCreate:
       type: object
       required: [url, event_types]
@@ -8175,7 +8234,29 @@ components:
           properties:
             secret:
               type: string
-              description: Key of the `X-IAM-Signature` HMAC. Shown in this response only.
+              description: Key of the `X-IAM-Signature` HMAC, with its prefix `whsec_`. Shown in this response only.
+    WebhookEvent:
+      type: object
+      description: |
+        What an endpoint receives. It is the same at every attempt and replay.
+      required: [id, type, tenant_id, occurred_at, data]
+      properties:
+        id:
+          $ref: '#/components/schemas/EventId'
+        type:
+          type: string
+          description: An event type, or `webhook.test`.
+        tenant_id:
+          $ref: '#/components/schemas/TenantId'
+        occurred_at:
+          type: string
+          format: date-time
+        data:
+          type: object
+          description: |
+            IDs and what changed, never names or addresses. `client_id` is the public
+            one. `account_id` is left out while the Membership is `pending`.
+          additionalProperties: true
     WebhookDelivery:
       type: object
       description: The delivery of one event to one endpoint. Kept 30 days.
@@ -8203,14 +8284,15 @@ components:
         status:
           type: string
           enum: [pending, delivered, failed]
-          description: '`failed` after 24 hours of retries.'
+          description: '`failed` after 24 hours of retries, or when due while the endpoint was disabled.'
         attempts:
           type: integer
           minimum: 0
+          description: Since it was queued; a replay starts again at 0.
         next_attempt_at:
           type: [string, 'null']
           format: date-time
-          description: When it is tried again; `null` when it is not.
+          description: When it is tried again; `null` when it is not. While an attempt runs, when that counts as lost.
         last_status_code:
           type: [integer, 'null']
           description: The receiver's last answer.

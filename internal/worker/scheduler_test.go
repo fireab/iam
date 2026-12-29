@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/fireab/iam/internal/backchannel"
 	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/events/webhooks"
 	"github.com/fireab/iam/internal/notice"
 	"github.com/fireab/iam/internal/onboarding"
 	"github.com/fireab/iam/internal/platform/db"
@@ -25,6 +27,15 @@ func TestDefaultJobsRunAsAppRole(t *testing.T) {
 			INSERT INTO outbox_events (id, type, payload, created_at, processed_at) VALUES
 			  (gen_random_uuid(), 'old', '{}', now() - interval '10 days', now() - interval '8 days'),
 			  (gen_random_uuid(), 'pending', '{}', now(), NULL)`)
+		if err != nil {
+			return err
+		}
+		// An old one whose webhook delivery is still in the log.
+		_, err = tx.Exec(ctx, `
+			WITH t AS (INSERT INTO tenants (id, slug, name) VALUES (gen_random_uuid(), 'a', 'A') RETURNING id),
+			     o AS (INSERT INTO outbox_events (id, type, payload, processed_at) VALUES (gen_random_uuid(), 'in a log', '{}', now() - interval '8 days') RETURNING id)
+			INSERT INTO webhook_deliveries (id, endpoint_id, tenant_id, event_id, status, next_attempt_at, created_at)
+			SELECT gen_random_uuid(), gen_random_uuid(), t.id, o.id, 'delivered', NULL, now() - interval '8 days' FROM t, o`)
 		if err != nil {
 			return err
 		}
@@ -63,8 +74,8 @@ func TestDefaultJobsRunAsAppRole(t *testing.T) {
 		if jtis != "current" {
 			t.Errorf("used assertions after purge = %s, want only the current one", jtis)
 		}
-		if len(types) != 1 || types[0] != "pending" {
-			t.Errorf("outbox after purge = %v, want only the pending event", types)
+		if !slices.Equal(types, []string{"in a log", "pending"}) {
+			t.Errorf("outbox after purge = %v, want the pending event and the one in a delivery log", types)
 		}
 		var parts int
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_inherits WHERE inhparent = 'audit_events'::regclass`).Scan(&parts); err != nil {
@@ -140,8 +151,9 @@ func TestAuditPartitionArgumentIsBounded(t *testing.T) {
 func TestWorkerAcknowledgesEventsWithoutConsumers(t *testing.T) {
 	d := dbtest.New(t)
 	ctx := context.Background()
+	known := slices.Concat(unconsumedEventTypes, webhooks.EventTypes)
 	err := d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
-		for _, typ := range append([]string{"no.such.type"}, unconsumedEventTypes...) {
+		for _, typ := range append([]string{"no.such.type"}, known...) {
 			if _, err := events.Publish(ctx, tx, events.Event{Type: typ, Payload: map[string]any{}}); err != nil {
 				return err
 			}
@@ -151,14 +163,18 @@ func TestWorkerAcknowledgesEventsWithoutConsumers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newDispatcher(d.Pool, backchannel.New(d.Pool, nil, "https://iam.test"), notice.New(nil), onboarding.NewSender(d.Pool, nil, "https://iam.test")).DispatchOnce(ctx); err != nil {
-		t.Fatal(err)
+	dispatcher := newDispatcher(d.Pool, backchannel.New(d.Pool, nil, "https://iam.test"), notice.New(nil), onboarding.NewSender(d.Pool, nil, "https://iam.test"))
+	for n := 1; n > 0; {
+		var err error
+		if n, err = dispatcher.DispatchOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		var processed, failed int
 		_ = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE processed_at IS NOT NULL), count(*) FILTER (WHERE last_error LIKE '%no handler%') FROM outbox_events`).Scan(&processed, &failed)
-		if processed != len(unconsumedEventTypes) || failed != 1 {
-			t.Errorf("processed %d (want %d), failed %d (want the 1 unknown type)", processed, len(unconsumedEventTypes), failed)
+		if processed != len(known) || failed != 1 {
+			t.Errorf("processed %d (want %d), failed %d (want the 1 unknown type)", processed, len(known), failed)
 		}
 		return nil
 	})

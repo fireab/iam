@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/clients"
+	"github.com/fireab/iam/internal/events/webhooks"
 	"github.com/fireab/iam/internal/httpapi"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/isolation/isolationtest"
@@ -137,7 +138,7 @@ func (e *env) api(t *testing.T) http.Handler {
 		t.Fatal(err)
 	}
 	h, err := httpapi.NewHandler(httpapi.Config{Issuer: e.srv.URL, Verify: e.provider.VerifyServiceToken, Operations: ops,
-		Server:      &httpapi.Server{Onboarding: onboarding.New(e.d.Pool, e.passwords, e.contact.Sends), Pool: e.d.Pool},
+		Server:      &httpapi.Server{Onboarding: onboarding.New(e.d.Pool, e.passwords, e.contact.Sends), Pool: e.d.Pool, Webhooks: webhooks.New(e.keyring, false)},
 		Idempotency: httpapi.NewIdempotency(e.d.Pool, e.keyring),
 		Session:     e.login.RequestSession, CSRF: e.login.CheckAPICSRF,
 	})
