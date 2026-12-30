@@ -55,6 +55,25 @@ The verifier reads `{issuer}/.well-known/openid-configuration` and the JWKS, kee
 - **Back-channel logout** (`v.BackchannelLogout`): the handler for an application's `backchannel_logout_uri`.
 - **Webhooks** (`iammw.VerifyWebhook(secret, r)`): signature, 5-minute window; deduplicate on the event ID with `iammw.Deduper` or your own store.
 
+## Testing your service: `iamtest`
+
+`github.com/fireab/iam/sdk/go/iamtest` tests authorization logic without a running IAM, on localhost only:
+
+```go
+iss := iamtest.NewIssuer(t)                                  // a localhost "IAM": discovery, keys, introspection
+v := iss.Verifier(t, iammw.Config{TenantOf: tenantFromPath}) // the middleware, pointed at it
+h := v.Authenticate(v.RequirePermission("inventory:write")(handler))
+
+req.Header.Set("Authorization", "Bearer "+iss.Token(iamtest.WithPermissions("inventory:write")))
+```
+
+- `iss.Token(opts...)`: a good token; options set the Tenant, Permissions, Roles, acr, lifetime or any claim.
+- `iss.Bad(iamtest.AlgNone)` and 44 more (`iamtest.All()`): a token with exactly one defect, named like the negative cases of the shared vectors. `d.Expect()` is the answer the contract requires.
+- `iss.Rotate()`, `iss.SetDown(true)`, `iss.Revoke(jti)`: key rotation, an IAM outage and revocation (with introspection mode).
+- `iamtest.SignedWebhook` / `BadWebhook`, `iss.LogoutToken` / `BadLogoutToken`: deliveries for webhook and logout receivers.
+
+`iamtest.NewMinter()` is the same without a server, for tokens only. To test a service you cannot change from outside, use the `iam-conformance` CLI, which is built on this package.
+
 ## Cost
 
 With the keys in memory, one token costs about 90 µs (an ES256 signature check dominates) and about 180 allocations; the whole middleware about 94 µs on a 2020s laptop core. Run `go test -bench . ./iammw` for your machine. Keys are never fetched on the request path unless a token names an unknown `kid`.
