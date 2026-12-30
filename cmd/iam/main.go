@@ -489,7 +489,8 @@ Commands:
   worker    run background jobs
   migrate   run database migrations
   seed      create the dev Tenant and sample Clients (IAM_ENV=dev only;
-            --reset-secret prints a new secret for sample-web)
+            --reset-secret prints a new secret for sample-web,
+            --conformance and --api-tests create what those tests need)
   health    check a running server's health endpoint
   version   print build information
 `)

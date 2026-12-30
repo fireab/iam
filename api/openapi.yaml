@@ -6761,7 +6761,7 @@ components:
         type:
           type: string
           format: uri
-          pattern: ^https?://[^/]+/errors/[a-z][a-z0-9_]*$
+          pattern: ^https://[^/]+/errors/[a-z][a-z0-9_]*$
           description: |
             Stable identifier of the kind of error. Its last segment is the error code;
             decide on this, never on `title` or `detail`.

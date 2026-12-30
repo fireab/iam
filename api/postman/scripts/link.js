@@ -12,7 +12,7 @@ const alive = setInterval(() => {}, 100);
       if (found.messages && found.messages.length) {
         const message = (await pm.sendRequest(`${mailpit}/api/v1/message/${found.messages[0].ID}`)).json();
         const link = message.Text.match(/https?:\/\/\S+\/invite\/[A-Za-z0-9_-]{43}/);
-        if (!link) throw new Error(`no link in: ${message.Text}`);
+        if (!link) throw new Error('the message has no link');
         pm.collectionVariables.set('link', link[0]);
         return;
       }

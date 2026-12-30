@@ -17,15 +17,24 @@ if (operation) {
         const Ajv = require('ajv');
         const defs = JSON.parse(pm.collectionVariables.get('contract_schemas'))[contract.schemas];
         const validate = new Ajv({ allErrors: true }).compile({ $defs: defs, allOf: [answer.content[type]] });
-        if (!validate(pm.response.json())) {
+        const body = pm.response.json();
+        // The IAM of a dev or test stack has an http address, and so have its
+        // problem types; the contract is about the real one.
+        if (/^http:/.test(pm.variables.get('baseUrl')) && type === 'application/problem+json') {
+          body.type = String(body.type).replace(/^http:/, 'https:');
+        }
+        if (!validate(body)) {
           pm.expect.fail(validate.errors.map((e) => `${e.dataPath || '/'} ${e.message}`).join('; '));
         }
       });
     }
-    // The others are not in every answer.
-    const always = answer.headers.filter((h) => /^(RateLimit-|ETag$|Location$|Retry-After$|Content-Disposition$)/.test(h));
-    if (always.length && pm.response.code !== 500) {
-      pm.test('contract: headers', () => always.forEach((h) => pm.response.to.have.header(h)));
+    if (answer.headers.length) {
+      pm.test('contract: headers', () => answer.headers.forEach((name) => {
+        pm.response.to.have.header(name);
+        const value = pm.response.headers.get(name);
+        if (/^(RateLimit-|Retry-After$)/.test(name)) pm.expect(value, name).to.match(/^[0-9]+$/);
+        if (name === 'ETag') pm.expect(value, name).to.equal(pm.response.json().etag);
+      }));
     }
   }
 }

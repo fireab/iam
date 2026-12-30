@@ -21,7 +21,7 @@ DEV_REDIS_URL    ?= redis://localhost:6379/0
 DEV_SMTP_URL     ?= smtp://localhost:1025
 DEV_MAILPIT_URL  ?= http://localhost:8025
 
-.PHONY: build test race test-integration test-isolation test-token-matrix perf vet lint fmt tidy generate postman api-test migrate seed run sample-rp conformance image up down logs clean
+.PHONY: build test race test-integration test-isolation test-token-matrix perf vet lint fmt tidy generate postman postman-env api-test migrate seed run sample-rp conformance image up down logs clean
 
 build: ## Build bin/iam
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/iam ./cmd/iam
@@ -75,6 +75,10 @@ generate: ## Regenerate sqlc code (db/) and the Management API server interface 
 
 postman: ## Regenerate the Postman collection from api/openapi.yaml and api/postman/scenario.yaml
 	go run ./tools/postman
+
+postman-env: build ## Create Tenants and Clients for the API tests in the dev database, and a Postman environment with their keys
+	IAM_ENV=dev IAM_LOG_FORMAT=text IAM_DB_URL="$(DEV_DB_URL)" ./bin/iam seed --api-tests | \
+		(umask 077; deploy/apitest/environment.sh http://localhost:8080 http://localhost:8025 > deploy/apitest/dev.environment.json)
 
 api-test: ## Run the Postman API tests against a throwaway stack (needs Node.js; KEEP=1 leaves it up)
 	POSTMAN_CLI_VERSION=$(POSTMAN_CLI_VERSION) deploy/apitest/run.sh

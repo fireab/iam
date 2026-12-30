@@ -100,9 +100,7 @@ func generate(repo fs.FS) ([]byte, error) {
 	ops, answers := map[string]operation{}, object{}
 	for _, c := range []contract{api, oidc} {
 		for _, op := range c.ops {
-			if ops[op.id] = op; op.doc["x-status"] != "implemented" {
-				return nil, fmt.Errorf("%s is not implemented", op.id)
-			}
+			ops[op.id] = op
 			if answers[op.id], err = c.answers(op); err != nil {
 				return nil, fmt.Errorf("%s: %w", op.id, err)
 			}
@@ -124,7 +122,7 @@ func generate(repo fs.FS) ([]byte, error) {
 	items = append(items, api.reference(variables))
 
 	schemas := object{"api": api.schemas(), "oidc": oidc.schemas()}
-	list := []any{}
+	values := []any{}
 	for name, value := range map[string]any{"contract_answers": answers, "contract_schemas": schemas} {
 		b, err := json.Marshal(value)
 		if err != nil {
@@ -133,7 +131,7 @@ func generate(repo fs.FS) ([]byte, error) {
 		variables[name] = string(b)
 	}
 	for _, name := range slices.Sorted(maps.Keys(variables)) {
-		list = append(list, object{"key": name, "value": variables[name]})
+		values = append(values, object{"key": name, "value": variables[name]})
 	}
 	check, err := script(repo, "contract.js")
 	if err != nil {
@@ -151,7 +149,7 @@ func generate(repo fs.FS) ([]byte, error) {
 		},
 		"auth":     bearer("access_token"),
 		"event":    []any{event("test", check)},
-		"variable": list,
+		"variable": values,
 		"item":     items,
 	})
 	return out.Bytes(), err
@@ -164,7 +162,7 @@ func (s step) item(repo fs.FS, ops map[string]operation) (object, error) {
 	if s.Op != "" {
 		op, known := ops[s.Op]
 		if !known || s.Request != "" {
-			return nil, fmt.Errorf("no operation %q", s.Op)
+			return nil, fmt.Errorf("no operation %q that works today, or a request next to it", s.Op)
 		}
 		method, url, ok = op.method, "{{baseUrl}}"+op.path, true
 		for name, value := range s.Path {
@@ -205,13 +203,13 @@ func (s step) item(repo fs.FS, ops map[string]operation) (object, error) {
 		}
 	}
 	maps.Copy(headers, s.Headers)
-	list := []any{}
+	sent := []any{}
 	for _, k := range slices.Sorted(maps.Keys(headers)) {
 		if headers[k] != "" {
-			list = append(list, object{"key": k, "value": headers[k]})
+			sent = append(sent, object{"key": k, "value": headers[k]})
 		}
 	}
-	request["header"], request["url"] = list, urlOf(url, s.Query)
+	request["header"], request["url"] = sent, urlOf(url, s.Query)
 	switch {
 	case s.Token != nil && *s.Token != "":
 		request["auth"] = bearer(*s.Token)
@@ -268,6 +266,9 @@ func (s step) item(repo fs.FS, ops map[string]operation) (object, error) {
 func (c contract) reference(variables object) object {
 	byTag, tags := map[string][]any{}, []string{}
 	for _, op := range c.ops {
+		if needsBrowser(op) {
+			continue
+		}
 		url, tag := "{{baseUrl}}"+strings.NewReplacer("{", "{{", "}", "}}").Replace(op.path), op.doc["tags"].([]any)[0].(string)
 		headers, query := []any{}, []any{}
 		for _, p := range list(op.doc["parameters"]) {
@@ -290,6 +291,9 @@ func (c contract) reference(variables object) object {
 			"url": object{"raw": url, "host": []any{"{{baseUrl}}"}, "path": strings.Split(strings.TrimPrefix(url, "{{baseUrl}}/"), "/"), "query": query}}
 		if b := c.exampleBody(op); b != nil {
 			request["body"] = b
+		} else if file := c.fileType(op); file != "" {
+			request["body"] = object{"mode": "file", "file": object{"src": ""}}
+			request["header"] = append(headers, object{"key": "Content-Type", "value": file})
 		}
 		if s, _ := op.doc["security"].([]any); len(s) == 0 {
 			request["auth"] = object{"type": "noauth"}
@@ -305,7 +309,25 @@ func (c contract) reference(variables object) object {
 		folders = append(folders, object{"name": tag, "item": byTag[tag]})
 	}
 	return object{"name": "Reference", "item": folders,
-		"description": "Every operation that works today, with the example of the contract. Set the variables of the path (`mem`, `cli`, ...) and get a token with the first request of the scenario. The answers are checked against the contract here too."}
+		"description": "Every operation that works today with an access token, with the example of the contract. Set the variables of the path (`mem`, `cli`, ...) and get a token with the first request of the scenario. The answers are checked against the contract here too."}
+}
+
+// fileType is the first content type of an operation that takes a file.
+func (c contract) fileType(op operation) string {
+	content, _ := c.resolve(op.doc["requestBody"])["content"].(object)
+	for _, name := range slices.Sorted(maps.Keys(content)) {
+		if name != "application/json" {
+			return name
+		}
+	}
+	return ""
+}
+
+// needsBrowser: only a page of the IAM can call it, with the cookies of a
+// signed-in person and the CSRF token in that page.
+func needsBrowser(op operation) bool {
+	schemes := list(op.doc["security"])
+	return len(schemes) > 0 && !slices.ContainsFunc(schemes, func(s any) bool { return s.(object)["managementToken"] != nil })
 }
 
 func (c contract) exampleBody(op operation) object {

@@ -150,6 +150,13 @@
       before: link.js
       browser: true
       status: 200
+      check: |
+        pm.test('it asks for the temporary password', () => pm.expect(pm.response.text()).to.include('name="temporary_password"'));
+    - name: A wrong temporary password
+      request: POST {{link}}/activate
+      browser: true
+      form: {csrf: "{{csrf}}", temporary_password: "not that one {{run}}", new_password: "doro wot {{run}}", confirm_password: "doro wot {{run}}"}
+      status: 422
     - name: Replace the temporary password
       request: POST {{link}}/activate
       browser: true
@@ -165,13 +172,24 @@
       form: {csrf: "{{csrf}}", decision: accept}
       status: 200
 
-    - name: List the active Members
+    - name: Find the Member of the email link
       op: listMembers
-      query: {status: active}
+      query: {status: active, identifier: "{{email_link_address}}"}
       status: 200
       check: |
-        pm.test('all three are there', () => pm.expect(pm.response.json().data.map((m) => m.id)).to.include.members(
-          ['member_id', 'sms_member_id', 'temp_member_id'].map((v) => pm.variables.get(v))));
+        pm.test('active, and only this one', () => pm.expect(pm.response.json().data.map((m) => m.id)).to.eql([pm.variables.get('member_id')]));
+    - name: Find the Member of the SMS
+      op: listMembers
+      query: {status: active, identifier: "%2B{{phone_digits}}"}
+      status: 200
+      check: |
+        pm.test('active, and only this one', () => pm.expect(pm.response.json().data.map((m) => m.id)).to.eql([pm.variables.get('sms_member_id')]));
+    - name: Find the Member of the temporary password
+      op: listMembers
+      query: {status: active, identifier: "{{temp_address}}"}
+      status: 200
+      check: |
+        pm.test('active, and only this one', () => pm.expect(pm.response.json().data.map((m) => m.id)).to.eql([pm.variables.get('temp_member_id')]));
     - name: Get the Member
       op: getMember
       path: {mem: "{{temp_member_id}}"}
@@ -229,7 +247,7 @@
     - name: The app gets its tokens
       op: token
       token: ""
-      form: &app
+      form:
         client_id: "{{web_client_id}}"
         client_secret: "{{web_client_secret}}"
         grant_type: authorization_code
@@ -244,13 +262,23 @@
           pm.expect(claims.tenant_id).to.equal(pm.variables.get('tenant_id'));
           pm.expect(claims.roles).to.include(`field-agent-${pm.variables.get('run')}`);
         });
-    - name: List the Member's sessions
+    - name: The app refreshes them
+      op: token
+      token: ""
+      form: &refresh
+        client_id: "{{web_client_id}}"
+        client_secret: "{{web_client_secret}}"
+        grant_type: refresh_token
+        refresh_token: "{{refresh_token}}"
+      status: 200
+      save: {refresh_token: refresh_token}
+    - name: List the Member's Grants
       op: listMemberGrants
       path: {mem: "{{temp_member_id}}"}
       status: 200
       check: |
         pm.test('one Grant, of the app', () => pm.expect(pm.response.json().data.map((g) => g.client_id)).to.eql([pm.variables.get('web_cli')]));
-    - name: Revoke the Member's sessions
+    - name: Revoke the Member's Grants
       op: revokeMemberGrants
       path: {mem: "{{temp_member_id}}"}
       status: 200
@@ -259,11 +287,7 @@
     - name: The app cannot refresh any more
       op: token
       token: ""
-      form:
-        client_id: "{{web_client_id}}"
-        client_secret: "{{web_client_secret}}"
-        grant_type: refresh_token
-        refresh_token: "{{refresh_token}}"
+      form: *refresh
       status: 400
       check: |
         pm.test('invalid_grant', () => pm.expect(pm.response.json().error).to.equal('invalid_grant'));
@@ -274,7 +298,7 @@
       status: 200
       check: |
         pm.test('it has what happened to the Member', () => pm.expect(pm.response.json().data.map((e) => e.action)).to.include.members(
-          ['membership.invited', 'membership.created', 'membership.updated', 'role.assigned', 'login.tenant_resolved']));
+          ['membership.invited', 'membership.created', 'membership.updated', 'role.assigned', 'login.tenant_resolved', 'grants.revoked']));
         pm.test('by the backend', () => pm.expect(pm.response.json().data.find((e) => e.action === 'role.assigned').actor).to.eql(
           { type: 'service_client', id: pm.variables.get('backend_cli') }));
     - name: Export the audit log
