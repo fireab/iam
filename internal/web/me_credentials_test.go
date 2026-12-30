@@ -18,6 +18,7 @@ import (
 	"github.com/fireab/iam/internal/notice"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/db"
+	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/ratelimit"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/web"
@@ -30,11 +31,15 @@ func (e *env) age(t *testing.T) {
 	e.forgetSessions(t)
 }
 
-// forgetSessions empties the session cache, as after a change in SQL.
+// forgetSessions drops the Account's cached sessions, as after a change in
+// SQL. Other test runs share the Redis, so it leaves every other key alone.
 func (e *env) forgetSessions(t *testing.T) {
 	t.Helper()
-	if err := e.rdb.FlushDB(t.Context()).Err(); err != nil {
-		t.Fatal(err)
+	hashes := strings.Fields(e.query(t, `SELECT coalesce(string_agg(encode(token_hash, 'hex'), ' '), '') FROM iam_sessions WHERE account_id = $1`, e.acct.ID))
+	for _, h := range hashes {
+		if err := e.rdb.Del(t.Context(), redis.SessionKey(h)).Err(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
