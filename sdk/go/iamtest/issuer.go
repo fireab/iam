@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,7 +47,9 @@ func NewIssuer(t testing.TB, opts ...MinterOption) *Issuer {
 
 // NewIssuerHandler returns an Issuer that is not listening: Handler serves
 // it, and the issuer URL is the one given with [WithIssuer], which must be
-// the address it will be reached at. [Issuer.Serve] starts it.
+// the address it will be reached at. [Issuer.Serve] starts it. It is a test
+// double: it accepts any client credentials and signs with throwaway keys,
+// so it must never be exposed where a real service might trust it.
 func NewIssuerHandler(opts ...MinterOption) *Issuer {
 	i := &Issuer{Minter: NewMinter(opts...), revoked: map[string]bool{}}
 	mux := http.NewServeMux()
@@ -63,7 +66,8 @@ func (i *Issuer) Handler() http.Handler { return i.handler }
 // URL is the issuer URL.
 func (i *Issuer) URL() string { return i.Issuer() }
 
-// Serve serves the Issuer on l until ctx ends.
+// Serve serves the Issuer on l until ctx ends. For test tools such as the
+// iam-conformance CLI only: see [NewIssuerHandler].
 func (i *Issuer) Serve(ctx context.Context, l net.Listener) error {
 	srv := &http.Server{Handler: i.handler, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
@@ -93,13 +97,21 @@ func (i *Issuer) Revoke(jti string) {
 func (i *Issuer) IntrospectionCalls() int { return int(i.introCalls.Load()) }
 
 // Verifier returns an [iammw.Verifier] pointed at this Issuer: cfg.Issuer is
-// its URL and cfg.Audience defaults to the Minter's. The test fails if the
-// configuration is refused.
+// its URL, cfg.Audience defaults to the Minter's and cfg.Clock to its clock.
+// A test rotates keys at will, so MinRefetchInterval defaults to one
+// nanosecond here (an unknown kid is always looked up) instead of the
+// production minute. The test fails if the configuration is refused.
 func (i *Issuer) Verifier(t testing.TB, cfg iammw.Config) *iammw.Verifier {
 	t.Helper()
 	cfg.Issuer = i.URL()
 	if cfg.Audience == "" {
 		cfg.Audience = i.Audience()
+	}
+	if cfg.MinRefetchInterval == 0 {
+		cfg.MinRefetchInterval = time.Nanosecond
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = i.Now
 	}
 	v, err := iammw.New(context.Background(), cfg)
 	if err != nil {
@@ -126,10 +138,16 @@ func (i *Issuer) jwks(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, i.JWKS())
 }
 
-// introspect answers RFC 7662 for the tokens this Issuer made: active while
-// they verify, have not expired and have not been revoked. The caller must
-// authenticate (any credentials are accepted: the point is that a service
-// sends some).
+// introspect answers RFC 7662 for the tokens this Issuer made. It is
+// stricter than a plain signature check and looser than the real IAM: a token
+// is active while it is an access token (typ at+jwt) of this issuer that
+// verifies, has not expired, has not been revoked ([Issuer.Revoke]) and, when
+// the caller names itself (Basic user name or client_id), has the caller in
+// aud. The real IAM also checks the Grant, the IAM Session, the Account, the
+// Membership and that the Client may introspect; none of that exists here, so
+// test those cases against the real IAM. The caller must authenticate (any
+// credentials are accepted: the point is that a service sends some). A
+// request without a token is 400, as at the IAM.
 func (i *Issuer) introspect(w http.ResponseWriter, r *http.Request) {
 	if i.unavailable(w) {
 		return
@@ -143,8 +161,16 @@ func (i *Issuer) introspect(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 		return
 	}
+	if r.PostForm.Get("token") == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		return
+	}
+	caller := r.PostForm.Get("client_id")
+	if user, _, ok := r.BasicAuth(); ok {
+		caller, _ = url.QueryUnescape(user)
+	}
 	claims, ok := i.verified(r.PostForm.Get("token"))
-	if !ok {
+	if !ok || (caller != "" && !audienceHas(claims["aud"], caller)) {
 		writeJSON(w, http.StatusOK, map[string]any{"active": false})
 		return
 	}
@@ -168,7 +194,7 @@ func (i *Issuer) introspect(w http.ResponseWriter, r *http.Request) {
 // verified checks a token against the published keys and its expiry.
 func (i *Issuer) verified(token string) (map[string]any, bool) {
 	jws, err := jose.ParseSignedCompact(token, []jose.SignatureAlgorithm{jose.ES256})
-	if err != nil {
+	if err != nil || len(jws.Signatures) == 0 || jws.Signatures[0].Protected.ExtraHeaders[jose.HeaderType] != "at+jwt" {
 		return nil, false
 	}
 	var payload []byte
@@ -186,10 +212,25 @@ func (i *Issuer) verified(token string) (map[string]any, bool) {
 		return nil, false
 	}
 	exp, _ := claims["exp"].(float64)
-	if i.Now().Unix() > int64(exp) {
+	if iss, _ := claims["iss"].(string); iss != i.URL() || i.Now().Unix() > int64(exp) {
 		return nil, false
 	}
 	return claims, true
+}
+
+// audienceHas reports whether the aud claim (a string or an array) contains want.
+func audienceHas(aud any, want string) bool {
+	switch a := aud.(type) {
+	case string:
+		return a == want
+	case []any:
+		for _, v := range a {
+			if s, ok := v.(string); ok && s == want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (i *Issuer) unavailable(w http.ResponseWriter) bool {

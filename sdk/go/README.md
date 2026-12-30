@@ -72,7 +72,7 @@ req.Header.Set("Authorization", "Bearer "+iss.Token(iamtest.WithPermissions("inv
 - `iss.Rotate()`, `iss.SetDown(true)`, `iss.Revoke(jti)`: key rotation, an IAM outage and revocation (with introspection mode).
 - `iamtest.SignedWebhook` / `BadWebhook`, `iss.LogoutToken` / `BadLogoutToken`: deliveries for webhook and logout receivers.
 
-`iamtest.NewMinter()` is the same without a server, for tokens only. To test a service you cannot change from outside, use the `iam-conformance` CLI, which is built on this package.
+`iamtest.NewMinter()` is the same without a server, for tokens only. To test a service you cannot change from outside, the `iam-conformance` CLI (ticket 123ru7v3cjc, in preparation) is built on this package. Test code only: never import it from production code.
 
 ## Cost
 

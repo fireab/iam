@@ -149,8 +149,10 @@ func (d Defect) Expect() Outcome {
 }
 
 // Bad returns an access token with exactly the given defect. opts change the
-// token it starts from (a different audience, say), as for [Minter.Token].
-// The defect is always applied last. An unknown defect panics.
+// token it starts from (a different audience, say), as for [Minter.Token],
+// and the defect is applied last. ServiceClientToken and IDTokenAsAccess are
+// other kinds of token with claims of their own: opts do not apply to them.
+// An unknown defect panics.
 func (m *Minter) Bad(d Defect, opts ...TokenOption) string {
 	m.mu.Lock()
 	kid, key := m.signKid, m.signKey

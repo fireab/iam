@@ -106,13 +106,17 @@ func BadWebhook(secret string, d WebhookDefect, opts ...WebhookOption) *http.Req
 	switch d {
 	case WebhookWrongSecret:
 		return SignedWebhook("whsec_not-the-secret", opts...)
-	case WebhookStale:
-		return SignedWebhook(secret, append(opts, WebhookTime(time.Now().Add(-6*time.Minute)))...)
+	case WebhookStale: // relative to the delivery's own time (WebhookTime), now by default
+		return SignedWebhook(secret, append(opts, WebhookTime(s.at.Add(-6*time.Minute)))...)
 	case WebhookFuture:
-		return SignedWebhook(secret, append(opts, WebhookTime(time.Now().Add(6*time.Minute)))...)
+		return SignedWebhook(secret, append(opts, WebhookTime(s.at.Add(6*time.Minute)))...)
 	case WebhookTamperedBody:
 		req := SignedWebhook(secret, opts...)
-		body := strings.Replace(envelope(s), s.tenant, TenantB, 1)
+		other := TenantB // the signed envelope's Tenant is swapped for another one
+		if s.tenant == TenantB {
+			other = TenantA
+		}
+		body := strings.Replace(envelope(s), s.tenant, other, 1)
 		req.Body = io.NopCloser(strings.NewReader(body))
 		req.ContentLength = int64(len(body))
 		return req
@@ -167,7 +171,7 @@ func LogoutJTI(jti string) LogoutOption { return func(c map[string]any) { c["jti
 func (m *Minter) logoutClaims(clientID string, opts []LogoutOption) map[string]any {
 	now := m.now()
 	c := map[string]any{
-		"iss": m.Issuer(), "aud": clientID, "sub": Account, "sid": SessionID, "jti": "iamtest-logout-" + strconv.FormatInt(now.UnixNano(), 10),
+		"iss": m.Issuer(), "aud": clientID, "sub": Account, "sid": SessionID, "jti": nextJTI("iamtest-logout"),
 		"iat": now.Unix(), "exp": now.Add(2 * time.Minute).Unix(),
 		"events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}},
 	}

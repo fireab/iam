@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math/big"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -182,7 +183,8 @@ func (m *Minter) KeyID() string {
 }
 
 // SigningKey is the private key tokens are signed with now, for tests that
-// need to sign something of their own, such as a client assertion.
+// need to sign something of their own, such as a client assertion. It is a
+// test key: never publish it anywhere a production verifier trusts.
 func (m *Minter) SigningKey() *ecdsa.PrivateKey {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -330,7 +332,7 @@ func (m *Minter) claims(opts []TokenOption) map[string]any {
 	s := &spec{now: now, claims: map[string]any{
 		"iss": iss, "sub": Account, "aud": []string{m.audience}, "client_id": m.audience,
 		"exp": now.Add(m.ttl).Unix(), "iat": now.Add(-time.Minute).Unix(), "nbf": now.Add(-time.Minute).Unix(),
-		"jti": "iamtest-" + fmt.Sprint(now.UnixNano()), "scope": "openid roles inventory:read", "tenant_id": m.tenant, "sid": SessionID,
+		"jti": nextJTI("iamtest"), "scope": "openid roles inventory:read", "tenant_id": m.tenant, "sid": SessionID,
 		"acr": ACRPassword, "amr": []string{"pwd"}, "auth_time": now.Add(-time.Minute).Unix(),
 		"roles": []string{"inventory-manager"}, "permissions": []string{"inventory:read", "inventory:write"},
 	}}
@@ -349,6 +351,12 @@ func (m *Minter) Token(opts ...TokenOption) string {
 	m.mu.Unlock()
 	return es256(kid, key, "at+jwt", m.claims(opts))
 }
+
+var jtiCounter atomic.Uint64
+
+// nextJTI is a token ID that is unique within the process, whatever the
+// clock says (a test clock may stand still).
+func nextJTI(prefix string) string { return fmt.Sprintf("%s-%d", prefix, jtiCounter.Add(1)) }
 
 // ---- JWS building ----------------------------------------------------------
 

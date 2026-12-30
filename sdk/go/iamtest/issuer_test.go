@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +73,14 @@ func TestIssuerKeyRotation(t *testing.T) {
 	}
 	if !ok(old) {
 		t.Fatal("a token of the old key, still published, was refused")
+	}
+	// Rotations one right after the other are all seen: a test issuer's
+	// verifier looks up every unknown kid.
+	for range 3 {
+		iss.Rotate()
+		if !ok(iss.Token()) {
+			t.Fatal("a rotation was not picked up")
+		}
 	}
 }
 
@@ -157,4 +166,73 @@ func jwksVerifier(t *testing.T, m *iamtest.Minter) *iammw.Verifier {
 		t.Fatal(err)
 	}
 	return v
+}
+
+// A clock that stands still must not make tokens collide: Revoke(jti) on one
+// token leaves the other alone.
+func TestTokensAreUniqueUnderAFixedClock(t *testing.T) {
+	frozen := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	iss := iamtest.NewIssuer(t, iamtest.WithClock(func() time.Time { return frozen }))
+	// The Issuer's verifier follows the Issuer's clock, so these tokens are valid for it.
+	v := iss.Verifier(t, iammw.Config{
+		AcceptAnyTenant: true,
+		Introspection:   &iammw.Introspection{Auth: iammw.ClientSecretBasic(iss.Audience(), "s"), Timeout: time.Second},
+	})
+	a, b := iss.Token(), iss.Token()
+	pa, err := v.Verify(context.Background(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pb, err := v.Verify(context.Background(), b)
+	if err != nil || pa.TokenID == pb.TokenID {
+		t.Fatalf("token IDs %q and %q (%v)", pa.TokenID, pb.TokenID, err)
+	}
+	iss.Revoke(pa.TokenID)
+	if _, err := v.Verify(context.Background(), a); err == nil {
+		t.Error("the revoked token is still accepted")
+	}
+	if _, err := v.Verify(context.Background(), b); err != nil {
+		t.Errorf("revoking one token revoked another: %v", err)
+	}
+	m := iamtest.NewMinter(iamtest.WithClock(func() time.Time { return frozen }))
+	first, second := m.LogoutToken("x"), m.LogoutToken("x")
+	if first == second {
+		t.Error("two logout tokens under a fixed clock are identical")
+	}
+}
+
+func introspectRaw(t *testing.T, iss *iamtest.Issuer, form string, basicUser string) (int, string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/introspect", strings.NewReader(form))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if basicUser != "" {
+		req.SetBasicAuth(basicUser, "secret")
+	}
+	rec := httptest.NewRecorder()
+	iss.Handler().ServeHTTP(rec, req)
+	return rec.Code, rec.Body.String()
+}
+
+// The stand-in introspection is not a rubber stamp.
+func TestIssuerIntrospectionChecksWhatItCan(t *testing.T) {
+	iss := iamtest.NewIssuer(t)
+	tok := url.QueryEscape(iss.Token())
+	if code, body := introspectRaw(t, iss, "token="+tok, "iamtest-api"); code != 200 || !strings.Contains(body, `"active":true`) {
+		t.Fatalf("a good token for the caller: %d %s", code, body)
+	}
+	for name, c := range map[string]struct{ form, user string }{
+		"another caller than the audience": {"token=" + tok, "someone-else"},
+		"an ID token":                      {"token=" + url.QueryEscape(iss.Bad(iamtest.IDTokenAsAccess)), "iamtest-api"},
+		"another issuer's token":           {"token=" + url.QueryEscape(iss.Bad(iamtest.WrongIssuer)), "iamtest-api"},
+		"an expired token":                 {"token=" + url.QueryEscape(iss.Bad(iamtest.Expired)), "iamtest-api"},
+		"a forged signature":               {"token=" + url.QueryEscape(iss.Bad(iamtest.BadSignature)), "iamtest-api"},
+		"not a token":                      {"token=nonsense", "iamtest-api"},
+	} {
+		if code, body := introspectRaw(t, iss, c.form, c.user); code != 200 || !strings.Contains(body, `"active":false`) {
+			t.Errorf("%s: %d %s", name, code, body)
+		}
+	}
+	if code, _ := introspectRaw(t, iss, "", "iamtest-api"); code != http.StatusBadRequest {
+		t.Errorf("no token: %d, want 400", code)
+	}
 }

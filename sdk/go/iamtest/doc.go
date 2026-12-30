@@ -46,4 +46,11 @@
 //
 // Everything runs on localhost. Nothing leaves the machine, and the package
 // works with go test -race.
+//
+// # Test code only
+//
+// This package makes tokens that are deliberately wrong, signs with
+// throwaway keys, and serves an issuer that accepts any client credentials.
+// Import it from tests and test tools, never from a service's production
+// code, and never point a production verifier at an [Issuer].
 package iamtest

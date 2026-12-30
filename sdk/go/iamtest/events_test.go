@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fireab/iam/sdk/go/iammw"
 	"github.com/fireab/iam/sdk/go/iamtest"
@@ -36,6 +37,19 @@ func TestWebhookHelpers(t *testing.T) {
 		if _, err := iammw.VerifyWebhook(secret, iamtest.BadWebhook(secret, d)); !errors.Is(err, want) {
 			t.Errorf("%s: %v, want %v", d, err, want)
 		}
+	}
+	// Tampering still changes the body when the envelope is already the other Tenant's.
+	if _, err := iammw.VerifyWebhook(secret, iamtest.BadWebhook(secret, iamtest.WebhookTamperedBody, iamtest.WebhookTenant(iamtest.TenantB))); !errors.Is(err, iammw.ErrWebhookSignature) {
+		t.Errorf("tampered body of Tenant B: %v", err)
+	}
+	// Stale and future are relative to the delivery's own time.
+	at := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	clock := iammw.WithWebhookClock(func() time.Time { return at })
+	if _, err := iammw.VerifyWebhook(secret, iamtest.SignedWebhook(secret, iamtest.WebhookTime(at)), clock); err != nil {
+		t.Errorf("a delivery at the receiver's time: %v", err)
+	}
+	if _, err := iammw.VerifyWebhook(secret, iamtest.BadWebhook(secret, iamtest.WebhookStale, iamtest.WebhookTime(at)), clock); !errors.Is(err, iammw.ErrWebhookTimestamp) {
+		t.Errorf("stale at a controlled time: %v", err)
 	}
 	defer func() {
 		if recover() == nil {
