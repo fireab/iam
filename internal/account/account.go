@@ -121,6 +121,9 @@ type Needs struct {
 	Factors mfa.Factors
 }
 
+// Any reports whether there is something to do first.
+func (n Needs) Any() bool { return n.SignIn || n.Factor }
+
 // Needs tells what c must do first. Without the second factor, whoever
 // learned the password could remove the factor that protects against that.
 func (s *Service) Needs(ctx context.Context, c Caller) (Needs, error) {
@@ -137,7 +140,7 @@ func (s *Service) confirmed(ctx context.Context, c Caller) error {
 	if err != nil {
 		return err
 	}
-	if n.SignIn || n.Factor {
+	if n.Any() {
 		return ErrReauthenticate
 	}
 	return nil

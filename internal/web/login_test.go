@@ -200,7 +200,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 	})
 	login, err := web.NewLogin(web.LoginConfig{
 		Requests: provider, Pool: d.Pool, Passwords: passwords, Recovery: resets, Sessions: sessions,
-		MFA: factors, Passkeys: passkeys, Invitations: onboarding.New(d.Pool, passwords, codes.Sends),
+		MFA: factors, Passkeys: passkeys, Invitations: onboarding.New(d.Pool, passwords, codes.Sends), Accounts: accounts,
 		Issuer: srv.URL, CSRFKey: csrfKey, Contact: codes, PhoneRegion: "ET",
 		Limits: func() web.LoginLimits {
 			if lim == nil {

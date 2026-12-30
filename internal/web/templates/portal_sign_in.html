@@ -1,0 +1,13 @@
+{{define "content"}}
+<form method="post" action="/account/sign-in" novalidate>
+  {{template "csrf" .}}
+  <input type="hidden" name="next" value="{{.Next}}">
+  <label for="identifier">{{.T.identifier_label}}</label>
+  <input id="identifier" name="identifier" type="text" value="{{.Data.Identifier}}" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+  <label for="password">{{.T.password_label}}</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required>
+  <button type="submit">{{.T.submit}}</button>
+</form>
+{{template "passkey" .}}
+{{if .Data.CanReset}}<p class="alt"><a href="/login/reset">{{.T.reset_link}}</a></p>{{end}}
+{{end}}

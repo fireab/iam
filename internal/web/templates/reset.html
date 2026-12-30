@@ -5,7 +5,7 @@
 <p>{{.T.reset_intro}}</p>
 <form method="post" action="/login/reset/send" novalidate>
   {{template "reset_fields" .}}
-  <label for="identifier">{{.T.identifier_label}}</label>
+  <label for="identifier">{{.T.contact_label}}</label>
   <input id="identifier" name="identifier" type="text" value="{{.Email}}" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
   <button type="submit">{{.T.code_send}}</button>
 </form>

@@ -1,0 +1,18 @@
+{{define "content"}}
+<form method="post" action="/account/profile" novalidate>
+  {{template "csrf" .}}
+  <label for="name">{{.M "account.profile.name"}}</label>
+  <input id="name" name="name" type="text" value="{{.Data.DisplayName}}" autocomplete="name" maxlength="200">
+  <label for="locale">{{.M "account.profile.locale"}}</label>
+  <select id="locale" name="locale">
+    <option value="en" lang="en"{{if eq .Data.Locale "en"}} selected{{end}}>English</option>
+    <option value="am" lang="am"{{if eq .Data.Locale "am"}} selected{{end}}>አማርኛ</option>
+  </select>
+  <button type="submit">{{.M "account.save"}}</button>
+</form>
+<section>
+  <h2>{{.M "account.nav.delete"}}</h2>
+  <p>{{.M "account.delete.short"}}</p>
+  <p><a href="/account/delete">{{.M "account.nav.delete"}}</a></p>
+</section>
+{{end}}

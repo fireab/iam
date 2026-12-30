@@ -45,6 +45,7 @@ var texts = map[string]string{ // #nosec G101 -- message IDs, not credentials
 	"lang":               "lang",
 	"title":              "login.title",
 	"identifier_label":   "login.identifier.label",
+	"contact_label":      "login.contact.label",
 	"continue":           "login.continue",
 	"password_label":     "login.password.label",
 	"submit":             "login.submit",

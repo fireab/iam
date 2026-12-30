@@ -46,6 +46,12 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
 - Strict CSP: `default-src 'self'; script-src 'self'; frame-ancestors 'none'`. htmx is served locally, with no inline script.
 - Templates use Go `html/template` (or `templ`) auto-escaping. Tenant branding is limited to sanitized fields: no tenant HTML, CSS or JS; logos are re-encoded raster images (PNG or JPEG, no SVG), with their size read from the header before anything is decoded.
 - Headers: HSTS (preload), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, COOP. Exception: the login pages use `Referrer-Policy: same-origin`, because under `no-referrer` browsers send `Origin: null` on form posts and the Origin check could never pass; nothing is sent to other origins either way.
+- **Sensitive changes in the account portal** (123ru7v3chc; the same on `/me`). Adding, removing or changing an Identifier, a password, a factor or the recovery codes, and deleting the Account, need:
+  - a sign-in (password or passkey) at most 10 minutes old. Changing the password asks for the current one, which counts as that;
+  - the second factor, passed in this IAM Session, if the Account has one. A stolen password is then not enough to remove it.
+
+  The portal shows a confirm page for what is missing, and hides the forms until then. Wrong answers there count in the same limits as at sign-in. Leaving a Tenant, ending sessions and editing the name need only the session and the CSRF token.
+- The account portal's form token is the HMAC of the `__Host-iam_csrf` cookie ‖ IAM Session (the same as `X-CSRF-Token` on `/me`); before sign-in, of the cookie ‖ a fixed value.
 - Login pages cannot be embedded in frames (clickjacking).
 
 ## 5. Abuse & enumeration protection

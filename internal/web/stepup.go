@@ -190,11 +190,7 @@ func (l *Login) accountName(ctx context.Context, accountID uuid.UUID) (string, e
 	if err != nil {
 		return "", err
 	}
-	if i, ok := identity.Preferred(idents, identity.KindEmail); ok {
-		return i.Value, nil
-	}
-	i, _ := identity.Preferred(idents, identity.KindPhone)
-	return i.Value, nil
+	return identity.Name(idents), nil
 }
 
 func (l *Login) identifiers(ctx context.Context, accountID uuid.UUID) ([]identity.Identifier, error) {
@@ -256,7 +252,7 @@ func (l *Login) stepUpPassword(w http.ResponseWriter, r *http.Request) {
 		l.serverError(w, r, v.lc, "verify password", err)
 		return
 	case !verified:
-		l.recordFailure(ctx, v.actor(), &v.st.AccountID, v.st.ClientID, "bad_credentials")
+		l.recordFailure(ctx, v.actor(), &v.st.AccountID, atClient(v.st.ClientID), "bad_credentials")
 		l.showStep(v, "login.error.password", nil)
 		return
 	}
@@ -428,7 +424,7 @@ func (l *Login) stepUpNewPasswordSubmit(w http.ResponseWriter, r *http.Request) 
 	case err == nil:
 		l.toNextStep(v)
 	case errors.Is(err, identity.ErrWrongPassword):
-		l.recordFailure(ctx, v.actor(), &v.st.AccountID, v.st.ClientID, "bad_credentials")
+		l.recordFailure(ctx, v.actor(), &v.st.AccountID, atClient(v.st.ClientID), "bad_credentials")
 		l.showStep(v, "login.error.password", nil)
 	case passwordRefused(err) != "":
 		l.showStep(v, passwordRefused(err), nil)

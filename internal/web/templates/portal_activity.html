@@ -1,0 +1,10 @@
+{{define "content"}}
+<p>{{.M "account.activity.intro"}}</p>
+<ul class="devices">
+{{range .Data.Rows}}  <li>
+    <span class="device">{{.What}}{{if .Failed}} · {{$.M "account.activity.failed"}}{{end}}</span>
+    <span class="device-meta">{{.At}}{{if .Tenant}} · {{.Tenant}}{{end}}{{if .ByOther}} · {{$.M "account.activity.by_other"}}{{end}}{{if .Device}} · {{.Device}}{{end}}{{if .IP}} · {{.IP}}{{end}}</span>
+  </li>
+{{end}}</ul>
+{{if .Data.Next}}<p class="alt"><a href="/account/activity?before={{.Data.Next}}">{{.M "account.activity.older"}}</a></p>{{end}}
+{{end}}

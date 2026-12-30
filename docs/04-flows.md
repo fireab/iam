@@ -218,7 +218,7 @@ Decided in 123ru7v3k7e (`internal/web/invite.go`, `internal/onboarding`, `intern
 - **MFA** is enrolled by Step-up (F2) when the person first signs in to the Tenant, before any token is issued, not on the link's page. Accepting gives no session in a Tenant and no token, so nothing is reachable without the second factor. The page says that it will be asked for.
 - **An existing Account** signs in on the link's page with its password. Someone who uses only a passkey signs in to an application first and opens the link again. A browser signed in to another Account is told so, and can switch.
 - **Who can answer:** only the invited Account, signed in, with the invited Identifier verified. The one exception is that a new person may decline with the link alone, so nobody has to make an Account to say no.
-- **Declining or cancelling deletes the Membership, and the Invitation with it.** The audit log keeps what happened. `membership.removed` has a `reason` (`declined`, `invitation_cancelled`, or `removed` for a Member), and no `account_id` if the Membership was `pending`. `membership.created` is the first event that names the Account.
+- **Declining or cancelling deletes the Membership, and the Invitation with it.** The audit log keeps what happened. `membership.removed` has a `reason` (`declined`, `invitation_cancelled`; for a Member `removed`, `left`, or `account_deleted` for F15), and no `account_id` if the Membership was `pending`. `membership.created` is the first event that names the Account.
 - **One answer for every link that does not work** (used, replaced, cancelled, expired, a suspended Tenant, a disabled Account, or made up): `410` and the same page. Opening an expired one is audited in the Tenant (`invitation.refused`), at most once an hour per Invitation.
 - **Sending again** gives a new lifetime and a new link; the earlier link stops at once. The Tenant Policy's `resend_limit_per_day` counts per Invitation and UTC day. An expired Invitation can be sent again or cancelled; its Membership stays `pending` until then.
 - **Expiry** is by time. A worker job marks expired Invitations every 15 minutes and audits each (`invitation.expired`).
@@ -335,7 +335,7 @@ Details (decided in 123ru7v3chm, `internal/mfa`):
 - Audit events, success and failure (on the Account's own chain when the Account acts, per `audit.Event.ChainKey`): `mfa.enrolled`, `mfa.removed`, `mfa.verified` and `mfa.recovery_code.used`. `mfa.enrolled` and `mfa.removed` are also outbox events (never webhooks: docs/03 §9).
 - A verified factor is recorded on the IAM Session (`session.Store.AddFactor`, which also checks the session belongs to the Account that proved it). The amr gains `otp` or `rc`, and acr becomes the strongest level the amr values reach (`urn:iam:acr:mfa`, or `phr` with a passkey). The session row is locked, so concurrent Step-ups never lower acr. `auth_time` stays the time of the primary login.
 - Confirming an enrollment proves possession of the new factor only. Whether a session may enrol one, and whether enrolling satisfies a Step-up, is decided by the Step-up engine.
-- The login screens that prompt for a code or force enrollment come with the Step-up engine (123ru7v3chj). Managing factors in the account portal is M6.
+- The login screens that prompt for a code or force enrollment come with the Step-up engine (123ru7v3chj). Managing factors is the account portal's: see "In the account portal" below.
 
 Passkeys (decided in 123ru7v3chq, `internal/mfa/passkey.go`):
 
@@ -346,6 +346,10 @@ Passkeys (decided in 123ru7v3chq, `internal/mfa/passkey.go`):
 - **Enrollment** is offered at the forced enrollment, where the Policy allows `passkey`. The Account is told by a security notice, because a passkey signs in without the password and outlives a password reset. An authenticator that already holds one of the Account's passkeys is not registered twice. The IAM Session must still be active when the passkey is stored, so an MFA reset or a disabled Account stops an enrollment under way. No attestation is asked for, because nothing decides on the authenticator's make. Like SMS, a passkey issues no recovery codes: an Account that loses its only factor needs an MFA reset (F12), which deletes its passkeys.
 - **Sign count.** An assertion whose counter did not grow may come from a copied passkey. It is flagged (`mfa.passkey_sign_count_regression` in the audit log, and a warning in the server log) and the login goes on, because some authenticators count badly. The highest count seen is kept. Synced passkeys usually always send 0, which is not a regression.
 - **JavaScript.** Passkeys need it (`static/passkey.js`, plain JavaScript). Their buttons stay hidden without it, and every other way to sign in works as before.
+- **In the account portal** (123ru7v3chc, `internal/account`). `/account/security` and `/me/credentials/*` add and remove authenticator apps, passkeys and the SMS factor, and issue new recovery codes (shown once; the old ones stop working).
+  - Each needs a recent sign-in, and the second factor if the Account has one (docs/08 §4). Removing a factor ends the Account's other IAM Sessions (`mfa_reset`), and removing the last one deletes the recovery codes.
+  - The phone that receives the codes cannot be removed as an Identifier before the SMS factor is turned off.
+  - SMS codes are sent on the account of a Tenant of the Account that allows them. If none does any more, an Account whose only factor is SMS cannot pass it and needs an MFA reset (F12).
 - **Platform Admins** sign in with a passkey only (docs/08 §6). That rule is enforced where their login and sessions are built, in M5: there are no Platform Admins before that.
 
 ---
@@ -363,4 +367,8 @@ Passkeys (decided in 123ru7v3chq, `internal/mfa/passkey.go`):
 
 - **Tenant:** `active → suspended` (Grants revoked, logins blocked, Service Clients dead; can be restored for 30 days) `→ deleted` (purge Memberships, Attributes, Roles, Tenant Clients, Policy; the audit log is kept until retention ends). Accounts are kept.
 - **Account self-delete:** revoke everything → end Memberships (webhooks with `account_deleted`) → 14-day grace period (can be cancelled) → purge Credentials and Global Profile; audit rows keep the Account ID but have personal data scrubbed.
+  - **Asking for it** (123ru7v3chc): `/account/delete` or `POST /me:delete`, with a recent sign-in and the second factor (docs/08 §4). One transaction sets the Account `pending_deletion`, ends its Memberships (with their Roles, Grants and Invitations) and its IAM Sessions, and queues a notice to the Account (`account.deletion_requested` in the audit log). Every way in is closed from then on.
+  - **Cancelling it:** signing in with the right password, on the portal or for a Client, creates no session and offers to keep the Account instead. The offer is a ticket in Redis, good once for 10 minutes. Accepting it makes the Account `active` again (`account.deletion_cancelled`), and the person then signs in as usual, with their second factor. A wrong password gets the usual answer. A passkey does not cancel: a refused passkey tells nothing about the Account. After 14 days it is refused, also before the purge has run.
+  - Memberships do not come back: each Tenant must invite the person again.
+  - The purge itself is the lifecycle jobs' (123ru7v3chk).
 - **Orphaned Account:** no Memberships and no login for 12 months → warning 30 days before → purge.

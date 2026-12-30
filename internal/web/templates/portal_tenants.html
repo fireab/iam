@@ -1,0 +1,16 @@
+{{define "content"}}
+{{if not .Data}}<p>{{.M "account.tenants.none"}}</p>{{else}}
+<p>{{.M "account.tenants.intro"}}</p>
+<ul class="devices">
+{{range .Data}}  <li>
+    <span class="device">{{.Tenant.Name}}</span>
+    <span class="device-meta">{{$.M (print "account.tenants." .Status)}}{{range .Roles}} · {{.Name}}{{end}}</span>
+    {{if .Invited}}<form method="post" action="/account/tenants/answer">{{template "csrf" $}}<input type="hidden" name="id" value="{{.InvitationID}}">
+      <button type="submit" name="decision" value="accept" aria-label="{{$.T.invite_accept}} {{.Tenant.Name}}">{{$.T.invite_accept}}</button>
+      <button type="submit" name="decision" value="decline" class="secondary" aria-label="{{$.T.invite_decline}} {{.Tenant.Name}}">{{$.T.invite_decline}}</button></form>
+    {{else if .Active}}<details><summary>{{$.M "account.tenants.leave"}}</summary>
+      <p>{{$.M "account.tenants.leave_hint"}}</p>
+      <form method="post" action="/account/tenants/leave">{{template "csrf" $}}<input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="danger" aria-label="{{$.M "account.tenants.leave"}} {{.Tenant.Name}}">{{$.M "account.tenants.leave"}}</button></form></details>{{end}}
+  </li>
+{{end}}</ul>{{end}}
+{{end}}

@@ -1,0 +1,29 @@
+{{define "layout"}}<!doctype html>
+<html lang="{{.T.lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>{{.Title}}</title>
+<link rel="stylesheet" href="/login/static/login.css">
+{{if .Passkey}}<script src="/login/static/passkey.js" defer></script>
+{{end}}</head>
+<body{{if not .Card}} class="portal"{{end}}>
+{{if not .Card}}<header>
+  <p class="who">{{.Name}}</p>
+  <form method="post" action="/account/sign-out">{{template "csrf" .}}<button type="submit" class="secondary">{{.M "account.sign_out"}}</button></form>
+</header>
+<nav aria-label="{{.M "account.title"}}">
+{{range .Nav}}  <a href="{{$.URL .}}"{{if eq . $.Section}} aria-current="page"{{end}}>{{$.M (print "account.nav." .)}}</a>
+{{end}}</nav>
+{{end}}<main class="card">
+<h1>{{.Title}}</h1>
+{{if .Done}}<p class="done" role="status">{{.Done}}</p>{{end}}
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{if .Locked}}<div class="locked"><p>{{.M "account.locked"}}</p>
+<p><a class="button" href="/account/confirm?next={{.Section}}">{{.M "account.locked.confirm"}}</a></p></div>{{end}}
+{{template "content" .}}
+</main>
+</body>
+</html>{{end}}
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}

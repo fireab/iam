@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nicksnyder/go-i18n/v2/i18n"
 
+	"github.com/fireab/iam/internal/account"
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/contact"
 	"github.com/fireab/iam/internal/events"
@@ -104,6 +105,8 @@ type LoginConfig struct {
 	// Invitations opens and answers the Invitations of links; nil serves
 	// no links.
 	Invitations *onboarding.Service
+	// Accounts is what the account portal does; nil serves no portal.
+	Accounts *account.Service
 	// PhoneRegion is the country (ISO 3166-1 alpha-2) of phone numbers
 	// typed without a country code.
 	PhoneRegion string
@@ -150,6 +153,13 @@ func NewLogin(cfg LoginConfig) (*Login, error) {
 		}
 		pages[name] = t
 	}
+	for _, name := range portalPages {
+		t, err := template.New(name).Funcs(portalFuncs).ParseFS(templateFS, "templates/layout.html", "templates/portal.html", "templates/"+name+".html")
+		if err != nil {
+			return nil, err
+		}
+		pages[name] = t
+	}
 	sub, err := fs.Sub(staticFS, "static")
 	if err != nil {
 		return nil, err
@@ -160,7 +170,7 @@ func NewLogin(cfg LoginConfig) (*Login, error) {
 	}, nil
 }
 
-// Handler serves /login, /login/* and /invite/*.
+// Handler serves /login, /login/*, /invite/* and /account, /account/*.
 func (l *Login) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+LoginPath, l.identifierPage)
@@ -194,6 +204,9 @@ func (l *Login) Handler() http.Handler {
 		mux.HandleFunc("POST "+invitePattern+inviteSignIn, l.inviteSignInSubmit)
 		mux.HandleFunc("POST "+invitePattern+inviteActivate, l.inviteActivateSubmit)
 		mux.HandleFunc("POST "+invitePattern+inviteAnswer, l.inviteAnswerSubmit)
+	}
+	if l.cfg.Accounts != nil {
+		l.portalRoutes(mux)
 	}
 	mux.Handle("GET "+staticPrefix, l.static)
 	return mux
@@ -246,7 +259,7 @@ type view struct {
 	lc *i18n.Localizer
 }
 
-func (l *Login) render(w http.ResponseWriter, status int, name string, p page) {
+func (l *Login) render(w http.ResponseWriter, status int, name string, p any) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Content-Security-Policy", pageCSP)
@@ -437,9 +450,11 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	identifier := r.PostFormValue("identifier")
-	c, answered := l.checkPassword(w, r, v.lc, identifier, v.ar.ClientID)
+	c, answered := l.checkPassword(w, r, v.lc, identifier, atClient(v.ar.ClientID))
 	switch {
 	case answered:
+	case c.deleting:
+		l.offerKeep(w, r, v.lc, c.account, v.ar.ID)
 	case !c.ok:
 		l.passwordForm(v, c.value, "login.error.credentials")
 	default:
@@ -449,17 +464,20 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 
 // passwordCheck is the outcome of checkPassword.
 type passwordCheck struct {
-	ok      bool
-	value   string // the Identifier, normalised; empty if it is not one
-	account uuid.UUID
-	auth    primaryAuth
+	ok bool
+	// deleting: the password is right, but the Account is being deleted. Its
+	// owner may keep it (docs/04 F15), and only then sign in.
+	deleting bool
+	value    string // the Identifier, normalised; empty if it is not one
+	account  uuid.UUID
+	auth     primaryAuth
 }
 
 // passwordAttempt applies the back-off and lock per Identifier, checked and
 // counted in one step before any lookup or hash (docs/08 §5); the same for
 // known and unknown addresses. A success clears the count. If the attempt is
 // refused it writes the page and returns false.
-func (l *Login) passwordAttempt(w http.ResponseWriter, r *http.Request, lc *i18n.Localizer, identifier, clientID string) bool {
+func (l *Login) passwordAttempt(w http.ResponseWriter, r *http.Request, lc *i18n.Localizer, identifier string, at loginAt) bool {
 	ctx := r.Context()
 	lim := l.cfg.Limits
 	subject := l.pseudonym(identifier)
@@ -470,7 +488,7 @@ func (l *Login) passwordAttempt(w http.ResponseWriter, r *http.Request, lc *i18n
 	// One audit record per Identifier and lock period, so refusals cannot be
 	// turned into a stream of writes.
 	if lim.Limiter.Allow(ctx, redis.RateLimitIdentifier, "audit", subject, ratelimit.Rule{Limit: 1, Window: lim.Failures.LockFor}).Allowed {
-		l.recordFailure(ctx, requestActor(r), nil, clientID, "rate_limited")
+		l.recordFailure(ctx, requestActor(r), nil, at, "rate_limited")
 	}
 	l.tooMany(w, lc, d.RetryAfter)
 	return false
@@ -480,15 +498,15 @@ func (l *Login) passwordAttempt(w http.ResponseWriter, r *http.Request, lc *i18n
 // addresses, inactive Accounts and wrong passwords cost the same (one hash)
 // and are told apart nowhere; every failure writes the same audit and outbox
 // records (docs/04 F1, docs/08 §5). answered means that it wrote an error
-// page. clientID is empty outside a sign-in request.
-func (l *Login) checkPassword(w http.ResponseWriter, r *http.Request, lc *i18n.Localizer, identifier, clientID string) (c passwordCheck, answered bool) {
+// page.
+func (l *Login) checkPassword(w http.ResponseWriter, r *http.Request, lc *i18n.Localizer, identifier string, at loginAt) (c passwordCheck, answered bool) {
 	ctx := r.Context()
 	kind, value, parseErr := identity.ParseLogin(identifier, l.cfg.PhoneRegion)
 	c.value = value
 	password := r.PostFormValue("password")
 	actor := requestActor(r)
 
-	if !l.passwordAttempt(w, r, lc, identifier, clientID) {
+	if !l.passwordAttempt(w, r, lc, identifier, at) {
 		return c, true
 	}
 
@@ -501,7 +519,8 @@ func (l *Login) checkPassword(w http.ResponseWriter, r *http.Request, lc *i18n.L
 				return err
 			}
 			acc, err = identity.GetAccount(ctx, tx, ident.AccountID)
-			found = err == nil && ident.Verified() && acc.Status == identity.StatusActive
+			deleting := l.cfg.Accounts != nil && acc.Status == identity.StatusPendingDeletion
+			found = err == nil && ident.Verified() && (acc.Status == identity.StatusActive || deleting)
 			return err
 		})
 		if err != nil && !errors.Is(err, identity.ErrNotFound) {
@@ -531,11 +550,12 @@ func (l *Login) checkPassword(w http.ResponseWriter, r *http.Request, lc *i18n.L
 		if found {
 			account = &acc.ID
 		}
-		l.recordFailure(ctx, actor, account, clientID, "bad_credentials")
+		l.recordFailure(ctx, actor, account, at, "bad_credentials")
 		return c, false
 	}
 	l.cfg.Limits.Limiter.Succeeded(ctx, l.pseudonym(identifier))
-	c.ok, c.account = true, acc.ID
+	c.account, c.deleting = acc.ID, acc.Status == identity.StatusPendingDeletion
+	c.ok = !c.deleting
 	c.auth = primaryAuth{kind: kind, amr: token.AMRPassword, hold: func(tx pgx.Tx) error {
 		return l.cfg.Passwords.Unchanged(ctx, tx, acc.ID, setAt)
 	}}
@@ -584,7 +604,7 @@ func (l *Login) signIn(v view, accountID uuid.UUID, auth primaryAuth, actor audi
 	}
 	err = l.startSession(v.w, v.r, session.New{
 		ID: sessionID, AccountID: accountID, AuthTime: now, AMR: amr, ACR: acr, Timeouts: next.SessionTimeouts, LoginKind: string(auth.kind),
-	}, auth, v.ar.ClientID)
+	}, auth, atClient(v.ar.ClientID))
 	switch {
 	case signInGone(err):
 		l.fail(v.w, http.StatusBadRequest, v.lc, "login.error.expired")
@@ -605,7 +625,7 @@ func signInGone(err error) bool {
 
 // startSession creates the IAM Session in, with its audit and outbox
 // records, in one transaction, and gives the browser its cookie.
-func (l *Login) startSession(w http.ResponseWriter, r *http.Request, in session.New, auth primaryAuth, clientID string) error {
+func (l *Login) startSession(w http.ResponseWriter, r *http.Request, in session.New, auth primaryAuth, at loginAt) error {
 	ctx := r.Context()
 	actor := requestActor(r)
 	in.UserAgent, in.IP = actor.UserAgent, actor.IP
@@ -626,11 +646,11 @@ func (l *Login) startSession(w http.ResponseWriter, r *http.Request, in session.
 		actor.ID = &in.AccountID
 		if _, err := audit.AppendBy(ctx, tx, actor, audit.Event{
 			Action: actionLoginSucceeded, TargetType: "session", TargetID: &sess.ID, SubjectAccountID: &in.AccountID,
-			Result: audit.Success, Details: loginDetails(clientID, map[string]any{"amr": in.AMR}),
+			Result: audit.Success, Details: at.details(map[string]any{"amr": in.AMR}),
 		}); err != nil {
 			return err
 		}
-		_, err = events.Publish(ctx, tx, events.Event{Type: actionLoginSucceeded, Payload: loginDetails(clientID, map[string]any{
+		_, err = events.Publish(ctx, tx, events.Event{Type: actionLoginSucceeded, Payload: at.details(map[string]any{
 			"account_id": in.AccountID, "session_id": sess.ID,
 		})})
 		return err
@@ -643,15 +663,33 @@ func (l *Login) startSession(w http.ResponseWriter, r *http.Request, in session.
 	return nil
 }
 
-// loginDetails adds where a sign-in happened to details: the Client's
-// sign-in request, or the page of an Invitation, which has none.
-func loginDetails(clientID string, details map[string]any) map[string]any {
-	if clientID == "" {
-		details["via"] = "invitation"
+// loginAt is where a sign-in happens: in a Client's sign-in request, or on a
+// page of its own, which has none (via).
+type loginAt struct{ clientID, via string }
+
+func atClient(id string) loginAt { return loginAt{clientID: id} }
+
+var (
+	atInvitation = loginAt{via: "invitation"}
+	atPortal     = loginAt{via: account.Via}
+)
+
+// details adds it to the details of an audit or outbox event.
+func (at loginAt) details(details map[string]any) map[string]any {
+	if at.via != "" {
+		details["via"] = at.via
 	} else {
-		details["client_id"] = clientID
+		details["client_id"] = at.clientID
 	}
 	return details
+}
+
+// openSession signs the browser in to an Account outside a sign-in request.
+func (l *Login) openSession(w http.ResponseWriter, r *http.Request, accountID uuid.UUID, auth primaryAuth, at loginAt) error {
+	amr := []string{auth.amr}
+	return l.startSession(w, r, session.New{
+		ID: uuid.Must(uuid.NewV7()), AccountID: accountID, AuthTime: time.Now(), AMR: amr, ACR: token.ACRFor(amr), LoginKind: string(auth.kind),
+	}, auth, at)
 }
 
 // reuseSession completes the sign-in request with the browser's IAM
@@ -768,7 +806,7 @@ func (l *Login) redirect(v view, target string) {
 // passkey.js cannot follow a redirect off this site, so its call gets the
 // target as JSON and goes there itself.
 func seeOther(w http.ResponseWriter, r *http.Request, target string) {
-	if r.URL.Path == stepUpPasskeyOptionsPath {
+	if strings.HasSuffix(r.URL.Path, passkeyOptionsSuffix) {
 		writeJSON(w, map[string]string{"next": target})
 		return
 	}
@@ -780,16 +818,16 @@ func seeOther(w http.ResponseWriter, r *http.Request, target string) {
 // must outlive the request. It never records the typed address. Every
 // failure path writes the same records, so they do not tell known and
 // unknown addresses apart either.
-func (l *Login) recordFailure(ctx context.Context, actor audit.Actor, subject *uuid.UUID, clientID, reason string) {
+func (l *Login) recordFailure(ctx context.Context, actor audit.Actor, subject *uuid.UUID, at loginAt, reason string) {
 	err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		actor.ID = subject
 		if _, err := audit.AppendBy(ctx, tx, actor, audit.Event{
 			Action: actionLoginFailed, SubjectAccountID: subject, Result: audit.Failure,
-			Details: loginDetails(clientID, map[string]any{"reason": reason}),
+			Details: at.details(map[string]any{"reason": reason}),
 		}); err != nil {
 			return err
 		}
-		payload := loginDetails(clientID, map[string]any{"reason": reason})
+		payload := at.details(map[string]any{"reason": reason})
 		if subject != nil {
 			payload["account_id"] = *subject
 		}

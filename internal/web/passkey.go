@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/session"
@@ -26,6 +25,9 @@ const (
 	stepUpPasskeyEnrollPath  = "/login/stepup/passkey/enroll"  // #nosec G101 -- as above
 	stepUpPasskeyOptionsPath = "/login/stepup/passkey/options" // #nosec G101 -- as above; for either
 )
+
+// passkeyOptionsSuffix ends every options path: seeOther answers those in JSON.
+const passkeyOptionsSuffix = "/passkey/options"
 
 // passkeyForm is the passkey part of a page.
 type passkeyForm struct {
@@ -68,27 +70,37 @@ func (l *Login) passkeySubmit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	accountID, auth, err := l.checkPasskey(r, v.ar.ID, atClient(v.ar.ClientID))
+	switch {
+	case errors.Is(err, mfa.ErrPasskey):
+		l.identifierForm(v, "", "login.error.passkey")
+	case err != nil:
+		l.serverError(w, r, v.lc, "verify passkey", err)
+	default:
+		l.signIn(v, accountID, auth, requestActor(r))
+	}
+}
+
+// checkPasskey checks the form's answer to BeginLogin(request) and returns
+// whose passkey it is. A refused one (mfa.ErrPasskey) is recorded.
+func (l *Login) checkPasskey(r *http.Request, request string, at loginAt) (uuid.UUID, primaryAuth, error) {
 	ctx := r.Context()
-	actor := audit.Actor{Type: audit.ActorAccount, IP: clientIP(r), UserAgent: r.UserAgent()}
-	pk, err := l.cfg.Passkeys.Login(ctx, passkeyAnswer(r, v.ar.ID), actor)
+	actor := requestActor(r)
+	pk, err := l.cfg.Passkeys.Login(ctx, passkeyAnswer(r, request), actor)
 	if errors.Is(err, mfa.ErrPasskey) {
 		slog.InfoContext(ctx, "passkey login refused", "err", err)
 		var subject *uuid.UUID // the Account, if the passkey is known
 		if pk.AccountID != uuid.Nil {
 			subject = &pk.AccountID
 		}
-		l.recordFailure(ctx, actor, subject, v.ar.ClientID, "bad_passkey")
-		l.identifierForm(v, "", "login.error.passkey")
-		return
+		l.recordFailure(ctx, actor, subject, at, "bad_passkey")
 	}
 	if err != nil {
-		l.serverError(w, r, v.lc, "verify passkey", err)
-		return
+		return uuid.Nil, primaryAuth{}, err
 	}
 	idents, err := l.identifiers(ctx, pk.AccountID)
 	if err != nil {
-		l.serverError(w, r, v.lc, "passkey account", err)
-		return
+		return uuid.Nil, primaryAuth{}, err
 	}
 	kind := identity.KindEmail
 	if i, ok := identity.Preferred(idents, identity.KindPhone); ok && i.Verified() {
@@ -96,9 +108,9 @@ func (l *Login) passkeySubmit(w http.ResponseWriter, r *http.Request) {
 			kind = identity.KindPhone
 		}
 	}
-	l.signIn(v, pk.AccountID, primaryAuth{kind: kind, amr: pk.Method, hold: func(tx pgx.Tx) error {
+	return pk.AccountID, primaryAuth{kind: kind, amr: pk.Method, hold: func(tx pgx.Tx) error {
 		return l.cfg.Passkeys.Hold(ctx, tx, pk.ID)
-	}}, actor)
+	}}, nil
 }
 
 // passkeyStep is the ceremony the step takes a passkey for: one the Account

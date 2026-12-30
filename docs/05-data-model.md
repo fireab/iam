@@ -72,7 +72,8 @@ CREATE TABLE accounts (
   deletion_requested_at timestamptz,
   disabled_reason text,
   created_at      timestamptz NOT NULL DEFAULT now(),
-  updated_at      timestamptz NOT NULL DEFAULT now()
+  updated_at      timestamptz NOT NULL DEFAULT now(),
+  version         bigint NOT NULL DEFAULT 1     -- the ETag of /me
 );
 
 CREATE TYPE identifier_kind AS ENUM ('email','phone','username');
@@ -86,9 +87,11 @@ CREATE TABLE account_identifiers (
   is_primary   boolean NOT NULL DEFAULT false,
   created_at   timestamptz NOT NULL DEFAULT now(),
   UNIQUE (kind, value_norm),           -- globally unique
-  CHECK (kind <> 'phone' OR value_norm ~ '^\+[1-9][0-9]{6,14}$')
+  CHECK (kind <> 'phone' OR value_norm ~ '^\+[1-9][0-9]{6,14}$'),
+  CHECK (kind <> 'username' OR value_norm ~ '^[a-z][a-z0-9._-]{2,31}$')  -- never looks like an email or a phone
 );
 CREATE INDEX ON account_identifiers (account_id);
+CREATE UNIQUE INDEX ON account_identifiers (account_id) WHERE kind = 'username';  -- at most one
 
 CREATE TABLE password_credentials (
   account_id      uuid PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
@@ -740,6 +743,8 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | `ses:{sha256 of the cookie token}` | Cached IAM Session (no token in the key or value) | ≤ idle timeout |
 | `otp:{purpose}:{identifier}` (HMAC of the Identifier, and of the Account for a sign-in code) | HMAC of the email/SMS one-time code, wrong-attempt count, send count, last send time (Redis hash) | 10 min from the last send; 15 min for a password reset |
 | `reset:{sha256 of the ticket}` | Account and Identifier (IDs) of a password reset whose code was right (F12) | 15 min, consumed with `GETDEL` |
+| `idf:{id}` | Email address or phone number an Account wants to add, until its code is entered (docs/06 §4) | 10 min |
+| `keep:{ticket}` | Account that its owner may keep from deletion (F15); used once | 10 min |
 | `rl:{scope}:{key}` | Sliding-window rate-limit counters (IP, Identifier, Client, Account, country) | window |
 | `pol:{tenant}:{client}:{defaults}:{ver}` | Effective policy | 10 min |
 | `cli:{client_id}:{ver}` | Client config | 10 min |

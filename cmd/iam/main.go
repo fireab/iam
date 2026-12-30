@@ -186,7 +186,7 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 			Sessions: sessions, MFA: factors,
 			Passkeys: passkeys, Issuer: issuer, CSRFKey: csrfKey,
 			Limits: loginLimits, Contact: codes, Recovery: resets, PhoneRegion: cfg.Notify.PhoneRegion,
-			Invitations: people,
+			Invitations: people, Accounts: accounts,
 		})
 		if err != nil {
 			return err

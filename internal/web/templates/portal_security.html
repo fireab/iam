@@ -1,0 +1,55 @@
+{{define "content"}}
+{{if .Data.MustChange}}<p class="error" role="alert">{{.M "account.password.must_change"}}</p>{{end}}
+<section>
+  <h2>{{.M "account.password"}}</h2>
+  {{if .Data.NoPassword}}<p>{{.M "account.password.locked"}}</p>{{else}}
+  <form method="post" action="/account/security/password" novalidate>
+    {{template "csrf" .}}
+    <input type="hidden" name="username" value="{{.Name}}" autocomplete="username">
+    <label for="current_password">{{.T.newpw_current}}</label>
+    <input id="current_password" name="current_password" type="password" autocomplete="current-password" required>
+    <label for="new_password">{{.T.newpw_label}}</label>
+    <input id="new_password" name="new_password" type="password" autocomplete="new-password" required>
+    <label for="confirm_password">{{.T.newpw_confirm}}</label>
+    <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" required>
+    <button type="submit">{{.T.newpw_submit}}</button>
+  </form>
+  <p class="hint">{{.M "account.signs_out_others"}}</p>{{end}}
+</section>
+{{if not .Data.MustChange}}
+<section>
+  <h2>{{.M "account.totp"}}</h2>
+  <p>{{.M "account.totp.intro"}}</p>
+  {{template "factors" (args . .Data.Factors.TOTP "/account/security/totp/remove")}}
+  {{if not .Locked}}<form method="post" action="/account/security/totp">{{template "csrf" .}}<button type="submit"{{if .Data.Factors.TOTP}} class="secondary"{{end}}>{{.M "account.totp.add"}}</button></form>{{end}}
+</section>
+{{if .Data.Factors.TOTP}}<section>
+  <h2>{{.M "account.codes"}}</h2>
+  <p>{{.M "account.codes.left"}} <strong>{{.Data.Factors.RecoveryCodes}}</strong></p>
+  {{if not .Locked}}<form method="post" action="/account/security/recovery-codes">{{template "csrf" .}}<button type="submit" class="secondary">{{.M "account.codes.new"}}</button></form>
+  <p class="hint">{{.M "account.codes.replace"}}</p>{{end}}
+</section>{{end}}
+<section>
+  <h2>{{.M "account.passkeys"}}</h2>
+  <p>{{.M "account.passkeys.intro"}}</p>
+  {{template "factors" (args . .Data.Factors.Passkeys "/account/security/passkey/remove")}}
+  {{if not .Locked}}{{template "passkey" .}}{{end}}
+</section>
+<section>
+  <h2>{{.M "account.sms"}}</h2>
+  {{if .Data.SMSPhone}}<p>{{.M "account.sms.on"}} <strong>{{.Data.SMSPhone}}</strong></p>
+  {{if not .Locked}}<form method="post" action="/account/security/sms/remove">{{template "csrf" .}}<button type="submit" class="secondary">{{.M "account.sms.off"}}</button></form>{{end}}
+  {{else}}<p>{{.M "account.sms.intro"}}</p>
+  {{if not .Data.Phones}}<p><a href="/account/identifiers">{{.M "account.sms.no_phone"}}</a></p>{{end}}
+  {{if not .Locked}}{{range .Data.Phones}}<form method="post" action="/account/security/sms">{{template "csrf" $}}<input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="secondary">{{$.M "account.sms.use"}} {{.Value}}</button></form>
+  {{end}}{{end}}{{end}}
+</section>
+{{end}}
+{{end}}
+{{define "factors"}}{{$p := index . 0}}{{$action := index . 2}}{{with index . 1}}<ul class="devices">
+{{range .}}  <li>
+    <span class="device">{{if .Label}}{{.Label}}{{else}}{{$p.M "account.unnamed"}}{{end}}</span>
+    <span class="device-meta">{{$p.M "account.added"}} {{.CreatedAt.UTC.Format "2006-01-02"}}</span>
+    {{if not $p.Locked}}<form method="post" action="{{$action}}">{{template "csrf" $p}}<input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="secondary" aria-label="{{$p.M "account.remove"}} {{.Label}}">{{$p.M "account.remove"}}</button></form>{{end}}
+  </li>
+{{end}}</ul>{{end}}{{end}}

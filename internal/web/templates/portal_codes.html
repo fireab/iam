@@ -1,0 +1,5 @@
+{{define "content"}}
+<p>{{.T.codes_intro}}</p>
+<ul class="codes">{{range .Data}}<li><code>{{.}}</code></li>{{end}}</ul>
+<p class="alt"><a class="button" href="{{.URL .Section}}">{{.T.codes_continue}}</a></p>
+{{end}}
