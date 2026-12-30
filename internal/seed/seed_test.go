@@ -3,7 +3,9 @@ package seed
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -109,5 +111,41 @@ func TestConformance(t *testing.T) {
 	// Clients registered for another redirect URI are not silently reused.
 	if _, err := Conformance(ctx, d.Pool, "https://elsewhere.example/callback"); err == nil {
 		t.Error("reused clients registered for another redirect URI")
+	}
+}
+
+// TestAPITests: the seed gives every variable of the Postman environment that
+// is not an address, and each call makes new ones.
+func TestAPITests(t *testing.T) {
+	d := dbtest.New(t)
+	first, err := APITests(context.Background(), d.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := APITests(context.Background(), d.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile("../../api/postman/compose.environment.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var environment struct{ Values []struct{ Key, Value string } }
+	if err := json.Unmarshal(b, &environment); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range environment.Values {
+		switch {
+		case strings.HasSuffix(v.Key, "Url"):
+		case v.Value != "":
+			t.Errorf("the committed environment has a value for %s", v.Key)
+		case first[v.Key] == "":
+			t.Errorf("no value for %s", v.Key)
+		case first[v.Key] == second[v.Key] && v.Key != "web_redirect_uri":
+			t.Errorf("%s is the same in the next call", v.Key)
+		}
+	}
+	if len(first) != len(environment.Values)-2 {
+		t.Errorf("%d variables, the environment has %d", len(first), len(environment.Values)-2)
 	}
 }

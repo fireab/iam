@@ -1,0 +1,108 @@
+{
+  "name": "Central IAM: Compose stack",
+  "values": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "mailpitUrl",
+      "value": "http://localhost:8025",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "tenant_id",
+      "value": "",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "backend_client_id",
+      "value": "",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "backend_cli",
+      "value": "",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "backend_key",
+      "value": "",
+      "type": "secret",
+      "enabled": true
+    },
+    {
+      "key": "reader_client_id",
+      "value": "",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "reader_cli",
+      "value": "",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "reader_key",
+      "value": "",
+      "type": "secret",
+      "enabled": true
+    },
+    {
+      "key": "limited_client_id",
+      "value": "",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "limited_cli",
+      "value": "",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "limited_key",
+      "value": "",
+      "type": "secret",
+      "enabled": true
+    },
+    {
+      "key": "web_client_id",
+      "value": "",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "web_cli",
+      "value": "",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "web_client_secret",
+      "value": "",
+      "type": "secret",
+      "enabled": true
+    },
+    {
+      "key": "web_redirect_uri",
+      "value": "",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "other_member_id",
+      "value": "",
+      "type": "default",
+      "enabled": true
+    }
+  ],
+  "_postman_variable_scope": "environment"
+}

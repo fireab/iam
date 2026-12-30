@@ -415,17 +415,20 @@ func newProvider(cfg config.Config, in infra, signer token.Signer, sessions *ses
 	}))
 }
 
-// seedDev implements `iam seed [--reset-secret] [--conformance REDIRECT_URI]`:
+// seedDev implements `iam seed [--reset-secret] [--conformance REDIRECT_URI] [--api-tests]`:
 // the development Tenant and sample Clients and, with --conformance, the
 // OpenID conformance suite's Clients and Account, whose secrets are then the
-// only output on stdout, as one JSON document (the rest goes to stderr).
+// only output on stdout, as one JSON document (the rest goes to stderr). With
+// --api-tests it creates only what the Postman API tests use, and prints that
+// the same way.
 func seedDev(ctx context.Context, stdout, logOut io.Writer, args []string) error {
 	fs := flag.NewFlagSet("seed", flag.ContinueOnError)
 	fs.SetOutput(logOut)
 	reset := fs.Bool("reset-secret", false, "give existing seeded secret Clients a new secret")
 	conformance := fs.String("conformance", "", "also create the conformance suite's Clients for this redirect URI and print their secrets as JSON")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		return fmt.Errorf("%w: seed takes only --reset-secret and --conformance REDIRECT_URI", errUsage)
+	apiTests := fs.Bool("api-tests", false, "create new Tenants and Clients for the API tests in api/postman and print their variables as JSON")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *apiTests && (*reset || *conformance != "") {
+		return fmt.Errorf("%w: seed takes only --reset-secret and --conformance REDIRECT_URI, or --api-tests", errUsage)
 	}
 	cfg, err := setup(logOut)
 	if err != nil {
@@ -439,6 +442,13 @@ func seedDev(ctx context.Context, stdout, logOut io.Writer, args []string) error
 		return err
 	}
 	defer pool.Close()
+	if *apiTests {
+		variables, err := seed.APITests(ctx, pool)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(variables)
+	}
 	if *conformance == "" {
 		return seed.Run(ctx, pool, stdout, *reset)
 	}
@@ -479,7 +489,8 @@ Commands:
   worker    run background jobs
   migrate   run database migrations
   seed      create the dev Tenant and sample Clients (IAM_ENV=dev only;
-            --reset-secret prints a new secret for sample-web)
+            --reset-secret prints a new secret for sample-web,
+            --conformance and --api-tests create what those tests need)
   health    check a running server's health endpoint
   version   print build information
 `)

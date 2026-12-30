@@ -59,9 +59,9 @@
 | Build | `Makefile` / `just`: `generate` (sqlc, oapi-codegen, templ, tailwind), `test`, `lint`, `image` |
 | Lint & security | `golangci-lint`, `gosec`, `govulncheck`, Trivy |
 | Tests | Go `testing` + `testify`, **testcontainers-go** (Postgres, Redis), Playwright for UI flows, OpenID conformance suite |
-| API tooling | OpenAPI spec as the source of truth; Postman collection generated from it for manual and CI API tests |
+| API tooling | OpenAPI spec as the source of truth; Postman collection generated from it for manual and CI API tests (`tools/postman`, run by the Postman CLI; [11 §9](11-operations.md)) |
 | Load tests | k6 (token endpoint, login, refresh) |
-| CI | GitHub Actions (or GitLab CI): lint → unit → integration → conformance → image → scan |
+| CI | GitHub Actions (or GitLab CI): lint → unit → integration → conformance and API tests → image → scan |
 | Local dev | `docker compose -f deploy/compose/dev.yml up` (Postgres, Redis, Mailpit for email, an SMS sink) |
 
 ## Repository layout (proposed)
@@ -93,6 +93,7 @@ iam/
 ├── db/migrations/  db/queries/
 ├── web/templates/  web/static/
 ├── sdk/go/iammw/            # resource-server middleware (10-integration-guide)
+├── tools/postman/           # writes api/postman/collection.json from the contract
 ├── tools/iam-conformance/   # CLI that tests a resource server
 ├── deploy/compose/
 └── docs/

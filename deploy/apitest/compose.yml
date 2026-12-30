@@ -1,0 +1,107 @@
+# A throwaway IAM stack for the Postman API tests (runbook: docs/11 §9).
+# Run it with deploy/apitest/run.sh (or `make api-test`), not by hand.
+#
+# Its own Compose project, database and ports: the dev stack is untouched.
+
+x-iam-env: &iam-env
+  IAM_ENV: dev
+  IAM_ISSUER: http://localhost:18080
+  IAM_LOG_LEVEL: info
+  IAM_LOG_FORMAT: text
+  IAM_DB_URL: postgres://iam_app:iam_app@postgres:5432/iam?sslmode=disable
+  IAM_MIGRATE_DB_URL: postgres://iam:iam@postgres:5432/iam?sslmode=disable
+  IAM_REDIS_URL: redis://redis:6379/0
+  IAM_MASTER_KEY_FILE: /run/secrets/iam_master_key
+  IAM_EMAIL_PROVIDER: smtp
+  IAM_EMAIL_FROM: Central IAM <no-reply@iam.localhost>
+  IAM_SMTP_URL: smtp://mailpit:1025
+  IAM_SMS_PROVIDER: sink
+  # Above what the scenario sends, and soon used up by the test of the limit.
+  IAM_RL_API_CLIENT: 200/1m
+
+x-iam-service: &iam-service
+  build:
+    context: ../..
+    dockerfile: Dockerfile
+  image: iam:apitest
+  read_only: true
+  user: "65532:65532"
+  cap_drop: [ALL]
+  environment: *iam-env
+  secrets: [iam_master_key]
+
+services:
+  migrate:
+    <<: *iam-service
+    command: ["migrate", "up"]
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # One-off: `run --rm seed` prints the variables of the tests as JSON.
+  seed:
+    <<: *iam-service
+    profiles: [tools]
+    entrypoint: ["/iam", "seed", "--api-tests"]
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  iam:
+    <<: *iam-service
+    command: ["serve"]
+    ports: ["127.0.0.1:18080:8080"]
+    depends_on: &ready
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      mailpit: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    <<: *iam-service
+    command: ["worker"]
+    healthcheck:
+      test: ["CMD", "/iam", "health", "-url", "http://127.0.0.1:9090/health/live"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    depends_on: *ready
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: iam
+      POSTGRES_PASSWORD: iam
+      POSTGRES_DB: iam
+    tmpfs: [/var/lib/postgresql/data]
+    volumes:
+      - ../compose/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iam -d iam"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:v1.21
+    ports: ["127.0.0.1:18025:8025"]
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+secrets:
+  iam_master_key:
+    file: ../compose/dev-master-key

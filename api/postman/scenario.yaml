@@ -1,0 +1,406 @@
+# The API tests of the Management API (docs/11-operations.md §9): what a
+# Tenant's backend does, and what it is refused. `make postman` turns them
+# into api/postman/collection.json; tools/postman/main.go explains the members
+# of a step. Every answer is also checked against the contract.
+#
+# The steps of a folder run in order and share variables. `iam seed
+# --api-tests` makes the two Tenants and the Clients they use.
+- name: Provision users
+  description: A Tenant's backend from its token to its audit log (docs/04 F6, F7, F8, F10).
+  steps:
+    - name: Get a token with a signed assertion
+      op: token
+      token: ""
+      set: {signer: backend}
+      before: sign.js
+      form:
+        grant_type: client_credentials
+        scope: users:read users:create users:update attributes:write memberships:manage roles:assign sessions:revoke clients:manage policy:manage audit:read
+        client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+        client_assertion: "{{client_assertion}}"
+      status: 200
+      save: {access_token: access_token}
+      check: |
+        // New people in every run, so that it can be repeated.
+        const run = Math.random().toString(36).slice(2, 10);
+        pm.collectionVariables.set('email_link_address', `link-${run}@example.com`);
+        pm.collectionVariables.set('temp_address', `temp-${run}@example.com`);
+        pm.collectionVariables.set('phone_digits', '2519' + String(Math.floor(Math.random() * 1e8)).padStart(8, '0'));
+        pm.collectionVariables.set('run', run);
+        pm.collectionVariables.set('cookies', '{}');
+
+    - name: Read the Policy
+      op: getTenantPolicy
+      status: 200
+      save: {policy_etag: etag}
+    - name: Allow every Onboarding Method
+      op: replaceTenantPolicy
+      headers: {If-Match: "{{policy_etag}}"}
+      body:
+        onboarding: {allowed_methods: [email_link, sms_code, temp_password], default_method: email_link}
+        sms: {allowed_countries: [ET], daily_budget: 50}
+      status: 200
+    - name: Define a Tenant Attribute
+      op: createAttributeDefinition
+      body: {key: "region_{{run}}", type: string}
+      status: 201
+    - name: Define a Role
+      op: createRole
+      path: {cli: "{{web_cli}}"}
+      body: {name: "field-agent-{{run}}", description: Visits farmers}
+      status: 201
+      save: {role_id: id}
+
+    - name: Invite by email link
+      op: createUser
+      headers: {Idempotency-Key: "invite-{{run}}"}
+      body:
+        identifier: {kind: email, value: "{{email_link_address}}"}
+        profile: {given_name: Abebe, family_name: Kebede, locale: en}
+        attributes: {"region_{{run}}": Oromia}
+        onboarding_method: email_link
+      status: 202
+      save: {invitation_id: invitation_id, member_id: membership_id}
+    - name: Send it again with the same Idempotency-Key
+      op: createUser
+      headers: {Idempotency-Key: "invite-{{run}}"}
+      body:
+        identifier: {kind: email, value: "{{email_link_address}}"}
+        profile: {given_name: Abebe, family_name: Kebede, locale: en}
+        attributes: {"region_{{run}}": Oromia}
+        onboarding_method: email_link
+      status: 202
+      check: |
+        pm.test('it is the same Invitation', () => pm.expect(pm.response.json().invitation_id).to.equal(pm.variables.get('invitation_id')));
+    - name: The pending Member shows no Account
+      op: getMember
+      path: {mem: "{{member_id}}"}
+      status: 200
+      check: |
+        pm.test('pending, without an Account ID', () => {
+          pm.expect(pm.response.json().status).to.equal('pending');
+          pm.expect(pm.response.json()).to.not.have.property('account_id');
+        });
+    - name: Open the emailed link
+      request: GET {{link}}
+      set: {mailbox: "{{email_link_address}}"}
+      before: link.js
+      browser: true
+      status: 200
+    - name: Choose a password
+      request: POST {{link}}/activate
+      browser: true
+      form: {csrf: "{{csrf}}", new_password: "buna kurs {{run}}", confirm_password: "buna kurs {{run}}"}
+      status: 303
+    - name: See the Invitation signed in
+      request: GET {{link}}
+      browser: true
+      status: 200
+    - name: Accept the Invitation
+      request: POST {{link}}/answer
+      browser: true
+      form: {csrf: "{{csrf}}", decision: accept}
+      status: 200
+    - name: The link works once
+      request: GET {{link}}
+      browser: true
+      status: 410
+
+    - name: Invite by SMS
+      op: createUser
+      set: {cookies: "{}"}
+      body:
+        identifier: {kind: phone, value: "+{{phone_digits}}"}
+        onboarding_method: sms_code
+      status: 202
+      save: {sms_member_id: membership_id}
+    - name: Open the link in the SMS
+      request: GET {{link}}
+      set: {mailbox: "{{phone_digits}}@sms.invalid"}
+      before: link.js
+      browser: true
+      status: 200
+    - name: Choose a password (SMS)
+      request: POST {{link}}/activate
+      browser: true
+      form: {csrf: "{{csrf}}", new_password: "shiro wot {{run}}", confirm_password: "shiro wot {{run}}"}
+      status: 303
+    - name: See the Invitation signed in (SMS)
+      request: GET {{link}}
+      browser: true
+      status: 200
+    - name: Accept the Invitation (SMS)
+      request: POST {{link}}/answer
+      browser: true
+      form: {csrf: "{{csrf}}", decision: accept}
+      status: 200
+
+    - name: Create with a temporary password
+      op: createUser
+      set: {cookies: "{}"}
+      body:
+        identifier: {kind: email, value: "{{temp_address}}"}
+        onboarding_method: temp_password
+        temp_password: "for the first day {{run}}"
+      status: 202
+      save: {temp_member_id: membership_id}
+    - name: Open the link (temporary password)
+      request: GET {{link}}
+      set: {mailbox: "{{temp_address}}"}
+      before: link.js
+      browser: true
+      status: 200
+      check: |
+        pm.test('it asks for the temporary password', () => pm.expect(pm.response.text()).to.include('name="temporary_password"'));
+    - name: A wrong temporary password
+      request: POST {{link}}/activate
+      browser: true
+      form: {csrf: "{{csrf}}", temporary_password: "not that one {{run}}", new_password: "doro wot {{run}}", confirm_password: "doro wot {{run}}"}
+      status: 422
+    - name: Replace the temporary password
+      request: POST {{link}}/activate
+      browser: true
+      form: {csrf: "{{csrf}}", temporary_password: "for the first day {{run}}", new_password: "doro wot {{run}}", confirm_password: "doro wot {{run}}"}
+      status: 303
+    - name: See the Invitation signed in (temporary password)
+      request: GET {{link}}
+      browser: true
+      status: 200
+    - name: Accept the Invitation (temporary password)
+      request: POST {{link}}/answer
+      browser: true
+      form: {csrf: "{{csrf}}", decision: accept}
+      status: 200
+
+    - name: Find the Member of the email link
+      op: listMembers
+      query: {status: active, identifier: "{{email_link_address}}"}
+      status: 200
+      check: |
+        pm.test('active, and only this one', () => pm.expect(pm.response.json().data.map((m) => m.id)).to.eql([pm.variables.get('member_id')]));
+    - name: Find the Member of the SMS
+      op: listMembers
+      query: {status: active, identifier: "%2B{{phone_digits}}"}
+      status: 200
+      check: |
+        pm.test('active, and only this one', () => pm.expect(pm.response.json().data.map((m) => m.id)).to.eql([pm.variables.get('sms_member_id')]));
+    - name: Find the Member of the temporary password
+      op: listMembers
+      query: {status: active, identifier: "{{temp_address}}"}
+      status: 200
+      check: |
+        pm.test('active, and only this one', () => pm.expect(pm.response.json().data.map((m) => m.id)).to.eql([pm.variables.get('temp_member_id')]));
+    - name: Get the Member
+      op: getMember
+      path: {mem: "{{temp_member_id}}"}
+      status: 200
+      save: {member_etag: etag, account_id: account_id}
+      check: |
+        pm.test('active', () => pm.expect(pm.response.json().status).to.equal('active'));
+    - name: Change an attribute
+      op: updateMember
+      path: {mem: "{{temp_member_id}}"}
+      headers: {If-Match: "{{member_etag}}"}
+      body: {attributes: {"region_{{run}}": Sidama}}
+      status: 200
+      check: |
+        pm.test('the attribute changed', () => pm.expect(pm.response.json().attributes[`region_${pm.variables.get('run')}`]).to.equal('Sidama'));
+    - name: Assign the Role
+      op: assignRole
+      path: {mem: "{{temp_member_id}}"}
+      body: {role_id: "{{role_id}}"}
+      status: 200
+      check: |
+        pm.test('the Member has the Role', () => pm.expect(pm.response.json().roles.map((r) => r.id)).to.include(pm.variables.get('role_id')));
+
+    - name: The Member signs in to an app
+      request: GET {{baseUrl}}/oauth/authorize
+      browser: true
+      query:
+        client_id: "{{web_client_id}}"
+        redirect_uri: "{{web_redirect_uri}}"
+        response_type: code
+        scope: openid%20offline_access%20roles
+        state: "{{run}}"
+        nonce: "{{run}}"
+        # of RFC 7636, Appendix B
+        code_challenge: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+        code_challenge_method: S256
+      status: 302
+      check: &next |
+        pm.collectionVariables.set('next', new URL(pm.response.headers.get('Location'), pm.variables.get('baseUrl')).href);
+    - name: The IAM knows them already
+      request: GET {{next}}
+      browser: true
+      status: 303
+      check: *next
+    - name: Back to the app with a code
+      request: GET {{next}}
+      browser: true
+      status: 302
+      check: |
+        pm.test('there is a code', () => {
+          const back = pm.response.headers.get('Location');
+          pm.expect(back.startsWith(pm.variables.get('web_redirect_uri'))).to.equal(true);
+          pm.collectionVariables.set('code', back.match(/[?&]code=([^&]+)/)[1]);
+        });
+    - name: The app gets its tokens
+      op: token
+      token: ""
+      form:
+        client_id: "{{web_client_id}}"
+        client_secret: "{{web_client_secret}}"
+        grant_type: authorization_code
+        code: "{{code}}"
+        redirect_uri: "{{web_redirect_uri}}"
+        code_verifier: dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
+      status: 200
+      save: {refresh_token: refresh_token}
+      check: |
+        pm.test('the token has the Tenant and the Role', () => {
+          const claims = JSON.parse(atob(pm.response.json().access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+          pm.expect(claims.tenant_id).to.equal(pm.variables.get('tenant_id'));
+          pm.expect(claims.roles).to.include(`field-agent-${pm.variables.get('run')}`);
+        });
+    - name: The app refreshes them
+      op: token
+      token: ""
+      form: &refresh
+        client_id: "{{web_client_id}}"
+        client_secret: "{{web_client_secret}}"
+        grant_type: refresh_token
+        refresh_token: "{{refresh_token}}"
+      status: 200
+      save: {refresh_token: refresh_token}
+    - name: List the Member's Grants
+      op: listMemberGrants
+      path: {mem: "{{temp_member_id}}"}
+      status: 200
+      check: |
+        pm.test('one Grant, of the app', () => pm.expect(pm.response.json().data.map((g) => g.client_id)).to.eql([pm.variables.get('web_cli')]));
+    - name: Revoke the Member's Grants
+      op: revokeMemberGrants
+      path: {mem: "{{temp_member_id}}"}
+      status: 200
+      check: |
+        pm.test('it was revoked', () => pm.expect(pm.response.json().revoked_grants).to.equal(1));
+    - name: The app cannot refresh any more
+      op: token
+      token: ""
+      form: *refresh
+      status: 400
+      check: |
+        pm.test('invalid_grant', () => pm.expect(pm.response.json().error).to.equal('invalid_grant'));
+
+    - name: Read the audit log
+      op: listAuditEvents
+      query: {subject: "{{account_id}}", limit: "200"}
+      status: 200
+      check: |
+        pm.test('it has what happened to the Member', () => pm.expect(pm.response.json().data.map((e) => e.action)).to.include.members(
+          ['membership.invited', 'membership.created', 'membership.updated', 'role.assigned', 'login.tenant_resolved', 'grants.revoked']));
+        pm.test('by the backend', () => pm.expect(pm.response.json().data.find((e) => e.action === 'role.assigned').actor).to.eql(
+          { type: 'service_client', id: pm.variables.get('backend_cli') }));
+    - name: Export the audit log
+      op: exportAuditEvents
+      query: {format: csv, action: role.assigned}
+      status: 200
+      check: |
+        pm.test('names, then rows', () => pm.expect(pm.response.text()).to.match(/^id,occurred_at,.*\nevt_/));
+
+- name: Refused
+  description: What the API must refuse, with the problem of the contract. Runs after "Provision users".
+  steps:
+    - name: No token
+      op: listMembers
+      token: ""
+      status: 401
+      code: unauthenticated
+    - name: Get a token that can only read
+      op: token
+      token: ""
+      set: {signer: reader}
+      before: sign.js
+      form: &reader
+        grant_type: client_credentials
+        scope: users:read
+        client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+        client_assertion: "{{client_assertion}}"
+      status: 200
+      save: {reader_token: access_token}
+    - name: The scope is missing
+      op: createUser
+      token: reader_token
+      body: {identifier: {kind: email, value: "nobody-{{run}}@example.com"}}
+      status: 403
+      code: insufficient_scope
+    - name: A Service Client cannot ask for more than it has
+      op: token
+      token: ""
+      set: {signer: reader}
+      before: sign.js
+      form: {<<: *reader, scope: users:create}
+      status: 400
+      check: |
+        pm.test('invalid_scope', () => pm.expect(pm.response.json().error).to.equal('invalid_scope'));
+    - name: A Member of another Tenant
+      op: getMember
+      path: {mem: "{{other_member_id}}"}
+      status: 404
+      code: not_found
+    - name: Changing a Member of another Tenant
+      op: updateMember
+      path: {mem: "{{other_member_id}}"}
+      headers: {If-Match: "{{member_etag}}"}
+      body: {status: suspended}
+      status: 404
+      code: not_found
+    - name: No Idempotency-Key
+      op: createUser
+      headers: {Idempotency-Key: ""}
+      body: {identifier: {kind: email, value: "nobody-{{run}}@example.com"}}
+      status: 400
+      code: idempotency_key_missing
+    - name: The same Idempotency-Key for something else
+      op: createUser
+      headers: {Idempotency-Key: "invite-{{run}}"}
+      body: {identifier: {kind: email, value: "nobody-{{run}}@example.com"}}
+      status: 422
+      code: idempotency_key_reused
+    - name: An old If-Match
+      op: updateMember
+      path: {mem: "{{temp_member_id}}"}
+      headers: {If-Match: "{{member_etag}}"}
+      body: {status: suspended}
+      status: 412
+      code: precondition_failed
+    - name: No If-Match
+      op: updateMember
+      path: {mem: "{{temp_member_id}}"}
+      body: {status: suspended}
+      status: 400
+      code: if_match_missing
+    - name: A tenant_id in the body
+      op: createUser
+      body: {identifier: {kind: email, value: "nobody-{{run}}@example.com"}, tenant_id: "ten_{{$guid}}"}
+      status: 400
+      code: invalid_request
+    - name: Already a Member
+      op: createUser
+      body: {identifier: {kind: email, value: "{{temp_address}}"}}
+      status: 409
+      code: already_member
+    - name: Get a token for the limit
+      op: token
+      token: ""
+      set: {signer: limited}
+      before: sign.js
+      form: *reader
+      status: 200
+      save: {limited_token: access_token}
+    - name: Over the rate limit
+      op: listMembers
+      token: limited_token
+      before: flood.js
+      status: 429
+      code: rate_limited
