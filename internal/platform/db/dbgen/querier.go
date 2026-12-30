@@ -226,6 +226,8 @@ type Querier interface {
 	JobLastRun(ctx context.Context, name string) (pgtype.Timestamptz, error)
 	// The Tenant the Account last signed in to with the Client (account scope).
 	LastUsedTenant(ctx context.Context, arg LastUsedTenantParams) (uuid.UUID, error)
+	// The Memberships of these Accounts in a Tenant that are not pending.
+	ListAcceptedMemberships(ctx context.Context, arg ListAcceptedMembershipsParams) ([]ListAcceptedMembershipsRow, error)
 	// The active Grants of an Account in one Tenant (tenant scope), oldest
 	// first; keyset pagination by id.
 	ListAccountGrantsInTenant(ctx context.Context, arg ListAccountGrantsInTenantParams) ([]ListAccountGrantsInTenantRow, error)
@@ -241,6 +243,8 @@ type Querier interface {
 	ListAttributeDefsPage(ctx context.Context, arg ListAttributeDefsPageParams) ([]TenantAttributeDef, error)
 	// One page of a chain in sequence order, for verification.
 	ListAuditChain(ctx context.Context, arg ListAuditChainParams) ([]AuditEvent, error)
+	// What one action did to these Accounts in a Tenant.
+	ListAuditEventsAbout(ctx context.Context, arg ListAuditEventsAboutParams) ([]AuditEvent, error)
 	// What to send. No row for a delivery whose endpoint is gone.
 	ListClaimedDeliveries(ctx context.Context, ids []uuid.UUID) ([]ListClaimedDeliveriesRow, error)
 	// A page of a Client's Permissions as seen from the Tenant, or one of them.
@@ -293,6 +297,10 @@ type Querier interface {
 	// Policy sets its own limit. Oldest first.
 	ListSessionsInScope(ctx context.Context, arg ListSessionsInScopeParams) ([]ListSessionsInScopeRow, error)
 	ListSubscribedEndpoints(ctx context.Context, arg ListSubscribedEndpointsParams) ([]uuid.UUID, error)
+	// A page of a Tenant's log, newest first. An Account named by a filter
+	// matches only within the given periods (audit.Mention); a Platform Admin as
+	// the actor always does.
+	ListTenantAuditEvents(ctx context.Context, arg ListTenantAuditEventsParams) ([]AuditEvent, error)
 	ListTenantClaimMappings(ctx context.Context, arg ListTenantClaimMappingsParams) ([]ClaimMapping, error)
 	// A page of the Clients a Tenant owns.
 	ListTenantClients(ctx context.Context, arg ListTenantClientsParams) ([]Client, error)

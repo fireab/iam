@@ -1198,7 +1198,8 @@ type AttributeType string
 
 // AuditActor defines model for AuditActor.
 type AuditActor struct {
-	// Id Account or Client ID; `null` for `system`.
+	// Id Account or Client ID. `null` for `system`, and for an Account the Tenant may
+	// not know.
 	Id   nullable.Nullable[string] `json:"id"`
 	Type AuditActorType            `json:"type"`
 }
@@ -1214,7 +1215,8 @@ type AuditEvent struct {
 	Action string     `json:"action"`
 	Actor  AuditActor `json:"actor"`
 
-	// Details More about the action. Never contains a secret.
+	// Details More about the action, as it was recorded: IDs in it have no prefix. Never
+	// contains a secret.
 	Details map[string]any `json:"details"`
 
 	// Id An audit or webhook event.
@@ -1222,7 +1224,7 @@ type AuditEvent struct {
 	// Examples: evt_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c08
 	Id EventId `json:"id"`
 
-	// Ip Address of the caller.
+	// Ip Address of the caller, if it was recorded.
 	Ip nullable.Nullable[string] `json:"ip"`
 
 	// OccurredAt When it happened.
@@ -1232,8 +1234,8 @@ type AuditEvent struct {
 	Reason nullable.Nullable[string] `json:"reason"`
 	Result AuditEventResult          `json:"result"`
 
-	// SubjectAccountId The Account whose data it is about. `null` in the Tenant's log while that
-	// Account has only a `pending` Membership there, as are its other mentions.
+	// SubjectAccountId The Account whose data it is about. `null` in the Tenant's log if it had no
+	// accepted Membership there at the time, as are its other mentions.
 	SubjectAccountId nullable.Nullable[string] `json:"subject_account_id"`
 
 	// Target What it was done to.
@@ -3791,7 +3793,7 @@ type ListAuditEventsParams struct {
 	// Action Only this action.
 	Action *ActionFilter `form:"action,omitempty" json:"action,omitempty"`
 
-	// Actor Only audit events of this Account or Client ID.
+	// Actor Only audit events whose actor is this Account or Client (`acc_...` or `cli_...`).
 	Actor *ActorFilter `form:"actor,omitempty" json:"actor,omitempty"`
 
 	// Subject Only audit events about this Account.
@@ -3818,7 +3820,7 @@ type ExportAuditEventsParams struct {
 	// Action Only this action.
 	Action *ActionFilter `form:"action,omitempty" json:"action,omitempty"`
 
-	// Actor Only audit events of this Account or Client ID.
+	// Actor Only audit events whose actor is this Account or Client (`acc_...` or `cli_...`).
 	Actor *ActorFilter `form:"actor,omitempty" json:"actor,omitempty"`
 
 	// Subject Only audit events about this Account.
@@ -4516,7 +4518,7 @@ type ListAllAuditEventsParams struct {
 	// Action Only this action.
 	Action *ActionFilter `form:"action,omitempty" json:"action,omitempty"`
 
-	// Actor Only audit events of this Account or Client ID.
+	// Actor Only audit events whose actor is this Account or Client (`acc_...` or `cli_...`).
 	Actor *ActorFilter `form:"actor,omitempty" json:"actor,omitempty"`
 
 	// Subject Only audit events about this Account.

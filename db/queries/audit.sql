@@ -30,3 +30,35 @@ FROM audit_events
 WHERE chain_key = @chain_key AND seq > @after_seq
 ORDER BY seq
 LIMIT @page_size;
+
+-- name: ListTenantAuditEvents :many
+-- A page of a Tenant's log, newest first. An Account named by a filter
+-- matches only within the given periods (audit.Mention); a Platform Admin as
+-- the actor always does.
+SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
+       target_type, target_id, subject_account_id, result, reason, ip, user_agent,
+       details, prev_hash, hash
+FROM audit_events
+WHERE chain_key = @chain_key AND tenant_id = @tenant_id AND seq < @before_seq
+  AND occurred_at >= @from_time AND occurred_at < @to_time
+  AND (@action::text = '' OR action = @action)
+  AND (@result::text = '' OR result = @result)
+  AND (cardinality(@actor_types::text[]) = 0 OR (
+    actor_id = @actor_id AND actor_type = ANY (@actor_types)
+    AND (actor_type <> 'account' OR EXISTS (
+      SELECT 1 FROM generate_subscripts(@actor_from::timestamptz[], 1) AS i
+      WHERE occurred_at BETWEEN (@actor_from::timestamptz[])[i] AND (@actor_to::timestamptz[])[i]))))
+  AND (NOT @by_subject::bool OR (
+    subject_account_id = @subject_account_id AND EXISTS (
+      SELECT 1 FROM generate_subscripts(@subject_from::timestamptz[], 1) AS i
+      WHERE occurred_at BETWEEN (@subject_from::timestamptz[])[i] AND (@subject_to::timestamptz[])[i])))
+ORDER BY seq DESC
+LIMIT @page_size;
+
+-- name: ListAuditEventsAbout :many
+-- What one action did to these Accounts in a Tenant.
+SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
+       target_type, target_id, subject_account_id, result, reason, ip, user_agent,
+       details, prev_hash, hash
+FROM audit_events
+WHERE tenant_id = @tenant_id AND action = @action AND subject_account_id = ANY (@accounts::uuid[]);

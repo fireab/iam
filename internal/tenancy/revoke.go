@@ -77,7 +77,7 @@ func removeMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID,
 		return Membership{}, err
 	}
 	details["roles_unassigned"], details["reason"], details["status"] = roles, reason, m.Status
-	return m, membershipEnded(ctx, tx, m, "membership.removed", session.ReasonMembershipRemoved, by, details)
+	return m, membershipEnded(ctx, tx, m, actionMembershipRemoved, session.ReasonMembershipRemoved, by, details)
 }
 
 // membershipEnded revokes the Account's Grants in the Tenant, then audits

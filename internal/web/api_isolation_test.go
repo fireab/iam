@@ -65,6 +65,9 @@ var isolationCases = map[string]func(*testing.T){
 	"POST /api/v1/webhooks/{whk}/test":                TestIsolationWebhooks,
 	"GET /api/v1/webhooks/{whk}/deliveries":           TestIsolationWebhooks,
 	"POST /api/v1/webhooks/deliveries/{whd}/replay":   TestIsolationWebhooks,
+
+	"GET /api/v1/audit-events":        TestIsolationAudit,
+	"GET /api/v1/audit-events:export": TestIsolationAudit,
 }
 
 // TestIsolationEveryRouteHasACase is the route coverage guard.

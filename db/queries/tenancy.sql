@@ -128,3 +128,8 @@ WITH holders AS ( -- always in the same order, or two deletions could wait for e
 UPDATE memberships SET version = memberships.version + 1, updated_at = now()
 FROM holders WHERE memberships.id = holders.id
 RETURNING memberships.id;
+
+-- name: ListAcceptedMemberships :many
+-- The Memberships of these Accounts in a Tenant that are not pending.
+SELECT id, account_id FROM memberships
+WHERE tenant_id = @tenant_id AND account_id = ANY (@accounts::uuid[]) AND status <> 'pending';
