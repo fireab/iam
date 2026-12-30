@@ -175,6 +175,42 @@ func (q *Queries) LastUsedTenant(ctx context.Context, arg LastUsedTenantParams) 
 	return tenant_id, err
 }
 
+const listAcceptedMemberships = `-- name: ListAcceptedMemberships :many
+SELECT id, account_id FROM memberships
+WHERE tenant_id = $1 AND account_id = ANY ($2::uuid[]) AND status <> 'pending'
+`
+
+type ListAcceptedMembershipsParams struct {
+	TenantID uuid.UUID
+	Accounts []uuid.UUID
+}
+
+type ListAcceptedMembershipsRow struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+}
+
+// The Memberships of these Accounts in a Tenant that are not pending.
+func (q *Queries) ListAcceptedMemberships(ctx context.Context, arg ListAcceptedMembershipsParams) ([]ListAcceptedMembershipsRow, error) {
+	rows, err := q.db.Query(ctx, listAcceptedMemberships, arg.TenantID, arg.Accounts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAcceptedMembershipsRow{}
+	for rows.Next() {
+		var i ListAcceptedMembershipsRow
+		if err := rows.Scan(&i.ID, &i.AccountID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAccountMemberships = `-- name: ListAccountMemberships :many
 SELECT m.id AS membership_id, m.status AS membership_status,
        t.id AS tenant_id, t.slug, t.name, t.status AS tenant_status

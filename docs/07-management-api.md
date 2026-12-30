@@ -69,7 +69,16 @@ What can be changed with PATCH also has `GET .../{id}`, with its `ETag`. Besides
 
 **Webhooks (built in 123ru7v3k7h).** The signing secret is only in the answer that registers the endpoint. `test` queues a `webhook.test` event whatever the endpoint subscribes to. `replay` takes a delivery that ended, delivered or failed; a pending one, or one of a disabled endpoint, is `409 invalid_state`. What is sent, and which events: [03 §9](03-protocols.md).
 
-**A pending Member** shows only what the request that created it gave, and no `account_id`. Otherwise reading it would tell what `POST /users` keeps quiet: that the person already had an Account. The same goes for the Tenant's audit log (`membership.removed` records the `status` the Membership had, so its subject can be hidden too), for webhook payloads (the Account ID is left out while the Membership is `pending`) and for the `identifier` filter, which matches only the Identifier of the request. One thing is accepted: `409 already_member` tells a Tenant that a second Identifier belongs to one of its own Members.
+**A pending Member** shows only what the request that created it gave, and no `account_id`. Otherwise reading it would tell what `POST /users` keeps quiet: that the person already had an Account. The same goes for the Tenant's audit log (below), for webhook payloads (the Account ID is left out while the Membership is `pending`) and for the `identifier` filter, which matches only the Identifier of the request. One thing is accepted: `409 already_member` tells a Tenant that a second Identifier belongs to one of its own Members.
+
+**The audit log (built in 123ru7v3k7k).**
+
+- **Whom it names.** An event names an Account only if it happened during one of its Memberships in the Tenant that was accepted at some time, from the Invitation on. Else the actor, target and subject are `null`, with the IP and User-Agent if the Account was the actor, and the `subject` and `actor` filters find nothing. The rule goes by the time of the event, not by the status of today: otherwise inviting a former Member by another address would take the name off that person's old events, and so tell whose address it is. A Membership's ID holds its beginning (uuid v7), and `membership.removed` its end and the `status` it had. Something recorded after the end (a late back-channel logout) names nobody. A Platform Admin who acts on the Tenant is always named (`tenancy.KnownAccounts`).
+- **SMS.** `sms.sent` is in the log of the Tenant that pays, though its cause may be a password reset with no Tenant; so it has no IP and User-Agent there.
+- **A known hint:** Invitation emails are limited per Account across Tenants. An `invitation.send_failed` can therefore come from other Tenants' Invitations to the same person, which a new person would not have; a failing mail provider gives the same event, and neither says why.
+- **Order and cursor** go by the event's place in the Tenant's chain, which has an index and no ties.
+- **Export** covers at most 366 days. It is read and sent 500 events at a time, each page in its own transaction, so its size costs no memory and a slow reader holds no database connection; it has 30 s for each page. The search for a page, of the list too, ends after 15 s. A failure midway breaks off the connection. CSV cells that begin with `=`, `+`, `-`, `@`, a tab or a line break get a `'` before them, since callers choose their own User-Agent.
+- **Scrubbed rows** show `null` where the data was. The job that scrubs is not built yet.
 
 **Platform Clients in a Tenant.** A Tenant reads their Roles and Permissions and sets its own Claim Mapping and Client Policy for them. It cannot change their Roles (`403 not_owner`).
 
@@ -85,7 +94,7 @@ What can be changed with PATCH also has `GET .../{id}`, with its `ETag`. Besides
 | `GET/POST/PATCH /clients` (owner = platform), `PATCH /clients/{cli}/first-party` | Platform Clients |
 | `GET/POST /admins`, `DELETE /admins/{acc}` | Platform Admins |
 | `POST /keys:rotate`, `GET /keys` | Signing keys |
-| `GET /audit-events` | Global audit (reading it is itself audited) |
+| `GET /audit-events` | Global audit (reading it is itself audited); comes with the Platform console (123ru7v3che), as nobody has a `platform:audit` token before |
 
 ## 5. Account (self-service) endpoints
 

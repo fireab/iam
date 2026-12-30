@@ -105,7 +105,7 @@ func TestAuthorize(t *testing.T) {
 		// Before the parameters are read: X-IAM-Reason is missing too.
 		{"platform operation", "GET", "/api/v1/platform/keys", "Bearer all", 403, "insufficient_scope", ""},
 		{"account operation", "GET", "/api/v1/me", "Bearer all", 401, "unauthenticated", ""},
-		{"planned", "GET", "/api/v1/audit-events", "Bearer all", 404, "not_found", ""},
+		{"planned", "GET", "/api/v1/platform/tenants", "Bearer all", 404, "not_found", ""},
 		{"unknown path", "GET", "/api/v1/nope", "Bearer all", 404, "not_found", ""},
 		{"unknown method", "PUT", member, "Bearer all", 404, "not_found", ""},
 		{"handler's refusal", "GET", member, "bearer reader", 404, "not_found", ""},

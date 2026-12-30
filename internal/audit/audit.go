@@ -1,4 +1,4 @@
-// Package audit writes the append-only, hash-chained audit log
+// Package audit writes and reads the append-only, hash-chained audit log
 // (docs/08-security.md §1.9 and threat model "Tampering"). Every
 // authentication, token issuance, admin action and security event is
 // appended in the same transaction as the change it records.

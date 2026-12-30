@@ -182,12 +182,9 @@ func pathID(prefix, raw string) (uuid.UUID, error) {
 
 // pageOf reads the limit and cursor of a list.
 func pageOf(limit *apigen.Limit, cursor *apigen.Cursor) (int, uuid.UUID, error) {
-	n := defaultLimit
-	if limit != nil {
-		n = *limit
-	}
-	if n < 1 || n > maxLimit {
-		return 0, uuid.Nil, badQuery("limit", "invalid_value", "Must be 1 to 200")
+	n, err := limitOf(limit)
+	if err != nil {
+		return 0, uuid.Nil, err
 	}
 	if cursor == nil {
 		return n, uuid.Nil, nil
@@ -199,7 +196,20 @@ func pageOf(limit *apigen.Limit, cursor *apigen.Cursor) (int, uuid.UUID, error) 
 			return n, after, nil
 		}
 	}
-	return 0, uuid.Nil, badQuery("cursor", "invalid_value", "Not a valid cursor")
+	return 0, uuid.Nil, errBadCursor
+}
+
+var errBadCursor = badQuery("cursor", "invalid_value", "Not a valid cursor")
+
+func limitOf(limit *apigen.Limit) (int, error) {
+	n := defaultLimit
+	if limit != nil {
+		n = *limit
+	}
+	if n < 1 || n > maxLimit {
+		return 0, badQuery("limit", "invalid_value", "Must be 1 to 200")
+	}
+	return n, nil
 }
 
 // page cuts rows, read with one more than limit, to the page and returns the

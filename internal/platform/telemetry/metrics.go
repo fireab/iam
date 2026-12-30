@@ -58,14 +58,15 @@ func (m *Metrics) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		defer func() { // also for an answer that was broken off (http.ErrAbortHandler)
+			route := r.Pattern
+			if route == "" {
+				route = "unmatched"
+			}
+			m.httpRequests.WithLabelValues(r.Method, route, strconv.Itoa(rec.status)).Inc()
+			m.httpDuration.WithLabelValues(r.Method, route).Observe(time.Since(start).Seconds())
+		}()
 		next.ServeHTTP(rec, r)
-
-		route := r.Pattern
-		if route == "" {
-			route = "unmatched"
-		}
-		m.httpRequests.WithLabelValues(r.Method, route, strconv.Itoa(rec.status)).Inc()
-		m.httpDuration.WithLabelValues(r.Method, route).Observe(time.Since(start).Seconds())
 	})
 }
 

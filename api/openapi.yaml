@@ -2856,9 +2856,19 @@ paths:
       description: |
         Lists the audit log of this Tenant, newest first.
 
+        An Account is named only in what happened during a Membership that was
+        accepted, from its Invitation on. Elsewhere its ID is `null` as actor,
+        target and subject (`ip` and `user_agent` too, if it was the actor), and a
+        filter for it finds nothing. So nothing here tells that somebody with a
+        `pending` Membership had an Account before.
+
+        What happened to an Account outside any Tenant (sign-ins, Credentials, MFA)
+        is not in a Tenant's log. Only an SMS that the Tenant pays for is, without the
+        `ip` and `user_agent` of who caused it (`sms.sent`).
+
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3k7k
       security:
         - managementToken: ['audit:read']
@@ -2904,12 +2914,24 @@ paths:
       operationId: exportAuditEvents
       summary: Export audit events
       description: |
-        The audit events the filters select, as one file, newest first. CSV has one
-        column per member, `details` as JSON.
+        The audit events the filters select, as one file, newest first. They are the
+        ones `GET /audit-events` lists, with the same Accounts left out.
+
+        It covers at most 366 days: without `to` up to now, and without `from` the
+        31 days before `to`.
+
+        The columns of the CSV are `id`, `occurred_at`, `tenant_id`, `actor_type`,
+        `actor_id`, `action`, `target_type`, `target_id`, `subject_account_id`,
+        `result`, `reason`, `ip`, `user_agent` and `details` (as JSON); `null` is an
+        empty cell. A cell that a spreadsheet would run as a formula has a `'`
+        before it.
+
+        The file is sent while it is read. If that fails midway, the connection is
+        broken off: an answer that did not end properly is not the whole file.
 
         `tenant_id` comes from the token only. Nothing of another Tenant is read or
         changed.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3k7k
       security:
         - managementToken: ['audit:read']
@@ -2938,8 +2960,8 @@ paths:
               schema:
                 type: string
               example: |
-                id,occurred_at,action,result
-                evt_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c08,2026-12-28T06:12:45Z,membership.created,success
+                id,occurred_at,tenant_id,actor_type,actor_id,action,target_type,target_id,subject_account_id,result,reason,ip,user_agent,details
+                evt_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c08,2026-12-28T06:12:45Z,ten_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c09,service_client,cli_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c04,role.assigned,membership,mem_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c01,acc_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c00,success,,,,"{""client_id"":""farm-web"",""role"":""agronomist"",""role_id"":""0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c02""}"
             application/json:
               schema:
                 type: array
@@ -2952,17 +2974,19 @@ paths:
                   actor:
                     type: service_client
                     id: cli_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c04
-                  action: membership.created
+                  action: role.assigned
                   target:
                     type: membership
                     id: mem_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c01
                   subject_account_id: acc_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c00
                   result: success
                   reason: null
-                  ip: 203.0.113.7
-                  user_agent: hr-sync/1.4
+                  ip: null
+                  user_agent: null
                   details:
-                    via: invitation
+                    role_id: 0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c02
+                    role: agronomist
+                    client_id: farm-web
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -4492,7 +4516,7 @@ paths:
 
         Works across Tenants: no `tenant_id` applies.
       x-status: planned
-      x-ticket: 123ru7v3k7k
+      x-ticket: 123ru7v3che
       security:
         - managementToken: ['platform:audit']
       parameters:
@@ -6038,13 +6062,13 @@ components:
       description: Only this action.
       schema:
         type: string
-        maxLength: 100
+        pattern: ^[a-z0-9_.]{1,100}$
         examples: [membership.created]
     ActorFilter:
       name: actor
       in: query
       required: false
-      description: Only audit events of this Account or Client ID.
+      description: Only audit events whose actor is this Account or Client (`acc_...` or `cli_...`).
       schema:
         type: string
         maxLength: 60
@@ -8229,7 +8253,19 @@ components:
           enum: [account, platform_admin, service_client, system]
         id:
           type: [string, 'null']
-          description: Account or Client ID; `null` for `system`.
+          description: |
+            Account or Client ID. `null` for `system`, and for an Account the Tenant may
+            not know.
+    AuditTarget:
+      type: object
+      required: [type, id]
+      properties:
+        type:
+          type: string
+          description: Kind of target.
+        id:
+          type: [string, 'null']
+          description: Its ID. `null` for an Account the Tenant may not know.
     AuditEvent:
       type: object
       description: One entry of the append-only audit log.
@@ -8263,21 +8299,15 @@ components:
           examples: [membership.created]
           description: What was done.
         target:
-          type: [object, 'null']
-          required: [type, id]
-          properties:
-            type:
-              type: string
-              description: Kind of target.
-            id:
-              type: [string, 'null']
-              description: Its ID.
           description: What it was done to.
+          oneOf:
+            - $ref: '#/components/schemas/AuditTarget'
+            - type: 'null'
         subject_account_id:
           type: [string, 'null']
           description: |
-            The Account whose data it is about. `null` in the Tenant's log while that
-            Account has only a `pending` Membership there, as are its other mentions.
+            The Account whose data it is about. `null` in the Tenant's log if it had no
+            accepted Membership there at the time, as are its other mentions.
         result:
           type: string
           enum: [success, failure]
@@ -8286,14 +8316,18 @@ components:
           description: The Platform Admin's reason.
         ip:
           type: [string, 'null']
-          description: Address of the caller.
+          description: |
+            Address of the caller, if it was recorded and the Tenant may know it. Personal
+            data that was scrubbed is `null`, here and in the other members.
         user_agent:
           type: [string, 'null']
           description: Browser or program of the caller.
         details:
           type: object
           additionalProperties: true
-          description: More about the action. Never contains a secret.
+          description: |
+            More about the action, as it was recorded: IDs in it have no prefix. Never
+            contains a secret.
     BrandingUpdate:
       type: object
       description: The whole branding. A member left out is cleared.
@@ -10028,17 +10062,19 @@ components:
             actor:
               type: service_client
               id: cli_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c04
-            action: membership.created
+            action: role.assigned
             target:
               type: membership
               id: mem_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c01
             subject_account_id: acc_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c00
             result: success
             reason: null
-            ip: 203.0.113.7
-            user_agent: hr-sync/1.4
+            ip: null
+            user_agent: null
             details:
-              via: invitation
+              role_id: 0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c02
+              role: agronomist
+              client_id: farm-web
         next_cursor: null
     TenantPage:
       value:

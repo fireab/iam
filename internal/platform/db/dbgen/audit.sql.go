@@ -146,6 +146,160 @@ func (q *Queries) ListAuditChain(ctx context.Context, arg ListAuditChainParams) 
 	return items, nil
 }
 
+const listAuditEventsAbout = `-- name: ListAuditEventsAbout :many
+SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
+       target_type, target_id, subject_account_id, result, reason, ip, user_agent,
+       details, prev_hash, hash
+FROM audit_events
+WHERE tenant_id = $1 AND action = $2 AND subject_account_id = ANY ($3::uuid[])
+`
+
+type ListAuditEventsAboutParams struct {
+	TenantID uuid.NullUUID
+	Action   string
+	Accounts []uuid.UUID
+}
+
+// What one action did to these Accounts in a Tenant.
+func (q *Queries) ListAuditEventsAbout(ctx context.Context, arg ListAuditEventsAboutParams) ([]AuditEvent, error) {
+	rows, err := q.db.Query(ctx, listAuditEventsAbout, arg.TenantID, arg.Action, arg.Accounts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditEvent{}
+	for rows.Next() {
+		var i AuditEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.OccurredAt,
+			&i.ChainKey,
+			&i.Seq,
+			&i.TenantID,
+			&i.ActorType,
+			&i.ActorID,
+			&i.Action,
+			&i.TargetType,
+			&i.TargetID,
+			&i.SubjectAccountID,
+			&i.Result,
+			&i.Reason,
+			&i.Ip,
+			&i.UserAgent,
+			&i.Details,
+			&i.PrevHash,
+			&i.Hash,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTenantAuditEvents = `-- name: ListTenantAuditEvents :many
+SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
+       target_type, target_id, subject_account_id, result, reason, ip, user_agent,
+       details, prev_hash, hash
+FROM audit_events
+WHERE chain_key = $1 AND tenant_id = $2 AND seq < $3
+  AND occurred_at >= $4 AND occurred_at < $5
+  AND ($6::text = '' OR action = $6)
+  AND ($7::text = '' OR result = $7)
+  AND (cardinality($8::text[]) = 0 OR (
+    actor_id = $9 AND actor_type = ANY ($8)
+    AND (actor_type <> 'account' OR EXISTS (
+      SELECT 1 FROM generate_subscripts($10::timestamptz[], 1) AS i
+      WHERE occurred_at BETWEEN ($10::timestamptz[])[i] AND ($11::timestamptz[])[i]))))
+  AND (NOT $12::bool OR (
+    subject_account_id = $13 AND EXISTS (
+      SELECT 1 FROM generate_subscripts($14::timestamptz[], 1) AS i
+      WHERE occurred_at BETWEEN ($14::timestamptz[])[i] AND ($15::timestamptz[])[i])))
+ORDER BY seq DESC
+LIMIT $16
+`
+
+type ListTenantAuditEventsParams struct {
+	ChainKey         string
+	TenantID         uuid.NullUUID
+	BeforeSeq        int64
+	FromTime         pgtype.Timestamptz
+	ToTime           pgtype.Timestamptz
+	Action           string
+	Result           string
+	ActorTypes       []string
+	ActorID          uuid.NullUUID
+	ActorFrom        []pgtype.Timestamptz
+	ActorTo          []pgtype.Timestamptz
+	BySubject        bool
+	SubjectAccountID uuid.NullUUID
+	SubjectFrom      []pgtype.Timestamptz
+	SubjectTo        []pgtype.Timestamptz
+	PageSize         int32
+}
+
+// A page of a Tenant's log, newest first. An Account named by a filter
+// matches only within the given periods (audit.Mention); a Platform Admin as
+// the actor always does.
+func (q *Queries) ListTenantAuditEvents(ctx context.Context, arg ListTenantAuditEventsParams) ([]AuditEvent, error) {
+	rows, err := q.db.Query(ctx, listTenantAuditEvents,
+		arg.ChainKey,
+		arg.TenantID,
+		arg.BeforeSeq,
+		arg.FromTime,
+		arg.ToTime,
+		arg.Action,
+		arg.Result,
+		arg.ActorTypes,
+		arg.ActorID,
+		arg.ActorFrom,
+		arg.ActorTo,
+		arg.BySubject,
+		arg.SubjectAccountID,
+		arg.SubjectFrom,
+		arg.SubjectTo,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditEvent{}
+	for rows.Next() {
+		var i AuditEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.OccurredAt,
+			&i.ChainKey,
+			&i.Seq,
+			&i.TenantID,
+			&i.ActorType,
+			&i.ActorID,
+			&i.Action,
+			&i.TargetType,
+			&i.TargetID,
+			&i.SubjectAccountID,
+			&i.Result,
+			&i.Reason,
+			&i.Ip,
+			&i.UserAgent,
+			&i.Details,
+			&i.PrevHash,
+			&i.Hash,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockAuditChain = `-- name: LockAuditChain :exec
 SELECT pg_advisory_xact_lock($1::int, hashtext($2::text))
 `
