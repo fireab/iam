@@ -54,6 +54,7 @@ type Account struct {
 	FamilyName  string
 	PictureURL  string
 	Locale      string
+	Version     int64 // of the Global Profile
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
@@ -365,7 +366,7 @@ func toAccount(r dbgen.Account) Account {
 	return Account{
 		ID: r.ID, Status: r.Status, DisplayName: r.DisplayName.String, GivenName: r.GivenName.String,
 		FamilyName: r.FamilyName.String, PictureURL: r.PictureUrl.String, Locale: r.Locale,
-		CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
+		Version: r.Version, CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
 	}
 }
 

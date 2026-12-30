@@ -5310,6 +5310,9 @@ type ServerInterface interface {
 	// ListMyMemberships List your Memberships
 	// (GET /api/v1/me/memberships)
 	ListMyMemberships(w http.ResponseWriter, r *http.Request)
+	// LeaveMyMembership Leave a Tenant
+	// (DELETE /api/v1/me/memberships/{mem})
+	LeaveMyMembership(w http.ResponseWriter, r *http.Request, mem MemberIdPath)
 	// UpdateMyMembership Change your Tenant Attributes
 	// (PATCH /api/v1/me/memberships/{mem})
 	UpdateMyMembership(w http.ResponseWriter, r *http.Request, mem MemberIdPath, params UpdateMyMembershipParams)
@@ -5795,6 +5798,12 @@ func (_ Unimplemented) DeclineMyInvitation(w http.ResponseWriter, r *http.Reques
 // ListMyMemberships List your Memberships
 // (GET /api/v1/me/memberships)
 func (_ Unimplemented) ListMyMemberships(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// LeaveMyMembership Leave a Tenant
+// (DELETE /api/v1/me/memberships/{mem})
+func (_ Unimplemented) LeaveMyMembership(w http.ResponseWriter, r *http.Request, mem MemberIdPath) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -8502,6 +8511,32 @@ func (siw *ServerInterfaceWrapper) ListMyMemberships(w http.ResponseWriter, r *h
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListMyMemberships(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// LeaveMyMembership operation middleware
+func (siw *ServerInterfaceWrapper) LeaveMyMembership(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "mem" -------------
+	var mem MemberIdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "mem", chi.URLParam(r, "mem"), &mem, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "mem", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.LeaveMyMembership(w, r, mem)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -11791,6 +11826,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/me/memberships", wrapper.ListMyMemberships)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/v1/me/memberships/{mem}", wrapper.LeaveMyMembership)
 	})
 	r.Group(func(r chi.Router) {
 		r.Patch(options.BaseURL+"/api/v1/me/memberships/{mem}", wrapper.UpdateMyMembership)
@@ -20995,6 +21033,152 @@ func (response ListMyMemberships500ApplicationProblemPlusJSONResponse) VisitList
 	return err
 }
 
+type LeaveMyMembershipRequestObject struct {
+	Mem MemberIdPath `json:"mem"`
+}
+
+type LeaveMyMembershipResponseObject interface {
+	VisitLeaveMyMembershipResponse(w http.ResponseWriter) error
+}
+
+type LeaveMyMembership204Response struct {
+}
+
+func (response LeaveMyMembership204Response) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type LeaveMyMembership400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response LeaveMyMembership400ApplicationProblemPlusJSONResponse) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LeaveMyMembership401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response LeaveMyMembership401ApplicationProblemPlusJSONResponse) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.WWWAuthenticate != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "WWW-Authenticate", *response.Headers.WWWAuthenticate, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header WWW-Authenticate: %w", err)
+			}
+			w.Header().Set("WWW-Authenticate", v)
+		}
+	}
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LeaveMyMembership403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response LeaveMyMembership403ApplicationProblemPlusJSONResponse) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LeaveMyMembership404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response LeaveMyMembership404ApplicationProblemPlusJSONResponse) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LeaveMyMembership409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response LeaveMyMembership409ApplicationProblemPlusJSONResponse) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LeaveMyMembership429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response LeaveMyMembership429ApplicationProblemPlusJSONResponse) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", *response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Retry-After: %w", err)
+			}
+			w.Header().Set("Retry-After", v)
+		}
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LeaveMyMembership500ApplicationProblemPlusJSONResponse struct {
+	InternalErrorApplicationProblemPlusJSONResponse
+}
+
+func (response LeaveMyMembership500ApplicationProblemPlusJSONResponse) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalErrorApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type UpdateMyMembershipRequestObject struct {
 	Mem    MemberIdPath `json:"mem"`
 	Params UpdateMyMembershipParams
@@ -29567,6 +29751,9 @@ type StrictServerInterface interface {
 	// ListMyMemberships List your Memberships
 	// (GET /api/v1/me/memberships)
 	ListMyMemberships(ctx context.Context, request ListMyMembershipsRequestObject) (ListMyMembershipsResponseObject, error)
+	// LeaveMyMembership Leave a Tenant
+	// (DELETE /api/v1/me/memberships/{mem})
+	LeaveMyMembership(ctx context.Context, request LeaveMyMembershipRequestObject) (LeaveMyMembershipResponseObject, error)
 	// UpdateMyMembership Change your Tenant Attributes
 	// (PATCH /api/v1/me/memberships/{mem})
 	UpdateMyMembership(ctx context.Context, request UpdateMyMembershipRequestObject) (UpdateMyMembershipResponseObject, error)
@@ -31333,6 +31520,32 @@ func (sh *strictHandler) ListMyMemberships(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListMyMembershipsResponseObject); ok {
 		if err := validResponse.VisitListMyMembershipsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// LeaveMyMembership operation middleware
+func (sh *strictHandler) LeaveMyMembership(w http.ResponseWriter, r *http.Request, mem MemberIdPath) {
+	var request LeaveMyMembershipRequestObject
+
+	request.Mem = mem
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.LeaveMyMembership(ctx, request.(LeaveMyMembershipRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "LeaveMyMembership")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(LeaveMyMembershipResponseObject); ok {
+		if err := validResponse.VisitLeaveMyMembershipResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

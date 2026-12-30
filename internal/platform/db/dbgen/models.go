@@ -506,6 +506,7 @@ type Account struct {
 	DisabledReason      pgtype.Text
 	CreatedAt           pgtype.Timestamptz
 	UpdatedAt           pgtype.Timestamptz
+	Version             int64
 }
 
 type AccountIdentifier struct {

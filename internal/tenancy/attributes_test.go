@@ -251,7 +251,11 @@ func TestMembersEditOnlyEditableAttributes(t *testing.T) {
 	ctx := context.Background()
 	own := func(tenant tenancy.Tenant, account uuid.UUID, changes tenancy.Attributes) error {
 		return w.d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-			_, err := tenancy.UpdateOwnAttributes(ctx, tx, tenant.ID, account, changes, system)
+			m, err := tenancy.GetMembership(ctx, tx, tenant.ID, account)
+			if err != nil {
+				return err
+			}
+			_, err = tenancy.UpdateOwnAttributes(ctx, tx, tenant.ID, account, m.Version, changes, system)
 			return err
 		})
 	}

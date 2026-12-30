@@ -133,3 +133,17 @@ RETURNING memberships.id;
 -- The Memberships of these Accounts in a Tenant that are not pending.
 SELECT id, account_id FROM memberships
 WHERE tenant_id = @tenant_id AND account_id = ANY (@accounts::uuid[]) AND status <> 'pending';
+
+-- name: ListOwnMemberships :many
+-- What the account portal shows: the Account's active Memberships and those
+-- waiting for an answer, in Tenants that are active. Account scope.
+SELECT m.id, m.status, m.attributes, m.version, m.created_at, t.id AS tenant_id, t.slug, t.name,
+       (SELECT i.id FROM invitations i
+        WHERE i.tenant_id = m.tenant_id AND i.membership_id = m.id AND i.status = 'pending' AND i.expires_at > now()
+        ORDER BY i.created_at DESC LIMIT 1) AS invitation_id,
+       (SELECT coalesce(array_agg(d.key ORDER BY d.key), '{}')::text[] FROM tenant_attribute_defs d
+        WHERE d.tenant_id = m.tenant_id AND d.user_editable) AS editable
+FROM memberships m
+JOIN tenants t ON t.id = m.tenant_id
+WHERE m.account_id = @account_id AND m.status IN ('pending', 'active') AND t.status = 'active'
+ORDER BY t.name, m.id;

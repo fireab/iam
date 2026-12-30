@@ -11,6 +11,7 @@ import (
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/onboarding"
 	"github.com/fireab/iam/internal/platform/db"
+	"github.com/fireab/iam/internal/session"
 )
 
 // Server implements the operations of the contract that are served. The
@@ -21,6 +22,7 @@ type Server struct {
 	Onboarding *onboarding.Service
 	Pool       *db.Pool
 	Webhooks   *webhooks.Service
+	Sessions   *session.Store
 }
 
 // clientActor is the Service Client in audit events.

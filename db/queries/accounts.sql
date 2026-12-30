@@ -57,3 +57,11 @@ SELECT status FROM accounts WHERE id = @id FOR NO KEY UPDATE;
 -- name: ActivateAccount :execrows
 -- No row when the Account is not pending.
 UPDATE accounts SET status = 'active', updated_at = now() WHERE id = @id AND status = 'pending';
+
+-- name: UpdateProfile :one
+-- No row when the Account does not exist or has another version.
+UPDATE accounts
+SET display_name = sqlc.narg(display_name), given_name = sqlc.narg(given_name), family_name = sqlc.narg(family_name),
+    picture_url = sqlc.narg(picture_url), locale = @locale, version = version + 1, updated_at = now()
+WHERE id = @id AND version = @version
+RETURNING *;

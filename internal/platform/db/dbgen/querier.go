@@ -228,6 +228,9 @@ type Querier interface {
 	LastUsedTenant(ctx context.Context, arg LastUsedTenantParams) (uuid.UUID, error)
 	// The Memberships of these Accounts in a Tenant that are not pending.
 	ListAcceptedMemberships(ctx context.Context, arg ListAcceptedMembershipsParams) ([]ListAcceptedMembershipsRow, error)
+	// What happened to an Account, in any Tenant and none, newest first: only the
+	// given actions. Account scope: the filter on the subject is what limits it.
+	ListAccountActivity(ctx context.Context, arg ListAccountActivityParams) ([]AuditEvent, error)
 	// The active Grants of an Account in one Tenant (tenant scope), oldest
 	// first; keyset pagination by id.
 	ListAccountGrantsInTenant(ctx context.Context, arg ListAccountGrantsInTenantParams) ([]ListAccountGrantsInTenantRow, error)
@@ -280,6 +283,9 @@ type Querier interface {
 	ListMembers(ctx context.Context, arg ListMembersParams) ([]ListMembersRow, error)
 	// Every Role a Membership holds, as client_id/role.
 	ListMembershipRoleNames(ctx context.Context, arg ListMembershipRoleNamesParams) ([]string, error)
+	// What the account portal shows: the Account's active Memberships and those
+	// waiting for an answer, in Tenants that are active. Account scope.
+	ListOwnMemberships(ctx context.Context, accountID uuid.UUID) ([]ListOwnMembershipsRow, error)
 	ListPasskeys(ctx context.Context, accountID uuid.UUID) ([]WebauthnCredential, error)
 	ListPermissionsByName(ctx context.Context, arg ListPermissionsByNameParams) ([]ListPermissionsByNameRow, error)
 	// A page of the Platform Clients that are enabled globally, with their
@@ -471,6 +477,8 @@ type Querier interface {
 	UnverifyPhones(ctx context.Context, accountID uuid.UUID) (int64, error)
 	UpdateAttributeDef(ctx context.Context, arg UpdateAttributeDefParams) error
 	UpdateClient(ctx context.Context, arg UpdateClientParams) error
+	// No row when the Account does not exist or has another version.
+	UpdateProfile(ctx context.Context, arg UpdateProfileParams) (Account, error)
 	UpdateServiceClientSettings(ctx context.Context, arg UpdateServiceClientSettingsParams) error
 	UpdateTenantPolicy(ctx context.Context, arg UpdateTenantPolicyParams) (int32, error)
 	UpdateWebhookEndpoint(ctx context.Context, arg UpdateWebhookEndpointParams) (WebhookEndpoint, error)

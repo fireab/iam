@@ -28,6 +28,7 @@ var (
 // Reasons in the membership.removed event.
 const (
 	removedByAdmin             = "removed"
+	removedLeft                = "left"
 	removedDeclined            = "declined"
 	removedInvitationCancelled = "invitation_cancelled"
 )

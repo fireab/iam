@@ -178,6 +178,7 @@ type accountKey struct{}
 // AccountCaller is the signed-in Account that calls a /me operation.
 type AccountCaller struct {
 	AccountID uuid.UUID
+	SessionID uuid.UUID
 	Actor     audit.Actor
 }
 
@@ -211,7 +212,7 @@ func (h *handler) authorizeAccount(next http.Handler, w http.ResponseWriter, r *
 	if ip, err := netip.ParseAddr(ratelimit.PeerIP(r)); err == nil {
 		by.IP = &ip
 	}
-	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), accountKey{}, AccountCaller{AccountID: sess.AccountID, Actor: by})))
+	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), accountKey{}, AccountCaller{AccountID: sess.AccountID, SessionID: sess.ID, Actor: by})))
 }
 
 func (h *handler) unauthenticated(w http.ResponseWriter, r *http.Request, challenge string) {

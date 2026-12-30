@@ -44,7 +44,7 @@ func (q *Queries) ClearPrimaryIdentifier(ctx context.Context, arg ClearPrimaryId
 const disableAccount = `-- name: DisableAccount :one
 UPDATE accounts SET status = 'disabled', disabled_reason = $1, updated_at = now()
 WHERE id = $2 AND status <> 'disabled'
-RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at
+RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version
 `
 
 type DisableAccountParams struct {
@@ -69,12 +69,13 @@ func (q *Queries) DisableAccount(ctx context.Context, arg DisableAccountParams) 
 		&i.DisabledReason,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
 
 const getAccount = `-- name: GetAccount :one
-SELECT id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at FROM accounts WHERE id = $1
+SELECT id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version FROM accounts WHERE id = $1
 `
 
 func (q *Queries) GetAccount(ctx context.Context, id uuid.UUID) (Account, error) {
@@ -93,6 +94,7 @@ func (q *Queries) GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
 		&i.DisabledReason,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -156,7 +158,7 @@ func (q *Queries) HoldAccountStatus(ctx context.Context, id uuid.UUID) (AccountS
 const insertAccount = `-- name: InsertAccount :one
 INSERT INTO accounts (id, status, display_name, given_name, family_name, picture_url, locale)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at
+RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version
 `
 
 type InsertAccountParams struct {
@@ -193,6 +195,7 @@ func (q *Queries) InsertAccount(ctx context.Context, arg InsertAccountParams) (A
 		&i.DisabledReason,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -318,4 +321,52 @@ func (q *Queries) SetPrimaryIdentifier(ctx context.Context, arg SetPrimaryIdenti
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const updateProfile = `-- name: UpdateProfile :one
+UPDATE accounts
+SET display_name = $1, given_name = $2, family_name = $3,
+    picture_url = $4, locale = $5, version = version + 1, updated_at = now()
+WHERE id = $6 AND version = $7
+RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version
+`
+
+type UpdateProfileParams struct {
+	DisplayName pgtype.Text
+	GivenName   pgtype.Text
+	FamilyName  pgtype.Text
+	PictureUrl  pgtype.Text
+	Locale      string
+	ID          uuid.UUID
+	Version     int64
+}
+
+// No row when the Account does not exist or has another version.
+func (q *Queries) UpdateProfile(ctx context.Context, arg UpdateProfileParams) (Account, error) {
+	row := q.db.QueryRow(ctx, updateProfile,
+		arg.DisplayName,
+		arg.GivenName,
+		arg.FamilyName,
+		arg.PictureUrl,
+		arg.Locale,
+		arg.ID,
+		arg.Version,
+	)
+	var i Account
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.DisplayName,
+		&i.GivenName,
+		&i.FamilyName,
+		&i.Locale,
+		&i.PictureUrl,
+		&i.LastLoginAt,
+		&i.DeletionRequestedAt,
+		&i.DisabledReason,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Version,
+	)
+	return i, err
 }

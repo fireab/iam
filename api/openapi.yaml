@@ -4563,7 +4563,7 @@ paths:
       operationId: getMe
       summary: Get the signed-in Account
       description: Always the signed-in Account. No `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -4604,7 +4604,7 @@ paths:
         The change shows in every Tenant.
 
         Always the signed-in Account. No `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -4661,7 +4661,7 @@ paths:
       operationId: listMyIdentifiers
       summary: List your Identifiers
       description: Always the signed-in Account. No `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5482,7 +5482,7 @@ paths:
         Your active sign-ins, one per browser or device.
 
         Always the signed-in Account. No `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5522,7 +5522,7 @@ paths:
         Signs that browser or device out and revokes its Grants.
 
         Always the signed-in Account; an ID of another Account answers `404`. No `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5560,7 +5560,7 @@ paths:
         Active ones and those waiting for an answer.
 
         Always the signed-in Account. No `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5605,7 +5605,7 @@ paths:
 
         - `409 invalid_state`: the Membership is not `active`.
         - `422 attribute_not_editable`: the Tenant does not let Members change one of the keys.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5661,6 +5661,50 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Account (self-service)]
+      operationId: leaveMyMembership
+      summary: Leave a Tenant
+      description: |
+        Ends your Membership: your Grants in that Tenant are revoked, and the Tenant's Webhooks receive `membership.removed`. Only the Tenant can add you again.
+
+        Always the signed-in Account; an ID of another Account answers `404`. No `tenant_id` applies.
+
+        Errors of its own:
+
+        - `409 invalid_state`: the Membership is not `active`; decline its Invitation instead.
+      x-status: implemented
+      x-ticket: 123ru7v3chc
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/MemberIdPath'
+      responses:
+        '204':
+          description: Done.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/v1/me/invitations/{inv}:accept:
     post:
       tags: [Account (self-service)]
@@ -5777,7 +5821,7 @@ paths:
       operationId: listMyActivity
       summary: List your recent activity
       description: Always the signed-in Account. No `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
