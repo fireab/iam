@@ -6,6 +6,9 @@ WORKDIR /src
 
 # Module downloads are cached separately from the source.
 COPY go.mod go.sum* ./
+# The SDK is a module of its own that go.mod replaces with this directory: its
+# go.mod must be there for `go mod download`.
+COPY sdk/go/go.mod sdk/go/go.sum* sdk/go/
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 COPY . .

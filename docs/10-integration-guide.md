@@ -42,25 +42,29 @@ Applications that keep their own login session also verify the ID token (includi
 
 ## 3. Go middleware (`sdk/go/iammw`)
 
+A module of its own (`github.com/fireab/iam/sdk/go`, one dependency, Go 1.23), tagged `sdk/go/vX.Y.Z`. It implements the contract and passes all of its test vectors; see [sdk/go/README.md](../sdk/go/README.md) and the runnable chi service in `examples/chiapi`.
+
 ```go
-v, _ := iammw.New(ctx, iammw.Config{
+v, err := iammw.New(ctx, iammw.Config{
     Issuer:   "https://iam.example.com",
-    Audience: "https://inventory.example.com",
-    // Resolves which Tenant the request's data belongs to (e.g. from path or DB lookup).
-    TenantOf: func(r *http.Request) (string, error) { return chi.URLParam(r, "tenantID"), nil },
+    Audience: "inventory-web", // the client_id the API is registered under
+    // The Tenant that owns the data of the request: from the route, or from the object.
+    TenantOf: func(r *http.Request) (string, error) { return chi.URLParam(r, "tenant"), nil },
 })
 
 r := chi.NewRouter()
-r.Use(v.Authenticate) // verifies the token + tenant_id; puts Principal in context
-r.With(v.RequirePermission("inventory:write")).Post("/t/{tenantID}/items", createItem)
+r.Route("/t/{tenant}", func(r chi.Router) {
+    r.Use(v.Authenticate) // verifies the token and that its tenant_id is the route's; puts the Principal in the context
+    r.With(v.RequirePermission("inventory:write")).Post("/items", createItem)
+})
 
 func createItem(w http.ResponseWriter, r *http.Request) {
-    p := iammw.PrincipalFrom(r.Context()) // AccountID, TenantID, Roles, Permissions, AMR, ClientID
+    p := iammw.PrincipalFrom(r.Context()) // AccountID, TenantID, Roles, Permissions, AMR, ACR, ClientID, SessionID
     ...
 }
 ```
 
-The middleware also provides: `RequireACR("urn:iam:acr:mfa")`, a webhook verifier `iammw.VerifyWebhook(secret, r)`, a back-channel logout handler, and `iamtest.Issue(...)` for minting test tokens in unit tests without a running IAM.
+It also provides `Require(iammw.Need{Permission, Role, ACR})` (answers in the contract's order), an optional introspection mode (`Config.Introspection`), `BackchannelLogout` (the handler of a `backchannel_logout_uri`), and `VerifyWebhook(secret, r)` with a `Deduper`. Test tokens for unit tests without an IAM (`iamtest.Issue(...)`) are a separate ticket (123ru7v3cja).
 
 ## 4. Other stacks (recipes)
 

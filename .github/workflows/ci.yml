@@ -51,9 +51,17 @@ jobs:
           go mod tidy
           # --porcelain also catches a newly created, untracked go.sum.
           test -z "$(git status --porcelain -- go.mod go.sum | tee /dev/stderr)"
+      - name: go mod tidy is clean (SDK module)
+        run: |
+          cd sdk/go && go mod tidy
+          test -z "$(git status --porcelain -- sdk/go/go.mod sdk/go/go.sum | tee /dev/stderr)"
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          working-directory: sdk/go
 
   test:
     runs-on: ubuntu-latest
@@ -96,6 +104,9 @@ jobs:
         run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
       - name: Coverage summary
         run: go tool cover -func=coverage.out | tail -1
+      # sdk/go is a module of its own: ./... above does not reach it.
+      - name: SDK tests (race detector, shared contract vectors)
+        run: cd sdk/go && go test -race -coverprofile=coverage.out -covermode=atomic ./... && go tool cover -func=coverage.out | tail -1
 
   security:
     runs-on: ubuntu-latest
@@ -110,6 +121,11 @@ jobs:
         run: go run github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} -quiet -exclude-generated ./...
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} ./...
+      - name: gosec and govulncheck (SDK module)
+        run: |
+          cd sdk/go
+          go run github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION} -quiet ./...
+          go run golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} ./...
       - name: Trivy (repository config and secrets)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:

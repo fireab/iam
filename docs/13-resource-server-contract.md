@@ -79,7 +79,7 @@ Authorization (§5) comes after all of these.
 - Read `{issuer}/.well-known/openid-configuration`; its `issuer` MUST equal the configured issuer; take `jwks_uri` from it. Over HTTPS (plain HTTP only for `localhost` in development).
 - Cache the JWKS. The IAM sends `Cache-Control: public, max-age=300`; a verifier SHOULD honour it, within 1 minute to 1 hour.
 - On an unknown `kid`, refetch, **at most once per minute** (concurrent requests share one fetch), then decide. Never refetch per request: a stream of garbage `kid`s must not become a stream of requests to the IAM.
-- If a refetch fails, keep using the keys already held. Never accept a token for a key the verifier has never obtained. At start-up with no keys, reject every token (fail closed) and retry.
+- If a refetch fails, keep using the keys already held. Never accept a token for a key the verifier has never obtained. With no keys at all (the IAM was unreachable at start-up), do not accept any token and retry (every 5 s at most); answer `503` with `Retry-After`, not `401`, because the token is not at fault.
 - Keys rotate on a schedule (90 days by policy, docs/08 §3) and are announced before use, so a verifier that follows the rules above needs no action. The IAM issues ES256 only today; RS256 stays in the allow-list for a future key type, with its vectors added then.
 
 ### 3.2 Principal
@@ -95,6 +95,7 @@ After step 9 a verifier exposes to the application the **Principal**, the authen
 | Valid token, wrong Tenant (§4) | 403 | `Bearer realm="…", error="insufficient_scope"` |
 | Valid token, missing Permission or Role (§5) | 403 | `Bearer realm="…", error="insufficient_scope"` |
 | Valid token, assurance too low (§5.3) | 401 | `Bearer realm="…", error="insufficient_user_authentication", acr_values="…"` (RFC 9470) |
+| The check could not be made: no keys yet, or introspection failed (§3.1, §6) | 503 | none; `Retry-After` |
 
 `error_description` is optional and SHOULD be generic ("token expired" is fine; never echo the token or say which claim of which tenant). Responses MUST NOT reveal whether a Tenant or object exists.
 
@@ -146,7 +147,7 @@ An application that registered a `backchannel_logout_uri` receives `POST` with `
 1. Verify the token: signature (as §3.1), `typ` = `logout+jwt`, `iss`, `aud` contains its `client_id`, `iat` not later than now + 60 s, `exp` not passed (+ 60 s), a `jti`.
 2. Require `events` to contain the key `http://schemas.openid.net/event/backchannel-logout`, and require **no** `nonce`.
 3. Require `sid` (the IAM sends both `sid` and `sub`). End every local session that holds that `sid`.
-4. Remember the `jti` until its `exp` and refuse a second use.
+4. Remember the `jti` until its `exp`. A repeated `jti` changes nothing and is answered like the first time (`200`): the IAM only repeats a delivery when it did not see the answer.
 5. Answer `200` (or `204`) with `Cache-Control: no-store` once the sessions are ended (also when there was nothing to end); `400` for an invalid token. The IAM retries **every** non-2xx answer, `400` included, for 24 hours, so the handler MUST be idempotent, and a `400` only helps the sender's logs.
 
 The endpoint takes no cookies and no CSRF token: its authority is the signature.
@@ -179,4 +180,4 @@ The contract has a version, `MAJOR.MINOR`, written at the top and in the vectors
 
 ## Changelog
 
-- **1.0** (2026-12-30): first version, written from the tokens M1–M5 issue; changed in place during review until sign-off.
+- **1.0** (2026-12-30): first version, written from the tokens M1–M5 issue; changed in place until sign-off: `503` when a check cannot be made (found while building `sdk/go/iammw`), a repeated logout `jti` answered `200`.
