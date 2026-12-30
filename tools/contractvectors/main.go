@@ -90,7 +90,8 @@ type Require struct {
 type Expect struct {
 	Result    string     `json:"result"`
 	Status    int        `json:"status,omitempty"`
-	Error     *string    `json:"error,omitempty"` // the WWW-Authenticate error; null: none
+	Error     *string    `json:"error,omitempty"`      // the WWW-Authenticate error; null: none
+	ACRValues string     `json:"acr_values,omitempty"` // the acr_values attribute of WWW-Authenticate (RFC 9470)
 	Principal *Principal `json:"principal,omitempty"`
 }
 
@@ -365,6 +366,14 @@ func build() Vectors {
 		hd["jwk"] = jwk("vec-key-1", k.outsider)
 		invalid("header_embedded_jwk", "A jwk header carrying a key: never used, the token is rejected.", compact(hd, c, func(in string) []byte { return ecdsaRaw(k.outsider, in) }))
 		hd = hdr("ES256", "at+jwt", "vec-key-1")
+		hd["x5u"] = "https://evil.example.test/cert.pem"
+		invalid("header_x5u", "An x5u header: a certificate URL named by the token is never used. (Valid signature, right key.)", compact(hd, c, func(in string) []byte { return ecdsaRaw(k.k1, in) }))
+		hd = hdr("ES256", "at+jwt", "vec-key-1")
+		hd["x5c"] = []string{"MIIBdummycertificatebase64"}
+		invalid("header_x5c", "An x5c header carrying a certificate chain: never used. (Valid signature, right key.)", compact(hd, c, func(in string) []byte { return ecdsaRaw(k.k1, in) }))
+		invalid("typ_uppercase", "typ 'AT+JWT': the comparison is exact and lowercase.", k.es256("vec-key-1", k.k1, "AT+JWT", c))
+		invalid("typ_application_at_jwt", "typ 'application/at+jwt', allowed by RFC 9068 but never issued here: rejected.", k.es256("vec-key-1", k.k1, "application/at+jwt", c))
+		hd = hdr("ES256", "at+jwt", "vec-key-1")
 		hd["crit"] = []string{"exp-ext"}
 		hd["exp-ext"] = true
 		invalid("header_crit_unknown", "A crit header naming an extension the verifier does not understand.", compact(hd, c, func(in string) []byte { return ecdsaRaw(k.k1, in) }))
@@ -383,7 +392,6 @@ func build() Vectors {
 	invalid("two_parts", "Two parts only.", strings.Join(strings.Split(valid, ".")[:2], "."))
 	invalid("four_parts", "Four parts.", valid+".extra")
 	invalid("jwe_shaped", "Five parts, as a JWE: only JWS compact serialization is accepted.", "a.b.c.d.e")
-	invalid("empty_token", "An empty bearer token.", "")
 	invalid("missing_sub", "No sub.", mod(func(c map[string]any) { delete(c, "sub") }))
 	invalid("empty_sub", "An empty sub.", mod(func(c map[string]any) { c["sub"] = "" }))
 
@@ -420,6 +428,7 @@ func build() Vectors {
 		c = accessClaims()
 		delete(c, "permissions")
 		delete(c, "roles")
+		c["scope"] = "openid"
 		forbid("permission_required_no_claims", "The endpoint requires a Permission; the token has no permissions claim (no roles scope).", c, &Require{Permission: "inventory:read"})
 		c = accessClaims()
 		c["permissions"] = "inventory:write"
@@ -430,7 +439,17 @@ func build() Vectors {
 		c := accessClaims()
 		add(Case{Name: "acr_too_low", Description: "The endpoint requires urn:iam:acr:mfa; the token is a password login. 401 insufficient_user_authentication with the needed acr_values (RFC 9470).",
 			Token: k.es256("vec-key-1", k.k1, "at+jwt", c), Require: &Require{ACR: acrMFA},
-			Expect: Expect{Result: "reject", Status: 401, Error: str("insufficient_user_authentication")}})
+			Expect: Expect{Result: "reject", Status: 401, Error: str("insufficient_user_authentication"), ACRValues: acrMFA}})
+	}
+	// The stages answer in a fixed order: Tenant before Permission before assurance.
+	{
+		c := accessClaims()
+		c["tenant_id"] = tenantB
+		add(Case{Name: "order_tenant_before_assurance", Description: "Foreign Tenant and too low an assurance at once: the Tenant is decided first, 403.",
+			Token: k.es256("vec-key-1", k.k1, "at+jwt", c), Require: &Require{ACR: acrMFA}, Expect: Expect{Result: "reject", Status: 403, Error: str("insufficient_scope")}})
+		c = accessClaims()
+		add(Case{Name: "order_permission_before_assurance", Description: "A missing Permission and too low an assurance at once: the Permission is decided first, 403 (a Step-up would not help).",
+			Token: k.es256("vec-key-1", k.k1, "at+jwt", c), Require: &Require{Permission: "inventory:admin", ACR: acrMFA}, Expect: Expect{Result: "reject", Status: 403, Error: str("insufficient_scope")}})
 	}
 
 	// --- rejected: transport -------------------------------------------------

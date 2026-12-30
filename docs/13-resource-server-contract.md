@@ -1,12 +1,12 @@
 # 13: Resource-Server Contract
 
-**Version 1.0** (2026-12-30). Normative. The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
+**Version 1.0** (2026-12-30), awaiting sign-off (see Status). Normative once signed off. The words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
 This is the one contract every API that accepts tokens from the IAM follows. The Go middleware (`sdk/go/iammw`), the recipes for other stacks and the `iam-conformance` CLI are all built to it, and all of them are tested with the same [test vectors](../sdk/testvectors/v1/README.md). [10: Integration Guide](10-integration-guide.md) says how to use it; this document says what it requires.
 
 **Why it is strict.** One issuer serves every Tenant (ADR 0003), so the IAM cannot keep Tenants apart on its own: the `tenant_id` in the token only protects data if every service checks it. A service that skips that one check leaks across Tenants however secure the IAM is (docs/08 §7).
 
-Status: written from what the IAM issues after M1–M5 (the token matrix, `internal/web/token_matrix_test.go`, asserts every claim below). Sign-off by the IAM team and one consuming team is still needed before the first pilot (123ru7v3cj8); until then the version stays 1.0-draft in the test vectors.
+**Status.** Written from what the IAM issues after M1–M5: the token matrix (`internal/web/token_matrix_test.go`) asserts every claim below, and the Go middleware's integration test (123ru7v3cj9) runs a token issued by the real IAM through the rules. Still open before the first pilot: sign-off by the IAM team and one consuming team, and a check against a real token from staging once staging exists. Until then the contract is 1.0 in content but not yet final: a change found in review is made in place and listed in the changelog, without a new version number.
 
 ## 1. Who must follow it
 
@@ -23,7 +23,7 @@ A JWT in compact form (three parts), signed with ES256, `typ: at+jwt` (RFC 9068)
 | Field | Rule |
 |---|---|
 | `alg` | `ES256` today. The contract allows `ES256` and `RS256`; nothing else. |
-| `typ` | `at+jwt`. Any other value, including `JWT` (an ID token) or none, is rejected. |
+| `typ` | `at+jwt`, compared exactly and in lowercase. Any other value is rejected: `JWT` (an ID token), none, `AT+JWT`, and the longer `application/at+jwt` that RFC 9068 allows, which the IAM never issues. |
 | `kid` | Required. Names the key in the JWKS. |
 
 ### 2.2 Claims
@@ -39,7 +39,7 @@ A JWT in compact form (three parts), signed with ES256, `typ: at+jwt` (RFC 9068)
 | `jti` | string | always | Unique token ID. For logs and audit, never as a secret. |
 | `scope` | string | always | Space-separated scopes in effect. Not the same as roles. |
 | `tenant_id` | string | **always** | The Active Tenant: `ten_<uuid>`, lowercase. **Mandatory.** See §4. |
-| `sid` | string | user tokens | The IAM Session. Used for back-channel logout (§8). |
+| `sid` | string | user tokens | The IAM Session, a bare UUID (no prefix). Used for back-channel logout (§8). |
 | `acr` | string | user tokens | Assurance reached: `urn:iam:acr:pwd` < `urn:iam:acr:mfa` < `urn:iam:acr:phr`. |
 | `amr` | array | user tokens | Methods used (RFC 8176): `pwd`, `otp`, `sms`, `hwk`, `swk`, `rc`. |
 | `auth_time` | number | user tokens | When the user last authenticated. |
@@ -54,12 +54,12 @@ A verifier MUST ignore claims it does not know.
 ### 2.3 Tokens a resource server never accepts
 
 - **ID tokens** (`typ: JWT`, `aud` = a `client_id`, no `scope`): rejected by the `typ` check. Never send an ID token to an API.
-- **Service Client tokens** (`client_credentials`): `aud` is the issuer, for the Management API only. A resource server's audience is never the issuer, so the audience check rejects them.
+- **Service Client tokens** (`client_credentials`): `sub` and `client_id` are the Client's own `client_id` (never `acc_…`), `aud` is the issuer, for the Management API only. A resource server's audience is never the issuer, so the audience check rejects them.
 - **Logout tokens** (`typ: logout+jwt`) and **refresh tokens** (opaque): not access tokens.
 
 ## 3. Verifying a token
 
-A request is authenticated only if **every** step succeeds. The order is free; the outcome is not. Any failure is `401` with `WWW-Authenticate: Bearer error="invalid_token"` (§3.3), except where a step says otherwise.
+A request is authenticated only if **every** step 1–9 succeeds; the order within them is free. Any failure is `401` with `WWW-Authenticate: Bearer error="invalid_token"` (§3.3), except where a step says otherwise. Across the stages the order is fixed, so two implementations give the same answer to a request that fails twice: **authentication (401) first, then the Tenant (403), then Permission and Role (403), then assurance (401)**.
 
 1. **Find the token.** Only `Authorization: Bearer <token>`. The scheme name is case-insensitive (RFC 7235). Not in the query string, not in the body, not in a cookie. No header, or another scheme: `401` with `WWW-Authenticate: Bearer` and **no** `error` (RFC 6750 §3.1).
 2. **Parse.** Exactly three dot-separated base64url parts (JWS compact serialization). A JWE (five parts), JSON serialization or anything else is rejected. SHOULD refuse tokens over 8 KiB.
@@ -80,11 +80,11 @@ Authorization (§5) comes after all of these.
 - Cache the JWKS. The IAM sends `Cache-Control: public, max-age=300`; a verifier SHOULD honour it, within 1 minute to 1 hour.
 - On an unknown `kid`, refetch, **at most once per minute** (concurrent requests share one fetch), then decide. Never refetch per request: a stream of garbage `kid`s must not become a stream of requests to the IAM.
 - If a refetch fails, keep using the keys already held. Never accept a token for a key the verifier has never obtained. At start-up with no keys, reject every token (fail closed) and retry.
-- Keys rotate every 90 days and are announced before use, so a verifier that follows the rules above needs no action.
+- Keys rotate on a schedule (90 days by policy, docs/08 §3) and are announced before use, so a verifier that follows the rules above needs no action. The IAM issues ES256 only today; RS256 stays in the allow-list for a future key type, with its vectors added then.
 
 ### 3.2 Principal
 
-After step 9 a verifier exposes to the application: `AccountID` (`sub`), `TenantID`, `ClientID`, `Roles`, `Permissions`, `AMR`, `ACR`, `SessionID`, `Scopes`, `TokenID` (`jti`) and the expiry. It never exposes or stores the raw token for any other use.
+After step 9 a verifier exposes to the application the **Principal**, the authenticated caller: `account_id` (`sub`), `tenant_id`, `client_id`, `roles`, `permissions` (both `[]` when absent), `amr`, `acr`, `session_id` (`sid`), the scopes, the token ID (`jti`) and the expiry (names as in the test vectors; a language uses its own casing). It never exposes or stores the raw token for any other use.
 
 ### 3.3 Errors (RFC 6750)
 
@@ -111,7 +111,7 @@ After step 9 a verifier exposes to the application: `AccountID` (`sub`), `Tenant
 
 1. **Permissions first.** An endpoint requires a named Permission (`inventory:write`). It is granted only if `permissions` contains that exact string: case-sensitive, no wildcards, no prefixes. An absent `permissions` claim means none.
 2. **Roles** (`roles`) MAY be used where a coarse check is enough (`admin`). Same exact-match rule. Roles belong to this audience's Client only.
-3. **Assurance.** An endpoint that needs a stronger login checks `acr` against the order `pwd` < `mfa` < `phr`, and answers `401 insufficient_user_authentication` with the needed `acr_values` so the Client can send the user through a Step-up.
+3. **Assurance.** An endpoint that needs a stronger login checks `acr` against the order `pwd` < `mfa` < `phr`, **after** the Permission and Role checks (a user who lacks the Permission gains nothing from a Step-up), and answers `401 insufficient_user_authentication` with the needed `acr_values` so the Client can send the user through a Step-up.
 4. A token has the `roles` scope only if its Client asked for it. A service that authorizes with `permissions` MUST register its Client with the `roles` scope; a token without the claims grants nothing.
 5. `permissions` and `roles` are read when the token is issued or refreshed. A change reaches a service within one access-token lifetime (at most 15 minutes), or at once with introspection (§6).
 6. Authorization is decided by the service on every request. The IAM does not call the service and the service does not cache decisions beyond the token's lifetime.
@@ -120,8 +120,8 @@ After step 9 a verifier exposes to the application: `AccountID` (`sub`), `Tenant
 
 An access token stays valid until `exp` even after logout or revocation. A service that needs cut-off in seconds registers a confidential Client with `introspection_enabled` and, **in addition to** §3, asks the IAM about each token:
 
-- `POST` to `introspection_endpoint` (in discovery), form-encoded `token=<access token>`, authenticated as that Client (`private_key_jwt` preferred; `client_secret_basic` or `client_secret_post` allowed).
-- Accept the request only if the answer is `200` with `"active": true`. Anything else is a refusal: `"active": false` is `401 invalid_token`; a network error, timeout, `5xx` or unparseable answer is `503` and the request is not served. **An error is never a yes.**
+- `POST` to `introspection_endpoint` (in discovery), form-encoded `token=<access token>`, authenticated as that Client with the one method it is registered with, as at the token endpoint (docs/03 §4; `private_key_jwt` preferred).
+- Accept the request only if the answer is `200` with `"active": true`. `"active": false` is `401 invalid_token`. **Anything else is a failure of the check, answered `503`, and the request is not served:** a network error, timeout, `429`, `5xx`, an unparseable answer, and also `400`, `401 invalid_client` or `403 unauthorized_client`, which mean the service's own registration is wrong (alert on them). **An error is never a yes.**
 - Re-check `aud`, `iss` and `tenant_id` in the answer as in §3 and §4. With the `roles` scope the answer also carries the Member's **current** `roles` and `permissions`; use them instead of the token's.
 - Do not cache the answer. The IAM does not cache it either.
 - Use a short timeout (SHOULD be 2 s) and keep the call off the hot path of requests that do not need it.
@@ -137,7 +137,7 @@ An access token stays valid until `exp` even after logout or revocation. A servi
 
 ### 8.1 ID token
 
-An application that receives an ID token (authorization code flow) verifies it as an OpenID Connect client (OIDC Core §3.1.3.7): signature as in §3.1 and §3 steps 2–5 with `typ` `JWT`; `iss`; `aud` contains its own `client_id` (and `azp`, if present, equals it); `exp` with at most 60 s skew; `nonce` equals the one it sent; `at_hash` if present matches the access token; **and `tenant_id`** is present, well formed and, if the application serves one Tenant, equals it. An application MUST NOT use an ID token as an access token.
+An application that receives an ID token (authorization code flow) verifies it as an OpenID Connect client (OIDC Core §3.1.3.7): signature as in §3.1 and §3 steps 2–5 with `typ` `JWT`; `iss`; `aud` contains its own `client_id` (and `azp`, if present, equals it); `exp` with at most 60 s skew; `nonce` equals the one it sent; `at_hash` if present matches the access token; **and `tenant_id`** is present, well formed and, if the application serves one Tenant, equals it. An application MUST NOT use an ID token as an access token. The ID token also carries `tenant`, the Tenant's slug: for display only, never for authorization (slugs can be renamed; `tenant_id` cannot).
 
 ### 8.2 Back-channel logout
 
@@ -147,7 +147,7 @@ An application that registered a `backchannel_logout_uri` receives `POST` with `
 2. Require `events` to contain the key `http://schemas.openid.net/event/backchannel-logout`, and require **no** `nonce`.
 3. Require `sid` (the IAM sends both `sid` and `sub`). End every local session that holds that `sid`.
 4. Remember the `jti` until its `exp` and refuse a second use.
-5. Answer `200` (or `204`) with `Cache-Control: no-store` once the sessions are ended (also when there was nothing to end); `400` for an invalid token. The IAM retries any other answer for 24 hours, so the handler MUST be idempotent.
+5. Answer `200` (or `204`) with `Cache-Control: no-store` once the sessions are ended (also when there was nothing to end); `400` for an invalid token. The IAM retries **every** non-2xx answer, `400` included, for 24 hours, so the handler MUST be idempotent, and a `400` only helps the sender's logs.
 
 The endpoint takes no cookies and no CSRF token: its authority is the signature.
 
@@ -155,14 +155,16 @@ The endpoint takes no cookies and no CSRF token: its authority is the signature.
 
 1. Read the **raw** body bytes before any parsing. Verify `X-IAM-Signature`, which is `v1=` plus hex of `HMAC_SHA256(secret, X-IAM-Timestamp + "." + raw_body)`, with a constant-time comparison. The secret is the whole text shown at registration, `whsec_` included. A signature with another version prefix is not accepted.
 2. Reject a `X-IAM-Timestamp` more than 5 minutes from the receiver's clock, in either direction.
-3. Deduplicate on `X-IAM-Event-Id`. Delivery is at least once, and a failed delivery can be replayed for 24 hours after its retries, so keep seen IDs for at least 48 hours.
-4. Answer `2xx` within 10 seconds and process asynchronously. A redirect is a failure. Events can arrive out of order: use the `occurred_at` and the object's own version, not arrival order.
+3. Deduplicate on `X-IAM-Event-Id`. Delivery is at least once: retries run up to 24 hours and a failed delivery can be replayed for another 24 hours, so keep seen IDs for at least 72 hours.
+4. Answer `2xx` within 10 seconds and process asynchronously. A redirect is a failure. Events can arrive out of order: order them by `occurred_at`, and read current state through the Management API when it matters, not from the order of arrival.
 5. One secret belongs to one endpoint and so to one Tenant. A receiver that serves several Tenants gives each its own URL and picks the secret by URL, not by anything in the body. The body's `tenant_id` is then compared with that URL's Tenant.
 6. Treat the body as data. It carries IDs and what changed, never personal data; fetch details through the Management API with a token of your own.
 
 ## 10. Test vectors
 
-`sdk/testvectors/v1/vectors.json` holds a fixed set of good and bad tokens, the public JWKS they verify with, a fixed verifier clock and the expected result of each. Its format and use are in [its README](../sdk/testvectors/v1/README.md). It covers every negative case this contract names: wrong `iss`, wrong or missing `aud`, expired, not yet valid, `alg: none`, HS256 signed with the public key, an RS256 header on an EC key, unknown or missing `kid`, bad signature, tampered payload, ID-token `typ`, Service Client token, missing, malformed and foreign `tenant_id`, missing Permission, Role and assurance, and a wrong or missing Authorization header.
+`sdk/testvectors/v1/vectors.json` holds a fixed set of good and bad tokens, the public JWKS they verify with, a fixed verifier clock and the expected result of each. Its format and use are in [its README](../sdk/testvectors/v1/README.md). It covers the token and authorization rules of §2–§5 for the key type the IAM issues (ES256): wrong `iss`, wrong or missing `aud`, expired, not yet valid, `alg: none`, HS256 signed with the public key, an RS256 header on an EC key, unknown or missing `kid`, bad signature, tampered payload, `jku`, `jwk`, `x5u`, `x5c` and `crit` headers, ID-token and wrong-case `typ`, Service Client token, missing, malformed and foreign `tenant_id`, missing Permission, Role and assurance, the order in which the stages answer, and a wrong or missing Authorization header.
+
+The vectors test §2–§5: what a verifier does with one token and one request. They do not test what needs a network, a moving clock or a different key type: JWKS caching and the once-a-minute refetch (§3.1), introspection (§6), RS256 and RSA key sizes, the 8 KiB size advice, and the receivers of §8 and §9. The Go middleware and the conformance CLI test those with their own fixtures; a recipe does the same in its own tests.
 
 **To claim conformance with this contract, an implementation passes every case.** The Go middleware, each recipe and the `iam-conformance` CLI run them in their own CI. The vectors are generated by `tools/contractvectors` (`make vectors`); the committed file is the reference.
 
@@ -177,4 +179,4 @@ The contract has a version, `MAJOR.MINOR`, written at the top and in the vectors
 
 ## Changelog
 
-- **1.0** (2026-12-30): first frozen version, written from the tokens M1–M5 issue.
+- **1.0** (2026-12-30): first version, written from the tokens M1–M5 issue; changed in place during review until sign-off.

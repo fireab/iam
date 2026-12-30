@@ -2,7 +2,13 @@ package main
 
 import (
 	"crypto/ecdsa"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"slices"
 	"strings"
@@ -12,20 +18,64 @@ import (
 )
 
 // structural cases are not tokens a signature check can say anything about.
-// header_crit_unknown is one too: go-jose itself refuses a token with a crit
-// header it does not understand, before any signature check; the token is
-// signed correctly by construction.
 var structural = []string{
-	"not_a_jwt", "two_parts", "four_parts", "jwe_shaped", "empty_token",
-	"no_authorization_header", "basic_scheme", "bearer_without_token", "header_crit_unknown",
+	"not_a_jwt", "two_parts", "four_parts", "jwe_shaped",
+	"no_authorization_header", "basic_scheme", "bearer_without_token",
+}
+
+// rawSignatureValid are cases a JOSE library refuses before it looks at the
+// signature (an unsupported alg, an unknown crit header), so they are checked
+// by hand: the signature over "header.payload" is a genuine ES256 signature
+// of a published key, and the token is rejected for its header alone.
+var rawSignatureValid = []string{
+	"alg_none_with_signature_part", "alg_rs256_on_ec_key", "alg_es384", "header_jku", "header_crit_unknown", "header_x5u", "header_x5c",
 }
 
 // brokenSignature are the cases whose point is that the signature does not
-// verify under the published key of their kid (or that the algorithm is not
-// a signature algorithm we accept).
+// verify under the published key of their kid.
 var brokenSignature = []string{
-	"bad_signature", "wrong_key_for_kid", "tampered_payload", "alg_none", "alg_none_with_signature_part",
-	"alg_none_uppercase", "alg_hs256_public_key_as_secret", "alg_rs256_on_ec_key", "alg_es384", "header_embedded_jwk",
+	"bad_signature", "wrong_key_for_kid", "tampered_payload", "alg_none", "alg_none_uppercase", "header_embedded_jwk",
+}
+
+// rawES256 reports whether the token's third part is a valid ES256 signature
+// of its first two parts under pub, whatever the header says.
+func rawES256(token string, pub *ecdsa.PublicKey) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(sig) != 64 {
+		return false
+	}
+	h := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	return ecdsa.Verify(pub, h[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:]))
+}
+
+func rawVerifiesWithAny(token string, keys map[string]*ecdsa.PublicKey) bool {
+	for _, pub := range keys {
+		if rawES256(token, pub) {
+			return true
+		}
+	}
+	return false
+}
+
+// hmacWithPublicKey reports whether the token is an HS256 token whose HMAC
+// key is the PEM of the published key (the algorithm-confusion attack).
+func hmacWithPublicKey(t *testing.T, token string, pub *ecdsa.PublicKey) bool {
+	t.Helper()
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	m := hmac.New(sha256.New, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	m.Write([]byte(parts[0] + "." + parts[1]))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil)) == parts[2]
 }
 
 func publicKeys(t *testing.T, jwks map[string]any) map[string]*ecdsa.PublicKey {
@@ -41,7 +91,7 @@ func publicKeys(t *testing.T, jwks map[string]any) map[string]*ecdsa.PublicKey {
 	out := map[string]*ecdsa.PublicKey{}
 	for _, k := range set.Keys {
 		pub, ok := k.Key.(*ecdsa.PublicKey)
-		if !ok || k.IsPublic() == false {
+		if !ok || !k.IsPublic() {
 			t.Fatalf("key %s is not a public EC key", k.KeyID)
 		}
 		out[k.KeyID] = pub
@@ -110,6 +160,14 @@ func checkVectors(t *testing.T, v Vectors) {
 		}
 		switch {
 		case slices.Contains(structural, c.Name):
+		case slices.Contains(rawSignatureValid, c.Name):
+			if !rawVerifiesWithAny(c.Token, keys) {
+				t.Errorf("%s: meant to carry a genuine ES256 signature of a published key, but does not", c.Name)
+			}
+		case c.Name == "alg_hs256_public_key_as_secret":
+			if !hmacWithPublicKey(t, c.Token, keys["vec-key-1"]) {
+				t.Errorf("%s: its HMAC is not keyed with the public key", c.Name)
+			}
 		case slices.Contains(brokenSignature, c.Name):
 			if verifies(c.Token, kidOf(c.Token), keys) {
 				t.Errorf("%s: its signature must not verify, but does", c.Name)
@@ -123,6 +181,12 @@ func checkVectors(t *testing.T, v Vectors) {
 		}
 		if c.Expect.Status == 403 && (c.Expect.Error == nil || *c.Expect.Error != "insufficient_scope") {
 			t.Errorf("%s: a 403 is insufficient_scope", c.Name)
+		}
+	}
+	// The embedded-key case is signed by a key that is not published.
+	for _, c := range v.Cases {
+		if c.Name == "header_embedded_jwk" && rawVerifiesWithAny(c.Token, keys) {
+			t.Errorf("header_embedded_jwk must be signed by an unpublished key")
 		}
 	}
 	// The cases the contract names must all be there.
