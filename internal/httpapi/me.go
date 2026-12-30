@@ -338,8 +338,8 @@ func myConsent(c account.Consent) apigen.MyConsent {
 		GrantedAt: c.GrantedAt.UTC(),
 	}
 	out.Client.Id, out.Client.ClientId, out.Client.Name = "cli_"+c.Key.ClientID.String(), c.Key.ClientRef, c.ClientName
-	for i, name := range c.Scopes {
-		out.Scopes[i] = apigen.ConsentScope{Name: name, Description: nullableText(c.Descriptions[name])}
+	for i, sc := range c.Scopes {
+		out.Scopes[i] = apigen.ConsentScope{Name: sc.Name, Description: nullableText(sc.Description)}
 	}
 	return out
 }

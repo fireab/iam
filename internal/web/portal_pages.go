@@ -358,8 +358,8 @@ func (l *Login) showConsents(v portalView, errID string) {
 	for i, c := range all {
 		rows[i] = consentRow{Client: c.ClientName, Tenant: c.TenantName, ClientID: c.Key.ClientID, TenantID: c.Key.TenantID,
 			Since: msg(v.lc, "account.consents.since", map[string]string{"Date": c.GrantedAt.UTC().Format(portalTime)})}
-		for _, name := range c.Scopes {
-			rows[i].Scopes = append(rows[i].Scopes, scopeText(v.lc, oidcprovider.ConsentScope{Name: name, Description: c.Descriptions[name]}))
+		for _, sc := range c.Scopes {
+			rows[i].Scopes = append(rows[i].Scopes, scopeText(v.lc, oidcprovider.ConsentScope(sc)))
 		}
 	}
 	l.section(v, sectionConsents, errID, false, rows)

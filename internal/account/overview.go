@@ -76,12 +76,15 @@ func (s *Service) Leave(ctx context.Context, c Caller, id uuid.UUID) error {
 	})
 }
 
-// Consent is one the caller gave, with the descriptions of those of its scopes
-// that are Permissions and have one (scope → text).
+// Consent is one the caller gave, with its scopes described.
 type Consent struct {
 	session.Consent
-	Descriptions map[string]string
+	Scopes []ConsentScope
 }
+
+// ConsentScope is one scope of a Consent. Description is a Permission's, as
+// the Client's owner wrote it; empty without one and for the IAM's own scopes.
+type ConsentScope struct{ Name, Description string }
 
 // Consents lists what the caller agreed that Third-party Clients may have.
 func (s *Service) Consents(ctx context.Context, c Caller) ([]Consent, error) {
@@ -97,7 +100,10 @@ func (s *Service) Consents(ctx context.Context, c Caller) ([]Consent, error) {
 			if err != nil {
 				return err
 			}
-			out[i] = Consent{Consent: one, Descriptions: described}
+			out[i] = Consent{Consent: one, Scopes: make([]ConsentScope, len(one.Scopes))}
+			for j, name := range one.Scopes {
+				out[i].Scopes[j] = ConsentScope{Name: name, Description: described[name]}
+			}
 		}
 		return nil
 	})

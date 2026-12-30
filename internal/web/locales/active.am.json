@@ -199,7 +199,7 @@
   "account.consents.intro": "እነዚህ መተግበሪያዎች በአንድ ድርጅት ውስጥ ያለዎትን መለያ እንዲጠቀሙ ፈቅደዋል።",
   "account.consents.since": "ለመጨረሻ ጊዜ የተፈቀደው {{.Date}}",
   "account.consents.withdraw": "ፈቃዱን አንሳ",
-  "account.consents.withdraw_hint": "መተግበሪያው በዚህ ድርጅት ካለው መለያዎ በሁሉም መሣሪያዎች ላይ ይወጣል። በሚቀጥለው ጊዜ ወደ መተግበሪያው ሲገቡ እንደገና ፈቃድ መጠየቅ አለበት።",
+  "account.consents.withdraw_hint": "መተግበሪያው በዚህ ድርጅት ያለውን የመለያዎን መዳረሻ በሁሉም መሣሪያዎች ላይ ያጣል። ይህ ጥቂት ደቂቃዎች ሊወስድ ይችላል። በሚቀጥለው ጊዜ ወደ መተግበሪያው ሲገቡ እንደገና ፈቃድ መጠየቅ አለበት።",
   "account.activity.intro": "በመለያዎ ላይ የተከናወነው። የማያውቁት ነገር ካለ የይለፍ ቃልዎን ይቀይሩ።",
   "account.activity.failed": "አልተሳካም",
   "account.activity.by_other": "በአስተዳዳሪ ወይም በስርዓቱ",

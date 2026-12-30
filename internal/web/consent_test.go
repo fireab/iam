@@ -366,10 +366,18 @@ func (b *browser) agree(t *testing.T, tenant, scope string) tokenResponse {
 	return tr
 }
 
-// withdrawn checks that the Consent in the Login Tenant is gone, audited and
-// its Grant ended, and that the one in Beta works on.
-func (ce chooserEnv) withdrawn(t *testing.T, b *browser, login, beta tokenResponse) {
+// withdrawn checks that withdrawing the Consent in the Login Tenant was
+// audited and ended its Grants, want of them, and that the one in Beta works
+// on.
+func (ce chooserEnv) withdrawn(t *testing.T, b *browser, want int, login, beta tokenResponse) {
 	t.Helper()
+	const grants = `SELECT count(*) FROM grants WHERE account_id = $1 AND tenant_id = $2 AND status = `
+	if n := ce.count(t, grants+`'revoked' AND revoked_reason = 'consent_withdrawn'`, ce.acct.ID, ce.login.ID); n != want {
+		t.Errorf("%d Grants revoked, want %d", n, want)
+	}
+	if n := ce.count(t, grants+`'active'`, ce.acct.ID, ce.login.ID); n != 0 {
+		t.Errorf("%d Grants still active", n)
+	}
 	if r := b.refresh(t, login.RefreshToken); r.Error != "invalid_grant" {
 		t.Errorf("refresh after withdrawal = %+v", r)
 	}
@@ -388,6 +396,14 @@ func TestMyConsents(t *testing.T) {
 	ce.exec(t, `INSERT INTO permissions (id, client_id, name, description) VALUES ($1, $2, 'inventory:read', 'See stock levels')`, uuid.New(), client)
 	m, b := ce.meAPI(t), ce.browser(t)
 	login, beta := b.agree(t, "login", "openid offline_access inventory:read"), b.agree(t, "beta", "openid offline_access")
+	// The same Client on another device, and a Consent of someone else.
+	second := ce.browser(t)
+	_, loc := second.enterAt(t, url.Values{"tenant": {"login"}, "scope": {"openid"}})
+	if r := second.exchange(t, second.codeAt(t, loc)); r.status != http.StatusOK {
+		t.Fatalf("token on the second device = %+v", r)
+	}
+	stranger := ce.newAccount(t, "stranger@example.com")
+	ce.exec(t, `INSERT INTO consents (account_id, client_id, tenant_id, scopes) VALUES ($1, $2, $3, '{openid}')`, stranger, client, ce.login.ID)
 
 	type consent struct {
 		Client struct {
@@ -427,7 +443,10 @@ func TestMyConsents(t *testing.T) {
 	if len(list.Data) != 1 || list.Data[0].Tenant.Slug != "beta" {
 		t.Errorf("after withdrawing: %+v", list)
 	}
-	ce.withdrawn(t, b, login, beta)
+	ce.withdrawn(t, b, 2, login, beta)
+	if n := ce.count(t, `SELECT count(*) FROM consents WHERE account_id = $1`, stranger); n != 1 {
+		t.Error("another Account's Consent is gone")
+	}
 
 	// A First-party Client asks for none, so there is none to withdraw.
 	ce.exec(t, `UPDATE clients SET first_party = true WHERE client_id = $1`, ce.clientID)
@@ -462,5 +481,5 @@ func TestPortalConsents(t *testing.T) {
 	if page = portal.do(t, "GET", "/account/consents", nil, nil); strings.Contains(page.body, "Login · ") || !strings.Contains(page.body, "Beta · ") {
 		t.Errorf("after withdrawing:\n%s", page.body)
 	}
-	ce.withdrawn(t, b, login, beta)
+	ce.withdrawn(t, b, 1, login, beta)
 }

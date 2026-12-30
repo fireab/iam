@@ -50,7 +50,7 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
   - a sign-in (password or passkey) at most 10 minutes old. Changing the password asks for the current one, which counts as that;
   - the second factor, passed in this IAM Session, if the Account has one. A stolen password is then not enough to remove it, or to read the Account's phone numbers: they are masked until then.
 
-  The portal shows a confirm page for what is missing, and hides the forms until then. Wrong answers there count in the same limits as at sign-in. Ending sessions, answering an Invitation and editing the name need only the session and the CSRF token.
+  The portal shows a confirm page for what is missing, and hides the forms until then. Wrong answers there count in the same limits as at sign-in. Ending sessions, answering an Invitation, withdrawing a Consent and editing the name need only the session and the CSRF token.
 - The account portal's form token is the HMAC of the `__Host-iam_csrf` cookie ‖ IAM Session (the same as `X-CSRF-Token` on `/me`); before sign-in, of the cookie ‖ a fixed value.
 - Login pages cannot be embedded in frames (clickjacking).
 

@@ -199,7 +199,7 @@
   "account.consents.intro": "You allowed these applications to use your account in an organization.",
   "account.consents.since": "last allowed {{.Date}}",
   "account.consents.withdraw": "Withdraw access",
-  "account.consents.withdraw_hint": "The application is signed out of your account in this organization, on every device. It must ask you again the next time you sign in to it.",
+  "account.consents.withdraw_hint": "The application loses its access to your account in this organization, on every device. This can take a few minutes. It must ask you again the next time you sign in to it.",
   "account.activity.intro": "What happened to your account. If you do not recognize something, change your password.",
   "account.activity.failed": "failed",
   "account.activity.by_other": "by an administrator or the system",
