@@ -21,7 +21,7 @@ DEV_REDIS_URL    ?= redis://localhost:6379/0
 DEV_SMTP_URL     ?= smtp://localhost:1025
 DEV_MAILPIT_URL  ?= http://localhost:8025
 
-.PHONY: build test race test-integration test-isolation test-token-matrix perf vet lint fmt tidy generate postman postman-env api-test migrate seed run sample-rp conformance image up down logs clean
+.PHONY: build test race test-integration test-isolation test-token-matrix perf vet lint fmt tidy generate postman postman-env api-test migrate seed run sample-rp conformance vectors image up down logs clean
 
 build: ## Build bin/iam
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/iam ./cmd/iam
@@ -103,6 +103,9 @@ sample-rp: ## Run the sample relying party on http://localhost:4000 (SAMPLE_RP_C
 
 conformance: ## Run the OpenID conformance suite (Basic OP plan) against a throwaway stack (KEEP=1 leaves it up)
 	deploy/conformance/run.sh
+
+vectors: ## Regenerate the resource-server contract test vectors (sdk/testvectors/v1)
+	go run ./tools/contractvectors
 
 up: ## Start the local stack (iam, worker, Postgres, Redis, Mailpit)
 	docker compose -f deploy/compose/dev.yml up --build -d

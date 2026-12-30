@@ -26,19 +26,19 @@ client_assertion=<JWT: iss = sub = client_id, aud = the token endpoint or the is
 
 ## 2. Resource-server contract (MUST)
 
-Every API that accepts IAM tokens must do all of the following:
+The normative contract is **[13: Resource-Server Contract](13-resource-server-contract.md)** (version 1.0). In short, every API that accepts IAM tokens must:
 
-1. **Discover and cache keys:** read `/.well-known/openid-configuration` → `jwks_uri`. Cache the JWKS. On an unknown `kid`, refetch at most once per minute.
-2. **Verify the signature** with `alg ∈ {ES256, RS256}` only. Reject `none` and HS*.
-3. **Verify claims:** `iss` = issuer exactly, `aud` contains this API's audience, `exp`/`nbf` with ≤ 60 s skew, `typ` = `at+jwt`.
-4. **Verify the Tenant:** `tenant_id` must exist and must equal the Tenant that owns the requested data. Never trust a Tenant ID from a header, path or body without checking it against the token.
-5. **Authorize** with `permissions` (preferred) or `roles` for this audience.
-6. **Optionally** call `/oauth/introspect` if this Client is configured for immediate revocation (confidential Clients, opt-in). Refuse the request unless the answer is `200` with `active: true`: an error is not a yes. Do not cache the answer.
-7. Never log tokens. Never forward a user's token to a different audience; get a token for that audience instead.
+1. **Discover and cache keys** from `/.well-known/openid-configuration` → `jwks_uri`; refetch on an unknown `kid` at most once per minute; keep the old keys if a refetch fails.
+2. **Verify the signature** with `alg ∈ {ES256, RS256}` only, a key whose type fits the `alg`, and no key taken from the token (`jku`, `jwk`, `x5u`, `x5c`). Reject `none` and HS*.
+3. **Verify the claims:** `iss` exactly, `aud` contains this API's audience (today the `client_id` it is registered under), `exp`/`nbf` with at most 60 s skew, `typ` = `at+jwt`, a non-empty `sub`.
+4. **Verify the Tenant:** `tenant_id` (`ten_<uuid>`) must exist and equal the Tenant that owns the requested data, taken from the service's own data or routing. Never trust a Tenant ID from a header, path or body without comparing it to the token. A mismatch is `403`; a foreign object is `404`.
+5. **Authorize** with `permissions` (exact match; the Client needs the `roles` scope) or `roles` for this audience; check `acr` for steps that need a stronger login.
+6. **Optionally** introspect (`/oauth/introspect`) when a Client needs immediate revocation; an error is never a yes; no cache.
+7. Never log tokens. Never forward a user's token to a different audience.
 
-Applications that keep their own login session must also:
-- verify the ID token (`iss`, `aud` = client_id, `nonce`, signature, `tenant_id`)
-- implement **back-channel logout**: verify the `logout_token` and end local sessions with that `sid`
+Applications that keep their own login session also verify the ID token (including `tenant_id`) and implement **back-channel logout**; services that receive webhooks verify the signature, the 5-minute window and dedupe on the event ID. Details, error responses (RFC 6750) and the versioning policy are in doc 13.
+
+**Test vectors.** `sdk/testvectors/v1/vectors.json` is a fixed set of good and bad tokens with the expected result of each ([README](../sdk/testvectors/v1/README.md)). Every implementation (the Go middleware, each recipe, the conformance CLI) passes all of them in its own CI; passing them is what "follows the contract" means.
 
 ## 3. Go middleware (`sdk/go/iammw`)
 
@@ -72,7 +72,7 @@ The middleware also provides: `RequireACR("urn:iam:acr:mfa")`, a webhook verifie
 | .NET | `Microsoft.AspNetCore.Authentication.JwtBearer` + a tenant check policy |
 | Mobile | AppAuth (iOS/Android) |
 
-Each recipe ships with the same test vectors as the Go middleware.
+Each recipe ships with the same test vectors as the Go middleware (`sdk/testvectors/v1`).
 
 ## 5. Conformance CLI (`iam-conformance`)
 

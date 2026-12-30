@@ -18,7 +18,8 @@ A central, multi-tenant identity and access management (IAM) platform. People an
 | 07 | [Management API](07-management-api.md) | REST API for Tenants and Platform Admins, webhooks |
 | 08 | [Security](08-security.md) | Security baseline, key management, threat model |
 | 09 | [Tech Stack & Tools](09-tech-stack.md) | Languages, libraries, infrastructure, tooling |
-| 10 | [Integration Guide](10-integration-guide.md) | How applications and APIs connect: the resource-server contract |
+| 10 | [Integration Guide](10-integration-guide.md) | How applications and APIs connect |
 | 11 | [Deployment & Operations](11-operations.md) | Docker deployment, backups, monitoring, runbooks |
 | 12 | [Delivery Plan](12-plan.md) | Milestones, order of work, open questions |
+| 13 | [Resource-Server Contract](13-resource-server-contract.md) | The normative rules every API accepting IAM tokens follows, and its test vectors |
 | ADR | [Architecture Decision Records](adr/) | Why the hard-to-reverse choices were made |
