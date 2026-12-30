@@ -10,7 +10,8 @@ func TestCacheTTL(t *testing.T) {
 		"public, max-age=300":      5 * time.Minute,
 		"max-age=5":                time.Minute, // never below a minute
 		"max-age=0":                time.Minute,
-		"max-age=999999":           time.Hour, // never above an hour
+		"max-age=999999":           time.Hour,        // never above an hour
+		"Public, Max-Age=900":      15 * time.Minute, // directive names are case-insensitive
 		"max-age=1800, public":     30 * time.Minute,
 		`max-age="600"`:            10 * time.Minute,
 		"":                         5 * time.Minute,

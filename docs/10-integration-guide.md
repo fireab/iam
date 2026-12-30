@@ -42,7 +42,7 @@ Applications that keep their own login session also verify the ID token (includi
 
 ## 3. Go middleware (`sdk/go/iammw`)
 
-A module of its own (`github.com/fireab/iam/sdk/go`, one dependency, Go 1.23), tagged `sdk/go/vX.Y.Z`. It implements the contract and passes all of its test vectors; see [sdk/go/README.md](../sdk/go/README.md) and the runnable chi service in `examples/chiapi`.
+A module of its own (`github.com/fireab/iam/sdk/go`, one dependency, Go 1.24), tagged `sdk/go/vX.Y.Z`. It implements the contract and passes all of its test vectors; see [sdk/go/README.md](../sdk/go/README.md) and the runnable chi service in `examples/chiapi`.
 
 ```go
 v, err := iammw.New(ctx, iammw.Config{

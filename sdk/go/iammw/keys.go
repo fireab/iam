@@ -89,16 +89,14 @@ func (k *keySet) lookup(ctx context.Context, kid string) (jose.JSONWebKey, *Erro
 
 	if ok {
 		if refresh {
-			go k.refreshAndWait(context.WithoutCancel(ctx)) // detached from the request; the keys held keep serving meanwhile
+			go k.refreshAndWait(context.WithoutCancel(ctx), false) // detached from the request; the keys held keep serving meanwhile
 		}
 		return key, nil
 	}
 	if k.static {
 		return jose.JSONWebKey{}, invalid(ReasonUnknownKey)
 	}
-	if k.refetchAllowed(now, empty) {
-		k.refreshAndWait(ctx)
-	}
+	k.refreshAndWait(ctx, empty) // decides for itself whether a fetch is allowed
 	k.mu.Lock()
 	key, ok = k.keys[kid]
 	empty = len(k.keys) == 0
@@ -113,18 +111,11 @@ func (k *keySet) lookup(ctx context.Context, kid string) (jose.JSONWebKey, *Erro
 	}
 }
 
-func (k *keySet) refetchAllowed(now time.Time, empty bool) bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	wait := k.cfg.MinRefetchInterval
-	if empty && retryNoKeys < wait {
-		wait = retryNoKeys
-	}
-	return k.flight != nil || now.Sub(k.lastAttempt) >= wait
-}
-
-// refreshAndWait runs one fetch, or waits for the one in progress.
-func (k *keySet) refreshAndWait(ctx context.Context) {
+// refreshAndWait runs one fetch, or waits for the one in progress, or does
+// nothing when the last attempt was too recent. The decision is made under
+// the lock, together with the claim of the flight, so a burst of callers
+// that all saw "allowed" still makes one fetch per interval.
+func (k *keySet) refreshAndWait(ctx context.Context, empty bool) {
 	k.mu.Lock()
 	if f := k.flight; f != nil {
 		k.mu.Unlock()
@@ -132,6 +123,14 @@ func (k *keySet) refreshAndWait(ctx context.Context) {
 		case <-f.done:
 		case <-ctx.Done():
 		}
+		return
+	}
+	wait := k.cfg.MinRefetchInterval
+	if empty && retryNoKeys < wait {
+		wait = retryNoKeys
+	}
+	if k.cfg.Clock().Sub(k.lastAttempt) < wait {
+		k.mu.Unlock()
 		return
 	}
 	f := &flight{done: make(chan struct{})}
@@ -184,16 +183,30 @@ func (k *keySet) fetch(ctx context.Context) error {
 		k.mu.Unlock()
 		return err
 	}
-	var set jose.JSONWebKeySet
-	if err := json.Unmarshal(body, &set); err != nil {
+	// Each key on its own: one of a type this library cannot read must not
+	// hide a newly published, usable one.
+	var raw struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
 		return fmt.Errorf("iammw: the JWKS is not valid: %w", err)
+	}
+	keys := make([]jose.JSONWebKey, 0, len(raw.Keys))
+	for _, r := range raw.Keys {
+		var key jose.JSONWebKey
+		if key.UnmarshalJSON(r) == nil {
+			keys = append(keys, key)
+		}
 	}
 	ttl := cacheTTL(header.Get("Cache-Control"))
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	// A published set without a usable key is never a reason to forget the
-	// keys held.
-	if n := k.setKeysLocked(set.Keys); n == 0 {
+	// keys held. Keys the IAM no longer publishes are dropped at once: it
+	// keeps a retired key in the set until the last token it signed has
+	// expired (docs/03 §7), and one it removes for another reason (a
+	// compromise) must stop working.
+	if n := k.setKeysLocked(keys); n == 0 {
 		return errors.New("iammw: the JWKS holds no usable signing key")
 	}
 	k.fetched, k.ttl = k.cfg.Clock(), ttl
@@ -272,7 +285,7 @@ func (k *keySet) setKeysLocked(keys []jose.JSONWebKey) int {
 // one, five minutes.
 func cacheTTL(header string) time.Duration {
 	for _, d := range strings.Split(header, ",") {
-		d = strings.TrimSpace(d)
+		d = strings.ToLower(strings.TrimSpace(d))
 		if v, ok := strings.CutPrefix(d, "max-age="); ok {
 			if secs, err := strconv.Atoi(strings.Trim(v, `"`)); err == nil {
 				return min(max(time.Duration(secs)*time.Second, minTTL), maxTTL)

@@ -17,8 +17,9 @@ import (
 // Webhook errors. A receiver answers any of them with 400 or 401 and does
 // not process the request.
 var (
-	// ErrWebhookMalformed: a header is missing or unreadable, or the body is
-	// too large.
+	// ErrWebhookMalformed: a header is missing or unreadable, the body is too
+	// large or not an envelope, or the event ID or type header differs from
+	// the signed body's.
 	ErrWebhookMalformed = errors.New("iammw: webhook request is malformed")
 	// ErrWebhookSignature: the signature does not match, or is not a v1 one.
 	ErrWebhookSignature = errors.New("iammw: webhook signature does not match")
@@ -94,6 +95,9 @@ func VerifyWebhook(secret string, r *http.Request, opts ...WebhookOption) (*Webh
 	if cfg.tolerance > defaultWebhookTolerance || cfg.tolerance <= 0 {
 		cfg.tolerance = defaultWebhookTolerance
 	}
+	if cfg.maxBody <= 0 {
+		cfg.maxBody = defaultWebhookMaxBody
+	}
 	if secret == "" {
 		return nil, ErrWebhookSignature
 	}
@@ -132,5 +136,16 @@ func VerifyWebhook(secret string, r *http.Request, opts ...WebhookOption) (*Webh
 	if d := cfg.clock().Sub(ts); d > cfg.tolerance || d < -cfg.tolerance {
 		return nil, ErrWebhookTimestamp
 	}
-	return &WebhookEvent{ID: id, Type: typ, Timestamp: ts, Body: body}, nil
+	// The ID and type headers are not signed; the body is. Whoever captured
+	// one delivery could replay it with a fresh X-IAM-Event-Id and slip past a
+	// deduplication keyed on it. So the headers must agree with the signed
+	// envelope, and the values returned are the signed ones.
+	var env struct {
+		ID   string `json:"id"`
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(body, &env) != nil || env.ID == "" || env.ID != id || env.Type != typ {
+		return nil, ErrWebhookMalformed
+	}
+	return &WebhookEvent{ID: env.ID, Type: env.Type, Timestamp: ts, Body: body}, nil
 }

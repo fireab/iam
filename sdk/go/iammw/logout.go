@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -95,6 +96,8 @@ func (v *Verifier) BackchannelLogout(cfg LogoutConfig) http.Handler {
 	if seen == nil {
 		seen = NewDeduper()
 	}
+	var mu sync.Mutex
+	running := map[string]bool{} // jti of deliveries whose End has not finished
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodPost {
@@ -123,10 +126,27 @@ func (v *Verifier) BackchannelLogout(cfg LogoutConfig) http.Handler {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		ttl := time.Until(lt.ExpiresAt) + 2*v.skew
+		ttl := lt.ExpiresAt.Sub(v.cfg.Clock()) + 2*v.skew
 		if ttl < time.Minute {
 			ttl = time.Minute
 		}
+		// A duplicate that arrives while the first delivery is still ending the
+		// sessions must not be told "done": if the first fails, the IAM would
+		// have seen a 200 and never retry. It is asked to come back.
+		mu.Lock()
+		if running[lt.TokenID] {
+			mu.Unlock()
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "in progress", http.StatusServiceUnavailable)
+			return
+		}
+		running[lt.TokenID] = true
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			delete(running, lt.TokenID)
+			mu.Unlock()
+		}()
 		if !seen.FirstSeen(lt.TokenID, ttl) {
 			w.WriteHeader(http.StatusOK) // done before: nothing to do again
 			return

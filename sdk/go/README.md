@@ -6,7 +6,7 @@ Makes an API accept the IAM's access tokens correctly, with one middleware. It i
 go get github.com/fireab/iam/sdk/go@v0.1.0
 ```
 
-The module has one dependency, [go-jose v4](https://github.com/go-jose/go-jose). It needs Go 1.23. (Until the repository is hosted, `replace github.com/fireab/iam/sdk/go => <path>/sdk/go` in your `go.mod` does the same.)
+The module has one dependency, [go-jose v4](https://github.com/go-jose/go-jose). It needs Go 1.24 (the minimum go-jose v4.1.9 sets). (Until the repository is hosted, `replace github.com/fireab/iam/sdk/go => <path>/sdk/go` in your `go.mod` does the same.)
 
 ## Use
 

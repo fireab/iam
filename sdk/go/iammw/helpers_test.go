@@ -101,6 +101,7 @@ type testIAM struct {
 	discoveryCalls, jwksCalls atomic.Int32
 	introspect                http.HandlerFunc
 	discovery                 http.HandlerFunc // replaces the discovery document when set
+	rawJWKS                   func() []byte    // replaces the JWKS document when set
 }
 
 func newIAM(t testing.TB) *testIAM {
@@ -123,6 +124,10 @@ func newIAM(t testing.TB) *testIAM {
 		i.jwksCalls.Add(1)
 		if i.failJWKS.Load() {
 			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		if i.rawJWKS != nil {
+			_, _ = w.Write(i.rawJWKS())
 			return
 		}
 		i.mu.Lock()

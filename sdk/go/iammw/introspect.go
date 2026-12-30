@@ -87,10 +87,9 @@ func PrivateKeyJWT(clientID, kid string, key any) ClientAuth { return keyJWT{cli
 
 func (a keyJWT) apply(_ *http.Request, form url.Values, issuer string, now time.Time) error {
 	var alg jose.SignatureAlgorithm
-	switch k := a.key.(type) {
+	switch a.key.(type) {
 	case *ecdsa.PrivateKey:
 		alg = jose.ES256
-		_ = k
 	case *rsa.PrivateKey:
 		alg = jose.RS256
 	default:

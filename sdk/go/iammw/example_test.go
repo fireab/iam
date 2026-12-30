@@ -107,7 +107,7 @@ func ExampleVerifyWebhook() {
 		// ... queue ev.Body for asynchronous processing, answer fast.
 		w.WriteHeader(http.StatusNoContent)
 	}
-	req := signedWebhook("whsec_0123456789abcdef", time.Now(), `{"id":"evt_01"}`)
+	req := signedWebhook("whsec_0123456789abcdef", time.Now(), `{"id":"evt_01","type":"membership.created"}`)
 	rec := httptest.NewRecorder()
 	handler(rec, req)
 	fmt.Println(rec.Code)

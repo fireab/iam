@@ -210,8 +210,22 @@ func New(ctx context.Context, cfg Config) (*Verifier, error) {
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 5 * time.Second}
 	}
+	// Discovery, keys and introspection are fetched from the places they are
+	// configured at; a redirect (to another host, or from https to http, with
+	// credentials) is never followed. A copy, so the caller's client is not changed.
+	noRedirect := *cfg.HTTPClient
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	cfg.HTTPClient = &noRedirect
 	if err := checkURL("Issuer", cfg.Issuer); err != nil && cfg.JWKS == nil {
 		return nil, err
+	}
+	if cfg.Introspection != nil {
+		if err := cfg.Introspection.check(); err != nil {
+			return nil, err
+		}
+		if cfg.JWKS != nil && cfg.Introspection.Endpoint == "" {
+			return nil, errors.New("iammw: with Config.JWKS (no discovery), Introspection.Endpoint is required")
+		}
 	}
 	v := &Verifier{cfg: cfg, skew: cfg.Skew, maxSz: cfg.MaxTokenSize}
 	if v.maxSz <= 0 {
@@ -222,11 +236,6 @@ func New(ctx context.Context, cfg Config) (*Verifier, error) {
 		return nil, err
 	}
 	v.keys = ks
-	if cfg.Introspection != nil {
-		if err := cfg.Introspection.check(); err != nil {
-			return nil, err
-		}
-	}
 	return v, nil
 }
 
