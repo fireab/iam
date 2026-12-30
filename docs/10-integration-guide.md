@@ -64,7 +64,7 @@ func createItem(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-It also provides `Require(iammw.Need{Permission, Role, ACR})` (answers in the contract's order), an optional introspection mode (`Config.Introspection`), `BackchannelLogout` (the handler of a `backchannel_logout_uri`), and `VerifyWebhook(secret, r)` with a `Deduper`. Test tokens for unit tests without an IAM (`iamtest.Issue(...)`) are a separate ticket (123ru7v3cja).
+It also provides `Require(iammw.Need{Permission, Role, ACR})` (answers in the contract's order), an optional introspection mode (`Config.Introspection`), `BackchannelLogout` (the handler of a `backchannel_logout_uri`), and `VerifyWebhook(secret, r)` with a `Deduper`. Test tokens for unit tests without an IAM come from `sdk/go/iamtest` (`iamtest.NewIssuer(t)`, `iss.Token(...)`, `iss.Bad(...)` for every negative case of the shared vectors; see the SDK README).
 
 ## 4. Other stacks (recipes)
 
