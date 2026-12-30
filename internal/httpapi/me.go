@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/oapi-codegen/nullable"
 
+	"github.com/fireab/iam/internal/account"
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/identity"
@@ -310,6 +311,60 @@ func (s *Server) LeaveMyMembership(ctx context.Context, r apigen.LeaveMyMembersh
 		return nil, err
 	}
 	return apigen.LeaveMyMembership204Response{}, nil
+}
+
+// ListMyConsents lists what the Account agreed that Third-party Clients may
+// have.
+func (s *Server) ListMyConsents(ctx context.Context, _ apigen.ListMyConsentsRequestObject) (apigen.ListMyConsentsResponseObject, error) {
+	c, err := me(ctx)
+	if err != nil {
+		return nil, err
+	}
+	all, err := s.Account.Consents(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	out := apigen.ListMyConsents200JSONResponse{Data: []apigen.MyConsent{}}
+	for _, one := range all {
+		out.Data = append(out.Data, myConsent(one))
+	}
+	return out, nil
+}
+
+func myConsent(c account.Consent) apigen.MyConsent {
+	out := apigen.MyConsent{
+		Tenant:    tenantSummary(tenancy.Tenant{ID: c.Key.TenantID, Name: c.TenantName, Slug: c.TenantSlug}),
+		Scopes:    make([]apigen.ConsentScope, len(c.Scopes)),
+		GrantedAt: c.GrantedAt.UTC(),
+	}
+	out.Client.Id, out.Client.ClientId, out.Client.Name = "cli_"+c.Key.ClientID.String(), c.Key.ClientRef, c.ClientName
+	for i, sc := range c.Scopes {
+		out.Scopes[i] = apigen.ConsentScope{Name: sc.Name, Description: nullableText(sc.Description)}
+	}
+	return out
+}
+
+// WithdrawMyConsent takes a Consent back, which ends the Account's Grants for
+// the Client in the Tenant.
+func (s *Server) WithdrawMyConsent(ctx context.Context, r apigen.WithdrawMyConsentRequestObject) (apigen.WithdrawMyConsentResponseObject, error) {
+	c, err := me(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tenantID, err := pathID("ten_", r.Ten)
+	if err != nil {
+		return nil, err
+	}
+	clientID, err := pathID("cli_", r.Cli)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Account.WithdrawConsent(ctx, c, tenantID, clientID); errors.Is(err, session.ErrNoConsent) {
+		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	return apigen.WithdrawMyConsent204Response{}, nil
 }
 
 // ListMyActivity lists what happened to the Account, newest first.

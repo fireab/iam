@@ -1688,6 +1688,15 @@ type ClientUpdate struct {
 	Service *ServiceSettings `json:"service,omitempty"`
 }
 
+// ConsentScope defines model for ConsentScope.
+type ConsentScope struct {
+	// Description The Permission's, as the Client's owner wrote it; `null` without one and for the IAM's own scopes.
+	Description nullable.Nullable[string] `json:"description"`
+
+	// Name The scope.
+	Name string `json:"name"`
+}
+
 // CredentialId A Credential of the signed-in Account.
 //
 // Examples: crd_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c0f
@@ -2010,6 +2019,33 @@ type MembershipStatus string
 
 // MfaFactor defines model for MfaFactor.
 type MfaFactor string
+
+// MyConsent What the Account agreed that a Third-party Client may have in one Tenant.
+type MyConsent struct {
+	Client struct {
+		// ClientId The OAuth `client_id`.
+		ClientId string `json:"client_id"`
+
+		// Id A Client. Not the OAuth `client_id`.
+		//
+		// Examples: cli_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c04
+		Id ClientId `json:"id"`
+
+		// Name Name of the Client.
+		Name string `json:"name"`
+	} `json:"client"`
+
+	// GrantedAt When the Account last agreed to a scope of the Client there.
+	GrantedAt time.Time      `json:"granted_at"`
+	Scopes    []ConsentScope `json:"scopes"`
+	Tenant    TenantSummary  `json:"tenant"`
+}
+
+// MyConsents defines model for MyConsents.
+type MyConsents struct {
+	// Data By name of the Client, then of the Tenant.
+	Data []MyConsent `json:"data"`
+}
 
 // MyCredentials defines model for MyCredentials.
 type MyCredentials struct {
@@ -5341,6 +5377,12 @@ type ServerInterface interface {
 	// ListMyActivity List your recent activity
 	// (GET /api/v1/me/activity)
 	ListMyActivity(w http.ResponseWriter, r *http.Request, params ListMyActivityParams)
+	// ListMyConsents List your Consents
+	// (GET /api/v1/me/consents)
+	ListMyConsents(w http.ResponseWriter, r *http.Request)
+	// WithdrawMyConsent Withdraw a Consent
+	// (DELETE /api/v1/me/consents/{ten}/{cli})
+	WithdrawMyConsent(w http.ResponseWriter, r *http.Request, ten TenantIdPath, cli ClientIdPath)
 	// ListMyCredentials List your Credentials
 	// (GET /api/v1/me/credentials)
 	ListMyCredentials(w http.ResponseWriter, r *http.Request)
@@ -5778,6 +5820,18 @@ func (_ Unimplemented) UpdateMe(w http.ResponseWriter, r *http.Request, params U
 // ListMyActivity List your recent activity
 // (GET /api/v1/me/activity)
 func (_ Unimplemented) ListMyActivity(w http.ResponseWriter, r *http.Request, params ListMyActivityParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListMyConsents List your Consents
+// (GET /api/v1/me/consents)
+func (_ Unimplemented) ListMyConsents(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// WithdrawMyConsent Withdraw a Consent
+// (DELETE /api/v1/me/consents/{ten}/{cli})
+func (_ Unimplemented) WithdrawMyConsent(w http.ResponseWriter, r *http.Request, ten TenantIdPath, cli ClientIdPath) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -7907,6 +7961,55 @@ func (siw *ServerInterfaceWrapper) ListMyActivity(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListMyActivity(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListMyConsents operation middleware
+func (siw *ServerInterfaceWrapper) ListMyConsents(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListMyConsents(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// WithdrawMyConsent operation middleware
+func (siw *ServerInterfaceWrapper) WithdrawMyConsent(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "ten" -------------
+	var ten TenantIdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "ten", chi.URLParam(r, "ten"), &ten, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "ten", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "cli" -------------
+	var cli ClientIdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "cli", chi.URLParam(r, "cli"), &cli, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cli", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.WithdrawMyConsent(w, r, ten, cli)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -11934,6 +12037,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/me/activity", wrapper.ListMyActivity)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/me/consents", wrapper.ListMyConsents)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/v1/me/consents/{ten}/{cli}", wrapper.WithdrawMyConsent)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/me/credentials", wrapper.ListMyCredentials)
@@ -18327,6 +18436,256 @@ type ListMyActivity500ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response ListMyActivity500ApplicationProblemPlusJSONResponse) VisitListMyActivityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalErrorApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyConsentsRequestObject struct {
+}
+
+type ListMyConsentsResponseObject interface {
+	VisitListMyConsentsResponse(w http.ResponseWriter) error
+}
+
+type ListMyConsents200JSONResponse MyConsents
+
+func (response ListMyConsents200JSONResponse) VisitListMyConsentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyConsents400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListMyConsents400ApplicationProblemPlusJSONResponse) VisitListMyConsentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyConsents401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListMyConsents401ApplicationProblemPlusJSONResponse) VisitListMyConsentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.WWWAuthenticate != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "WWW-Authenticate", *response.Headers.WWWAuthenticate, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header WWW-Authenticate: %w", err)
+			}
+			w.Header().Set("WWW-Authenticate", v)
+		}
+	}
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyConsents403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListMyConsents403ApplicationProblemPlusJSONResponse) VisitListMyConsentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyConsents429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response ListMyConsents429ApplicationProblemPlusJSONResponse) VisitListMyConsentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", *response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Retry-After: %w", err)
+			}
+			w.Header().Set("Retry-After", v)
+		}
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyConsents500ApplicationProblemPlusJSONResponse struct {
+	InternalErrorApplicationProblemPlusJSONResponse
+}
+
+func (response ListMyConsents500ApplicationProblemPlusJSONResponse) VisitListMyConsentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalErrorApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type WithdrawMyConsentRequestObject struct {
+	Ten TenantIdPath `json:"ten"`
+	Cli ClientIdPath `json:"cli"`
+}
+
+type WithdrawMyConsentResponseObject interface {
+	VisitWithdrawMyConsentResponse(w http.ResponseWriter) error
+}
+
+type WithdrawMyConsent204Response struct {
+}
+
+func (response WithdrawMyConsent204Response) VisitWithdrawMyConsentResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type WithdrawMyConsent400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response WithdrawMyConsent400ApplicationProblemPlusJSONResponse) VisitWithdrawMyConsentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type WithdrawMyConsent401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response WithdrawMyConsent401ApplicationProblemPlusJSONResponse) VisitWithdrawMyConsentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.WWWAuthenticate != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "WWW-Authenticate", *response.Headers.WWWAuthenticate, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header WWW-Authenticate: %w", err)
+			}
+			w.Header().Set("WWW-Authenticate", v)
+		}
+	}
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type WithdrawMyConsent403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response WithdrawMyConsent403ApplicationProblemPlusJSONResponse) VisitWithdrawMyConsentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type WithdrawMyConsent404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response WithdrawMyConsent404ApplicationProblemPlusJSONResponse) VisitWithdrawMyConsentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type WithdrawMyConsent429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response WithdrawMyConsent429ApplicationProblemPlusJSONResponse) VisitWithdrawMyConsentResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", *response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Retry-After: %w", err)
+			}
+			w.Header().Set("Retry-After", v)
+		}
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type WithdrawMyConsent500ApplicationProblemPlusJSONResponse struct {
+	InternalErrorApplicationProblemPlusJSONResponse
+}
+
+func (response WithdrawMyConsent500ApplicationProblemPlusJSONResponse) VisitWithdrawMyConsentResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.InternalErrorApplicationProblemPlusJSONResponse); err != nil {
@@ -30181,6 +30540,12 @@ type StrictServerInterface interface {
 	// ListMyActivity List your recent activity
 	// (GET /api/v1/me/activity)
 	ListMyActivity(ctx context.Context, request ListMyActivityRequestObject) (ListMyActivityResponseObject, error)
+	// ListMyConsents List your Consents
+	// (GET /api/v1/me/consents)
+	ListMyConsents(ctx context.Context, request ListMyConsentsRequestObject) (ListMyConsentsResponseObject, error)
+	// WithdrawMyConsent Withdraw a Consent
+	// (DELETE /api/v1/me/consents/{ten}/{cli})
+	WithdrawMyConsent(ctx context.Context, request WithdrawMyConsentRequestObject) (WithdrawMyConsentResponseObject, error)
 	// ListMyCredentials List your Credentials
 	// (GET /api/v1/me/credentials)
 	ListMyCredentials(ctx context.Context, request ListMyCredentialsRequestObject) (ListMyCredentialsResponseObject, error)
@@ -31474,6 +31839,57 @@ func (sh *strictHandler) ListMyActivity(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListMyActivityResponseObject); ok {
 		if err := validResponse.VisitListMyActivityResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListMyConsents operation middleware
+func (sh *strictHandler) ListMyConsents(w http.ResponseWriter, r *http.Request) {
+	var request ListMyConsentsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListMyConsents(ctx, request.(ListMyConsentsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListMyConsents")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListMyConsentsResponseObject); ok {
+		if err := validResponse.VisitListMyConsentsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// WithdrawMyConsent operation middleware
+func (sh *strictHandler) WithdrawMyConsent(w http.ResponseWriter, r *http.Request, ten TenantIdPath, cli ClientIdPath) {
+	var request WithdrawMyConsentRequestObject
+
+	request.Ten = ten
+	request.Cli = cli
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.WithdrawMyConsent(ctx, request.(WithdrawMyConsentRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "WithdrawMyConsent")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(WithdrawMyConsentResponseObject); ok {
+		if err := validResponse.VisitWithdrawMyConsentResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

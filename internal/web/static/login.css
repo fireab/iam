@@ -28,7 +28,7 @@ a { color: var(--accent); }
 .alt-factor { margin-top: 16px; }
 a.button { display: inline-block; padding: 10px 16px; border-radius: 8px; background: var(--accent); color: #fff; text-decoration: none; }
 .devices { list-style: none; padding: 0; margin: 16px 0 0; }
-.devices li { padding: 12px 0; border-top: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); }
+.devices > li { padding: 12px 0; border-top: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); }
 .devices .device { display: block; font-weight: 600; }
 .devices .device-meta { display: block; color: var(--muted); font-size: 0.9em; }
 .devices form { margin: 0; }

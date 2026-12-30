@@ -39,23 +39,24 @@ const (
 	sectionSecurity    = "security"
 	sectionSessions    = "sessions"
 	sectionTenants     = "tenants"
+	sectionConsents    = "consents"
 	sectionActivity    = "activity"
 	sectionDelete      = "delete"
 )
 
 // portalNav is the menu.
-var portalNav = []string{sectionProfile, sectionIdentifiers, sectionSecurity, sectionSessions, sectionTenants, sectionActivity}
+var portalNav = []string{sectionProfile, sectionIdentifiers, sectionSecurity, sectionSessions, sectionTenants, sectionConsents, sectionActivity}
 
 // portalPages are the templates.
 var portalPages = []string{"portal_sign_in", "portal_confirm", "portal_keep", "portal_deleted", "portal_enroll", "portal_codes",
-	"portal_profile", "portal_identifiers", "portal_security", "portal_sessions", "portal_tenants", "portal_activity", "portal_delete"}
+	"portal_profile", "portal_identifiers", "portal_security", "portal_sessions", "portal_tenants", "portal_consents", "portal_activity", "portal_delete"}
 
 // portalFuncs: args passes several values to a shared template.
 var portalFuncs = template.FuncMap{"args": func(values ...any) []any { return values }}
 
 // portalDone are the outcomes a page can report after a form (?done=).
 var portalDone = []string{"profile", "identifier_added", "identifier_removed", "primary", "username", "password", "totp", "factor_removed",
-	"passkey", "sms", "session", "accepted", "declined", "left", "confirmed", "kept", "signed_out"}
+	"passkey", "sms", "session", "accepted", "declined", "left", "consent", "confirmed", "kept", "signed_out"}
 
 func portalURL(section string) string {
 	if section == sectionProfile {
@@ -84,6 +85,7 @@ func (l *Login) portalRoutes(mux *http.ServeMux) {
 	page(sectionSecurity, l.showSecurity)
 	page(sectionSessions, l.showSessions)
 	page(sectionTenants, l.showTenants)
+	page(sectionConsents, l.showConsents)
 	page(sectionActivity, l.showActivity)
 	page(sectionDelete, l.showDelete)
 	mux.HandleFunc("GET "+portalConfirmPath, l.confirmPage)
@@ -119,6 +121,7 @@ func (l *Login) portalRoutes(mux *http.ServeMux) {
 		"/sessions/end-all":                l.sessionEndAll,
 		"/tenants/answer":                  l.tenantAnswer,
 		"/tenants/leave":                   l.tenantLeave,
+		"/consents/withdraw":               l.consentWithdraw,
 		"/delete":                          l.deleteSubmit,
 	} {
 		mux.HandleFunc("POST "+portalPath+path, func(w http.ResponseWriter, r *http.Request) {
@@ -326,6 +329,7 @@ func portalError(err error) string {
 		{mfa.ErrPasskey, "login.error.passkey"},
 		{mfa.ErrNotFound, "account.error.gone"},
 		{session.ErrNotFound, "account.error.gone"},
+		{session.ErrNoConsent, "account.error.gone"},
 		{tenancy.ErrMembershipNotFound, "account.error.gone"},
 		{tenancy.ErrMembershipPending, "account.error.gone"},
 	} {
@@ -349,8 +353,11 @@ func nextSection(r *http.Request) string {
 }
 
 // formID is the ID a form is about; uuid.Nil is nobody's.
-func (v portalView) formID() uuid.UUID {
-	id, err := uuid.Parse(v.r.PostFormValue("id"))
+func (v portalView) formID() uuid.UUID { return v.idIn("id") }
+
+// idIn is the ID in a field of a form.
+func (v portalView) idIn(field string) uuid.UUID {
+	id, err := uuid.Parse(v.r.PostFormValue(field))
 	if err != nil {
 		slog.DebugContext(v.r.Context(), "account portal: bad id in a form")
 	}

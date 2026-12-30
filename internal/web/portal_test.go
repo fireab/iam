@@ -59,7 +59,7 @@ func (r response) refused(t *testing.T, says string) {
 
 var idRe = regexp.MustCompile(`name="id" value="([^"]+)"`)
 
-var portalPaths = []string{"/account", "/account/identifiers", "/account/security", "/account/sessions", "/account/tenants", "/account/activity", "/account/delete"}
+var portalPaths = []string{"/account", "/account/identifiers", "/account/security", "/account/sessions", "/account/tenants", "/account/consents", "/account/activity", "/account/delete"}
 
 func TestPortalSignIn(t *testing.T) {
 	e := newEnv(t, fastArgon2)
