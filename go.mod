@@ -5,6 +5,7 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
+	github.com/fireab/iam/sdk/go v0.0.0-00010101000000-000000000000
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-webauthn/webauthn v0.18.2
@@ -77,3 +78,5 @@ require (
 	google.golang.org/grpc v1.85.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
+
+replace github.com/fireab/iam/sdk/go => ./sdk/go
