@@ -1224,7 +1224,8 @@ type AuditEvent struct {
 	// Examples: evt_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c08
 	Id EventId `json:"id"`
 
-	// Ip Address of the caller, if it was recorded.
+	// Ip Address of the caller, if it was recorded and the Tenant may know it. Personal
+	// data that was scrubbed is `null`, here and in the other members.
 	Ip nullable.Nullable[string] `json:"ip"`
 
 	// OccurredAt When it happened.
@@ -1239,13 +1240,7 @@ type AuditEvent struct {
 	SubjectAccountId nullable.Nullable[string] `json:"subject_account_id"`
 
 	// Target What it was done to.
-	Target nullable.Nullable[struct {
-		// Id Its ID.
-		Id nullable.Nullable[string] `json:"id"`
-
-		// Type Kind of target.
-		Type string `json:"type"`
-	}] `json:"target"`
+	Target nullable.Nullable[AuditTarget] `json:"target"`
 
 	// TenantId The Tenant it belongs to; `null` for a platform or Account event.
 	TenantId nullable.Nullable[string] `json:"tenant_id"`
@@ -1263,6 +1258,15 @@ type AuditEventPage struct {
 
 	// NextCursor Pass it as `cursor` to get the next page. `null` on the last page.
 	NextCursor nullable.Nullable[string] `json:"next_cursor"`
+}
+
+// AuditTarget defines model for AuditTarget.
+type AuditTarget struct {
+	// Id Its ID. `null` for an Account the Tenant may not know.
+	Id nullable.Nullable[string] `json:"id"`
+
+	// Type Kind of target.
+	Type string `json:"type"`
 }
 
 // Branding The Tenant's branding.

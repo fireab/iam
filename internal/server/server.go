@@ -203,10 +203,12 @@ func NewHandler(deps Deps) http.Handler {
 // the mux has routed the request (the span is started before routing).
 func routeSpanName(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { // also for an answer that was broken off
+			if r.Pattern != "" {
+				trace.SpanFromContext(r.Context()).SetName(r.Pattern)
+			}
+		}()
 		next.ServeHTTP(w, r)
-		if r.Pattern != "" {
-			trace.SpanFromContext(r.Context()).SetName(r.Pattern)
-		}
 	})
 }
 

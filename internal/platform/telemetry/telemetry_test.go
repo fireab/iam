@@ -126,3 +126,27 @@ func TestOptionalCheckDegradesButStaysReady(t *testing.T) {
 		t.Errorf("body = %+v", body)
 	}
 }
+
+// TestMetricsCountBrokenOffAnswers: a handler that breaks off its answer
+// panics, and is counted all the same.
+func TestMetricsCountBrokenOffAnswers(t *testing.T) {
+	m := NewMetrics()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /file", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		panic(http.ErrAbortHandler)
+	})
+	func() {
+		defer func() {
+			if p := recover(); p != http.ErrAbortHandler { //nolint:errorlint // what net/http compares
+				t.Errorf("panic %v did not go on", p)
+			}
+		}()
+		m.Middleware(mux).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/file", nil))
+	}()
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `iam_http_requests_total{code="200",method="GET",route="GET /file"} 1`; !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("metrics missing %q", want)
+	}
+}

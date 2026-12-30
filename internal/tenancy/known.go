@@ -41,7 +41,8 @@ func KnownAccounts(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, accounts 
 	if len(accounts) == 0 {
 		return known, nil
 	}
-	// First the current ones: one that ends in between is then in either list.
+	// The current ones first: one that ends in between is then in both lists,
+	// where the other order would miss it.
 	rows, err := dbgen.New(tx).ListAcceptedMemberships(ctx, dbgen.ListAcceptedMembershipsParams{TenantID: tenantID, Accounts: accounts})
 	if err != nil {
 		return nil, fmt.Errorf("tenancy: list accepted memberships: %w", err)

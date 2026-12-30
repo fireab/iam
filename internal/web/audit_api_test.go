@@ -123,7 +123,6 @@ func TestAuditEvents(t *testing.T) {
 		audit.Event{ActorType: audit.ActorServiceClient, ActorID: &client, Action: "test.two", TargetType: "webhook", TargetID: &client, Result: audit.Success},
 		audit.Event{ActorType: audit.ActorPlatformAdmin, ActorID: &admin, Action: "test.three", SubjectAccountID: &member, Result: audit.Success, Reason: "INC-1"},
 		audit.Event{ActorType: audit.ActorSystem, Action: "test.four", Result: audit.Success})
-
 	all := a.list(t, "limit=200")
 	if len(all) < 4 {
 		t.Fatalf("%d events", len(all))
@@ -166,13 +165,20 @@ func TestAuditEvents(t *testing.T) {
 			t.Errorf("%s = %v, want %v", query, got, want)
 		}
 	}
-	for _, query := range []string{"limit=0", "limit=201", "cursor=x", "cursor=AAAAAAAAAAA", "cursor=__________8", "from=yesterday", "action=A%20B", "action=",
+	for _, query := range []string{"limit=0", "limit=201", "cursor=x", "cursor=AAAAAAAAAAA", "cursor=__________8", "from=yesterday", "from=0001-01-01T00:00:00Z", "to=0001-01-01T00:00:00Z", "action=A%20B", "action=",
 		"actor=" + uuid.NewString(), "actor=mem_" + uuid.NewString(), "actor=acc_" + uuid.Nil.String(), "actor=cli_" + uuid.Nil.String(), "subject=cli_" + uuid.NewString(),
 		"result=maybe", "from=" + at(four) + "&to=" + at(one), "from=" + at(one) + "&to=" + at(one)} {
 		a.want(t, 400, "invalid_request", "?"+query)
 	}
 	if got := sendAPI(a.h, e.newBackend(t, e.tenantID, nil).token(t, "users:create"), "GET", "/api/v1/audit-events", ""); got.status != 403 {
 		t.Errorf("without audit:read = %d", got.status)
+	}
+
+	// An SMS the Tenant pays for may be of a reset that has no Tenant.
+	e.record(t, e.tenantID, audit.Event{ActorType: audit.ActorAccount, ActorID: &member, Action: "sms.sent", SubjectAccountID: &member,
+		Result: audit.Success, IP: &ip, UserAgent: "Mozilla"})
+	if sms := a.list(t, "action=sms.sent"); len(sms) != 1 || sms[0].Subject == nil || sms[0].IP != nil || sms[0].UserAgent != nil {
+		t.Errorf("sms = %+v", sms)
 	}
 }
 
@@ -332,7 +338,7 @@ func TestAuditExport(t *testing.T) {
 
 	now := time.Now().UTC()
 	day := func(n int) string { return now.AddDate(0, 0, n).Format(time.RFC3339) }
-	for _, query := range []string{"", "?format=xml", "?format=csv&from=" + day(-400), "?format=csv&from=" + day(1), "?format=csv&from=" + day(-1) + "&to=" + day(-2)} {
+	for _, query := range []string{"", "?format=xml", "?format=csv&from=" + day(-400), "?format=csv&from=0001-01-01T00:00:00Z", "?format=csv&to=0001-01-01T00:00:00Z", "?format=csv&from=" + day(1), "?format=csv&from=" + day(-1) + "&to=" + day(-2)} {
 		a.want(t, 400, "invalid_request", ":export"+query)
 	}
 	a.want(t, 200, "", ":export?format=csv&action=test.none&from="+day(-365))
@@ -381,7 +387,7 @@ func TestAuditExportStreams(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer res.Body.Close()
+		defer func() { _ = res.Body.Close() }()
 		if res.StatusCode != 200 || res.ContentLength != -1 {
 			t.Errorf("%s, length %d", res.Status, res.ContentLength)
 		}

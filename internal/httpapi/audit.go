@@ -4,11 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/csv"
-	"encoding/json"
-	"io"
-	"log/slog"
-	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,6 +14,7 @@ import (
 	"github.com/oapi-codegen/nullable"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/contact"
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/tenancy"
@@ -29,6 +25,9 @@ const (
 	exportPage = 500
 	// exportPageTimeout is how long the caller may take to receive one page.
 	exportPageTimeout = 30 * time.Second
+	// auditReadTimeout bounds the search for a page: a filter that matches
+	// little goes through the whole log.
+	auditReadTimeout  = 15 * time.Second
 	exportDefaultSpan = 31 * 24 * time.Hour
 	exportMaxSpan     = 366 * 24 * time.Hour
 )
@@ -75,10 +74,10 @@ func (s *Server) ExportAuditEvents(ctx context.Context, r apigen.ExportAuditEven
 		return nil, err
 	}
 	q := &f.query
-	if q.To.IsZero() {
+	if p.To == nil {
 		q.To = time.Now()
 	}
-	if q.From.IsZero() {
+	if p.From == nil {
 		q.From = q.To.Add(-exportDefaultSpan)
 	}
 	if !q.From.Before(q.To) {
@@ -111,6 +110,11 @@ var (
 
 func auditFilterOf(from, to *time.Time, action, actor, subject, result *string) (auditFilter, error) {
 	var f auditFilter
+	for name, t := range map[string]*time.Time{"from": from, "to": to} {
+		if t != nil && t.IsZero() { // audit.Query would take it for no bound
+			return f, badQuery(name, "invalid_value", "Must be a time after the year 1")
+		}
+	}
 	set(&f.query.From, from)
 	set(&f.query.To, to)
 	if from != nil && to != nil && !from.Before(*to) {
@@ -150,6 +154,8 @@ func auditFilterOf(from, to *time.Time, action, actor, subject, result *string) 
 // auditPage reads a page of the caller's log. What the Tenant may not know
 // about an Account is left out, and a filter for it finds nothing.
 func (s *Server) auditPage(ctx context.Context, f auditFilter, size int) ([]audit.Entry, error) {
+	ctx, cancel := context.WithTimeout(ctx, auditReadTimeout)
+	defer cancel()
 	var rows []audit.Entry
 	err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
 		q := f.query
@@ -210,13 +216,15 @@ func accountsOf(e *audit.Entry) []**uuid.UUID {
 
 // hideUnknown takes out the Accounts that were not Members at the time, and
 // where such a one acted, the address and browser that could tell who it was.
+// These are taken out of every SMS too: it is in this log because the Tenant
+// pays for it, while the caller may have reset a password with no Tenant.
 func hideUnknown(e *audit.Entry, known tenancy.Known) {
 	for _, a := range accountsOf(e) {
 		if !known.At(**a, e.OccurredAt) {
 			*a = nil
 		}
 	}
-	if e.ActorType == audit.ActorAccount && e.ActorID == nil {
+	if e.ActorType == audit.ActorAccount && e.ActorID == nil || e.Action == contact.ActionSMSSent {
 		e.IP, e.UserAgent = nil, ""
 	}
 }
@@ -246,10 +254,7 @@ func auditEvent(e audit.Entry) apigen.AuditEvent {
 	}
 	out.Target.SetNull()
 	if e.TargetType != "" {
-		out.Target.Set(struct {
-			Id   nullable.Nullable[string] `json:"id"`
-			Type string                    `json:"type"`
-		}{nullableID(targetPrefixes[e.TargetType], e.TargetID), e.TargetType})
+		out.Target.Set(apigen.AuditTarget{Type: e.TargetType, Id: nullableID(targetPrefixes[e.TargetType], e.TargetID)})
 	}
 	return out
 }
@@ -284,145 +289,4 @@ func seqCursor(cursor string) (int64, error) {
 		return 0, errBadCursor
 	}
 	return seq, nil
-}
-
-// auditExport is the file. It is sent page by page, each read in a
-// transaction of its own, so neither the memory nor a database connection
-// depends on its size or on how fast the caller reads.
-type auditExport struct {
-	ctx    context.Context
-	format apigen.ExportAuditEventsParamsFormat
-	first  []audit.Entry
-	next   func(before int64) ([]audit.Entry, error)
-}
-
-// VisitExportAuditEventsResponse sends the file. Once it has begun, a failure
-// can only be told by breaking off the answer, so that a part of the log
-// never looks like the whole.
-func (x auditExport) VisitExportAuditEventsResponse(w http.ResponseWriter) error {
-	contentType, file := "application/json", eventFile(&jsonFile{w: w})
-	if x.format == apigen.ExportAuditEventsParamsFormatCsv {
-		contentType, file = "text/csv", &csvFile{w: csv.NewWriter(w)}
-	}
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Disposition", `attachment; filename="audit-events.`+string(x.format)+`"`)
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	if err := x.send(w, file); err != nil {
-		slog.WarnContext(x.ctx, "audit export broken off", "err", err)
-		panic(http.ErrAbortHandler)
-	}
-	return nil
-}
-
-func (x auditExport) send(w http.ResponseWriter, file eventFile) error {
-	conn := http.NewResponseController(w)
-	if err := file.begin(); err != nil {
-		return err
-	}
-	for page := x.first; ; {
-		// The server's write timeout is for a whole answer. A test's writer has none.
-		_ = conn.SetWriteDeadline(time.Now().Add(exportPageTimeout))
-		for _, e := range page {
-			if err := file.event(auditEvent(e)); err != nil {
-				return err
-			}
-		}
-		if len(page) < exportPage {
-			return file.end()
-		}
-		if err := file.flush(); err != nil {
-			return err
-		}
-		if err := conn.Flush(); err != nil {
-			return err
-		}
-		var err error
-		if page, err = x.next(page[len(page)-1].Seq); err != nil {
-			return err
-		}
-	}
-}
-
-// eventFile is a file format of the export.
-type eventFile interface {
-	begin() error
-	event(apigen.AuditEvent) error
-	flush() error
-	end() error
-}
-
-// jsonFile is one array.
-type jsonFile struct {
-	w    io.Writer
-	some bool
-}
-
-func (f *jsonFile) begin() error { return f.write("[") }
-
-func (f *jsonFile) event(e apigen.AuditEvent) error {
-	b, err := json.Marshal(e)
-	if err != nil {
-		return err
-	}
-	separator := "\n"
-	if f.some {
-		separator = ",\n"
-	}
-	f.some = true
-	return f.write(separator + string(b))
-}
-
-func (f *jsonFile) flush() error { return nil }
-func (f *jsonFile) end() error   { return f.write("\n]\n") }
-
-func (f *jsonFile) write(s string) error {
-	_, err := io.WriteString(f.w, s)
-	return err
-}
-
-var csvColumns = []string{"id", "occurred_at", "tenant_id", "actor_type", "actor_id", "action", "target_type", "target_id",
-	"subject_account_id", "result", "reason", "ip", "user_agent", "details"}
-
-// csvFile has a row for each event under a row of names.
-type csvFile struct{ w *csv.Writer }
-
-func (f *csvFile) begin() error { return f.w.Write(csvColumns) }
-
-func (f *csvFile) event(e apigen.AuditEvent) error {
-	details, err := json.Marshal(e.Details)
-	if err != nil {
-		return err
-	}
-	var targetType, targetID string
-	if t, err := e.Target.Get(); err == nil {
-		targetType, targetID = t.Type, orEmpty(t.Id)
-	}
-	row := []string{e.Id, e.OccurredAt.Format(time.RFC3339Nano), orEmpty(e.TenantId), string(e.Actor.Type), orEmpty(e.Actor.Id), e.Action,
-		targetType, targetID, orEmpty(e.SubjectAccountId), string(e.Result), orEmpty(e.Reason), orEmpty(e.Ip), orEmpty(e.UserAgent), string(details)}
-	for i := range row {
-		row[i] = plainCell(row[i])
-	}
-	return f.w.Write(row)
-}
-
-func (f *csvFile) flush() error {
-	f.w.Flush()
-	return f.w.Error()
-}
-
-func (f *csvFile) end() error { return f.flush() }
-
-func orEmpty(v nullable.Nullable[string]) string {
-	s, _ := v.Get() // null is an empty cell
-	return s
-}
-
-// plainCell keeps a spreadsheet from running a cell as a formula: a caller
-// chooses its own User-Agent. The quote before it makes the cell text.
-func plainCell(s string) string {
-	if s != "" && strings.ContainsRune("=+-@\t\r\n", rune(s[0])) {
-		return "'" + s
-	}
-	return s
 }
