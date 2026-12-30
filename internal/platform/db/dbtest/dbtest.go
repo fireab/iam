@@ -74,7 +74,17 @@ func New(t *testing.T) *DB {
 	exec(owner, "SELECT audit_restrict_grants()")
 	_ = owner.Close(ctx)
 
-	if d.Pool, err = db.Open(ctx, config.Secret(d.AppURL)); err != nil {
+	// By default a pool has as many connections as the machine has CPUs, and at
+	// least 4: tests that hold several at once would fail only on small ones,
+	// such as the CI runners.
+	pool, err := url.Parse(d.AppURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := pool.Query()
+	q.Set("pool_max_conns", "20")
+	pool.RawQuery = q.Encode()
+	if d.Pool, err = db.Open(ctx, config.Secret(pool.String())); err != nil {
 		t.Fatalf("open app pool: %v", err)
 	}
 	t.Cleanup(d.Pool.Close)
