@@ -5824,6 +5824,86 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/v1/me/consents:
+    get:
+      tags: [Account (self-service)]
+      operationId: listMyConsents
+      summary: List your Consents
+      description: |
+        What you agreed that Third-party Clients may have, per Client and Tenant.
+
+        Always the signed-in Account. No `tenant_id` applies.
+      x-status: implemented
+      x-ticket: 123ru7v64jb
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Found.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyConsents'
+              examples:
+                example:
+                  $ref: '#/components/examples/MyConsents'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/me/consents/{ten}/{cli}:
+    delete:
+      tags: [Account (self-service)]
+      operationId: withdrawMyConsent
+      summary: Withdraw a Consent
+      description: |
+        Forgets what you agreed that the Client may have in the Tenant, and revokes your Grants for it there, on every device. Your IAM Sessions stay, and the Client asks again at the next login. An access token the Client already has works until it expires. The Tenant's Webhooks receive `consent.withdrawn`.
+
+        Always the signed-in Account; without a Consent for the Client in the Tenant it answers `404`. The Tenant is in the path, and no `tenant_id` applies.
+      x-status: implemented
+      x-ticket: 123ru7v64jb
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/TenantIdPath'
+        - $ref: '#/components/parameters/ClientIdPath'
+      responses:
+        '204':
+          description: Done.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/v1/me/invitations/{inv}:accept:
     post:
       tags: [Account (self-service)]
@@ -9124,6 +9204,52 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/MyMembership'
+    ConsentScope:
+      type: object
+      required: [name, description]
+      properties:
+        name:
+          type: string
+          description: The scope.
+        description:
+          type: [string, 'null']
+          description: The Permission's, as the Client's owner wrote it; `null` without one and for the IAM's own scopes.
+    MyConsent:
+      type: object
+      description: What the Account agreed that a Third-party Client may have in one Tenant.
+      required: [client, tenant, scopes, granted_at]
+      properties:
+        client:
+          type: object
+          required: [id, client_id, name]
+          properties:
+            id:
+              $ref: '#/components/schemas/ClientId'
+            client_id:
+              type: string
+              description: The OAuth `client_id`.
+            name:
+              type: string
+              description: Name of the Client.
+        tenant:
+          $ref: '#/components/schemas/TenantSummary'
+        scopes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConsentScope'
+        granted_at:
+          type: string
+          format: date-time
+          description: When the Account last agreed to a scope of the Client there.
+    MyConsents:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/MyConsent'
+          description: By name of the Client, then of the Tenant.
     MyMembershipUpdate:
       type: object
       required: [attributes]
@@ -10086,6 +10212,23 @@ components:
               region: Oromia
             editable_attributes: [region]
             etag: '"7"'
+    MyConsents:
+      value:
+        data:
+          - client:
+              id: cli_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c04
+              client_id: market-prices
+              name: Market Prices
+            tenant:
+              id: ten_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c09
+              slug: acme
+              name: Acme Farms
+            scopes:
+              - name: openid
+                description: null
+              - name: prices:read
+                description: See the prices of the day
+            granted_at: '2026-12-28T05:00:00Z'
     MyMembershipUpdate:
       value:
         attributes:

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -35,6 +36,32 @@ type ConsentKey struct {
 	ClientID  uuid.UUID // the Client's row ID
 	ClientRef string    // its public client_id, for audit details and events
 	TenantID  uuid.UUID
+}
+
+// Consent is what an Account agreed to, as the account portal shows it.
+type Consent struct {
+	Key                    ConsentKey
+	ClientName             string
+	TenantSlug, TenantName string
+	Scopes                 []string
+	GrantedAt              time.Time // when it last agreed to a scope
+}
+
+// Consents lists the Account's Consents to Third-party Clients, in every
+// Tenant. tx is account-scoped.
+func Consents(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) ([]Consent, error) {
+	rows, err := dbgen.New(tx).ListOwnConsents(ctx, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("session: list consents: %w", err)
+	}
+	out := make([]Consent, len(rows))
+	for i, r := range rows {
+		out[i] = Consent{
+			Key:        ConsentKey{AccountID: accountID, ClientID: r.ClientID, ClientRef: r.ClientRef, TenantID: r.TenantID},
+			ClientName: r.ClientName, TenantSlug: r.TenantSlug, TenantName: r.TenantName, Scopes: r.Scopes, GrantedAt: r.GrantedAt.Time,
+		}
+	}
+	return out, nil
 }
 
 // WithoutConsent returns those of scopes the Account has not consented to,
@@ -79,7 +106,7 @@ func holdConsent(ctx context.Context, q *dbgen.Queries, k ConsentKey, scopes []s
 
 // WithdrawConsent forgets the Account's Consent and revokes its Grants for
 // the Client in the Tenant with their refresh tokens, whatever the IAM
-// Session, in one transaction (the account portal, M6). The next login with
+// Session, in one transaction (internal/account). The next login with
 // the Client asks again. ErrNoConsent if there is none. It returns how many
 // Grants were revoked.
 func (s *Store) WithdrawConsent(ctx context.Context, k ConsentKey, by audit.Actor) (int, error) {

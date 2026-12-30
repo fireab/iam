@@ -13,6 +13,7 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
+	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
 )
@@ -337,6 +338,36 @@ func (l *Login) tenantAnswer(v portalView) {
 
 func (l *Login) tenantLeave(v portalView) {
 	l.answer(v, l.cfg.Accounts.Leave(v.r.Context(), v.c, v.formID()), sectionTenants, "left", l.showTenants)
+}
+
+// consentRow is what the Account agreed that a Third-party Client may have in
+// a Tenant, worded as on the Consent page.
+type consentRow struct {
+	Client, Tenant, Since string
+	ClientID, TenantID    uuid.UUID
+	Scopes                []string
+}
+
+func (l *Login) showConsents(v portalView, errID string) {
+	all, err := l.cfg.Accounts.Consents(v.r.Context(), v.c)
+	if err != nil {
+		l.serverError(v.w, v.r, v.lc, "consents page", err)
+		return
+	}
+	rows := make([]consentRow, len(all))
+	for i, c := range all {
+		rows[i] = consentRow{Client: c.ClientName, Tenant: c.TenantName, ClientID: c.Key.ClientID, TenantID: c.Key.TenantID,
+			Since: msg(v.lc, "account.consents.since", map[string]string{"Date": c.GrantedAt.UTC().Format(portalTime)})}
+		for _, name := range c.Scopes {
+			rows[i].Scopes = append(rows[i].Scopes, scopeText(v.lc, oidcprovider.ConsentScope{Name: name, Description: c.Descriptions[name]}))
+		}
+	}
+	l.section(v, sectionConsents, errID, false, rows)
+}
+
+func (l *Login) consentWithdraw(v portalView) {
+	err := l.cfg.Accounts.WithdrawConsent(v.r.Context(), v.c, v.idIn("tenant"), v.idIn("client"))
+	l.answer(v, err, sectionConsents, "consent", l.showConsents)
 }
 
 // activityRow is one event of the Account's activity.

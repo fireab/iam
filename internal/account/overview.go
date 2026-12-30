@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
 )
@@ -73,6 +74,54 @@ func (s *Service) Leave(ctx context.Context, c Caller, id uuid.UUID) error {
 		_, err := tenancy.LeaveTenant(ctx, tx, m.TenantID, c.AccountID, c.Actor)
 		return err
 	})
+}
+
+// Consent is one the caller gave, with the descriptions of those of its scopes
+// that are Permissions and have one (scope → text).
+type Consent struct {
+	session.Consent
+	Descriptions map[string]string
+}
+
+// Consents lists what the caller agreed that Third-party Clients may have.
+func (s *Service) Consents(ctx context.Context, c Caller) ([]Consent, error) {
+	var out []Consent
+	err := s.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		all, err := session.Consents(ctx, tx, c.AccountID)
+		if err != nil {
+			return err
+		}
+		out = make([]Consent, len(all))
+		for i, one := range all {
+			described, err := clients.PermissionDescriptions(ctx, tx, one.Key.ClientID, one.Scopes)
+			if err != nil {
+				return err
+			}
+			out[i] = Consent{Consent: one, Descriptions: described}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// WithdrawConsent takes back the caller's Consent for a Client in a Tenant,
+// which ends its Grants there. session.ErrNoConsent if there is none. It needs
+// no recent sign-in: it only takes access away, and the Client can ask again.
+func (s *Service) WithdrawConsent(ctx context.Context, c Caller, tenantID, clientID uuid.UUID) error {
+	var all []session.Consent
+	if err := s.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		all, err = session.Consents(ctx, tx, c.AccountID)
+		return err
+	}); err != nil {
+		return err
+	}
+	i := slices.IndexFunc(all, func(x session.Consent) bool { return x.Key.TenantID == tenantID && x.Key.ClientID == clientID })
+	if i < 0 {
+		return session.ErrNoConsent
+	}
+	_, err := s.Sessions.WithdrawConsent(ctx, all[i].Key, c.Actor)
+	return err
 }
 
 // ActivityActions are the audit events the Account's own activity shows. The

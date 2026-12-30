@@ -97,6 +97,8 @@ var isolationCases = map[string]func(*testing.T){
 	"GET /api/v1/me/memberships":                            TestIsolationMe,
 	"PATCH /api/v1/me/memberships/{mem}":                    TestIsolationMe,
 	"DELETE /api/v1/me/memberships/{mem}":                   TestIsolationMe,
+	"GET /api/v1/me/consents":                               TestIsolationMe,
+	"DELETE /api/v1/me/consents/{ten}/{cli}":                TestIsolationMe,
 	"GET /api/v1/me/activity":                               TestIsolationMe,
 
 	"GET /api/v1/audit-events":        TestIsolationAudit,
@@ -157,6 +159,10 @@ func TestIsolationMe(t *testing.T) {
 	mails := e.sentEmails()
 	code := regexp.MustCompile(`\b\d{6}\b`).FindString(mails[len(mails)-1])
 
+	client := e.query(t, `SELECT id::text FROM clients WHERE client_id = $1`, e.clientID)
+	e.thirdParty(t, "openid")
+	e.exec(t, `INSERT INTO consents (account_id, client_id, tenant_id, scopes) VALUES ($1, $2, $3, '{openid}')`, victimID, client, e.tenantID)
+
 	var identifiers, memberships struct{ Data []struct{ ID string } }
 	var sessions struct{ Data []struct{ ID string } }
 	var credentials credentialsDTO
@@ -170,7 +176,7 @@ func TestIsolationMe(t *testing.T) {
 	state := func() string {
 		t.Helper()
 		var all []json.RawMessage
-		for _, path := range []string{"", "/identifiers", "/memberships", "/credentials"} {
+		for _, path := range []string{"", "/identifiers", "/memberships", "/consents", "/credentials"} {
 			var one json.RawMessage
 			victim.want(t, 200, "", "GET", path, "", "", &one)
 			all = append(all, one)
@@ -181,10 +187,10 @@ func TestIsolationMe(t *testing.T) {
 	before := state()
 
 	m := e.meAPI(t)
-	for _, path := range []string{"", "/identifiers", "/memberships", "/credentials", "/sessions", "/activity"} {
+	for _, path := range []string{"", "/identifiers", "/memberships", "/consents", "/credentials", "/sessions", "/activity"} {
 		var got json.RawMessage
 		m.want(t, 200, "", "GET", path, "", "", &got)
-		for _, secret := range []string{victimID.String(), theirs, userPhone, credentials.Passkeys[0].ID, memberships.Data[0].ID, sessions.Data[0].ID} {
+		for _, secret := range []string{victimID.String(), theirs, userPhone, credentials.Passkeys[0].ID, memberships.Data[0].ID, sessions.Data[0].ID, client} {
 			if strings.Contains(string(got), secret) {
 				t.Errorf("GET %s shows %s of another Account", path, secret)
 			}
@@ -203,6 +209,8 @@ func TestIsolationMe(t *testing.T) {
 	m.want(t, 404, "not_found", "DELETE", "/sessions/"+sessions.Data[0].ID, "", "", nil)
 	m.want(t, 404, "not_found", "PATCH", "/memberships/"+memberships.Data[0].ID, `{"attributes":{}}`, `"1"`, nil)
 	m.want(t, 404, "not_found", "DELETE", "/memberships/"+memberships.Data[0].ID, "", "", nil)
+
+	m.want(t, 404, "not_found", "DELETE", "/consents/ten_"+e.tenantID.String()+"/cli_"+client, "", "", nil)
 
 	// Those that name nothing change the caller alone.
 	var me struct{ Etag string }

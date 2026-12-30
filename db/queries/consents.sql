@@ -21,3 +21,16 @@ RETURNING scopes;
 DELETE FROM consents
 WHERE account_id = @account_id AND client_id = @client_id AND tenant_id = @tenant_id
 RETURNING scopes;
+
+-- name: ListOwnConsents :many
+-- What the account portal shows: the Account's Consents to Third-party
+-- Clients. One given before a Client became First-party is left out: it is
+-- not asked for any more, so withdrawing it would not keep the Client out.
+-- Account scope.
+SELECT co.client_id, c.client_id AS client_ref, c.name AS client_name,
+       co.tenant_id, t.slug AS tenant_slug, t.name AS tenant_name, co.scopes, co.granted_at
+FROM consents co
+JOIN clients c ON c.id = co.client_id
+JOIN tenants t ON t.id = co.tenant_id
+WHERE co.account_id = @account_id AND NOT c.first_party AND t.status <> 'deleted'
+ORDER BY c.name, t.name, co.client_id, co.tenant_id;

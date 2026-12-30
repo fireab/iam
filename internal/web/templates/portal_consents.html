@@ -1,0 +1,17 @@
+{{define "content"}}
+{{if not .Data}}<p>{{.M "account.consents.none"}}</p>{{else}}
+<p>{{.M "account.consents.intro"}}</p>
+<ul class="devices">
+{{range .Data}}  <li>
+    <span class="device">{{.Client}}</span>
+    <span class="device-meta">{{.Tenant}} · {{.Since}}</span>
+    <ul class="scopes">
+      {{range .Scopes}}<li>{{.}}</li>
+      {{end}}
+    </ul>
+    <details><summary>{{$.M "account.consents.withdraw"}}</summary>
+      <p>{{$.M "account.consents.withdraw_hint"}}</p>
+      <form method="post" action="/account/consents/withdraw">{{template "csrf" $}}<input type="hidden" name="tenant" value="{{.TenantID}}"><input type="hidden" name="client" value="{{.ClientID}}"><button type="submit" class="danger" aria-label="{{$.M "account.consents.withdraw"}} {{.Client}}, {{.Tenant}}">{{$.M "account.consents.withdraw"}}</button></form></details>
+  </li>
+{{end}}</ul>{{end}}
+{{end}}

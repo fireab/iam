@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const addConsent = `-- name: AddConsent :one
@@ -95,4 +96,58 @@ func (q *Queries) HoldConsent(ctx context.Context, arg HoldConsentParams) ([]str
 	var scopes []string
 	err := row.Scan(&scopes)
 	return scopes, err
+}
+
+const listOwnConsents = `-- name: ListOwnConsents :many
+SELECT co.client_id, c.client_id AS client_ref, c.name AS client_name,
+       co.tenant_id, t.slug AS tenant_slug, t.name AS tenant_name, co.scopes, co.granted_at
+FROM consents co
+JOIN clients c ON c.id = co.client_id
+JOIN tenants t ON t.id = co.tenant_id
+WHERE co.account_id = $1 AND NOT c.first_party AND t.status <> 'deleted'
+ORDER BY c.name, t.name, co.client_id, co.tenant_id
+`
+
+type ListOwnConsentsRow struct {
+	ClientID   uuid.UUID
+	ClientRef  string
+	ClientName string
+	TenantID   uuid.UUID
+	TenantSlug string
+	TenantName string
+	Scopes     []string
+	GrantedAt  pgtype.Timestamptz
+}
+
+// What the account portal shows: the Account's Consents to Third-party
+// Clients. One given before a Client became First-party is left out: it is
+// not asked for any more, so withdrawing it would not keep the Client out.
+// Account scope.
+func (q *Queries) ListOwnConsents(ctx context.Context, accountID uuid.UUID) ([]ListOwnConsentsRow, error) {
+	rows, err := q.db.Query(ctx, listOwnConsents, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListOwnConsentsRow{}
+	for rows.Next() {
+		var i ListOwnConsentsRow
+		if err := rows.Scan(
+			&i.ClientID,
+			&i.ClientRef,
+			&i.ClientName,
+			&i.TenantID,
+			&i.TenantSlug,
+			&i.TenantName,
+			&i.Scopes,
+			&i.GrantedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -350,4 +351,116 @@ func TestWithdrawConsent(t *testing.T) {
 	if r := b.refresh(t, tr.RefreshToken); r.status != http.StatusOK {
 		t.Errorf("refresh after consenting again = %+v", r)
 	}
+}
+
+// agree signs in to the Client in a Tenant, allows what it asks for and
+// returns its tokens.
+func (b *browser) agree(t *testing.T, tenant, scope string) tokenResponse {
+	t.Helper()
+	id, loc := b.enterAt(t, url.Values{"tenant": {tenant}, "scope": {scope}})
+	page := b.do(t, "GET", loc, nil, nil)
+	tr := b.exchange(t, b.codeAt(t, b.answer(t, id, page, "allow").header.Get("Location")))
+	if tr.status != http.StatusOK || tr.RefreshToken == "" {
+		t.Fatalf("token = %+v", tr)
+	}
+	return tr
+}
+
+// withdrawn checks that the Consent in the Login Tenant is gone, audited and
+// its Grant ended, and that the one in Beta works on.
+func (ce chooserEnv) withdrawn(t *testing.T, b *browser, login, beta tokenResponse) {
+	t.Helper()
+	if r := b.refresh(t, login.RefreshToken); r.Error != "invalid_grant" {
+		t.Errorf("refresh after withdrawal = %+v", r)
+	}
+	if r := b.refresh(t, beta.RefreshToken); r.status != http.StatusOK {
+		t.Errorf("refresh in the other Tenant = %+v", r)
+	}
+	if n := ce.count(t, `SELECT count(*) FROM audit_events WHERE action = 'consent.withdrawn' AND tenant_id = $1 AND actor_id = $2 AND subject_account_id = $2`, ce.login.ID, ce.acct.ID); n != 1 {
+		t.Errorf("consent.withdrawn audited %d times, want 1", n)
+	}
+}
+
+func TestMyConsents(t *testing.T) {
+	ce := newChooserEnv(t)
+	ce.thirdParty(t, "openid", "offline_access", "inventory:read")
+	client := ce.query(t, `SELECT id::text FROM clients WHERE client_id = $1`, ce.clientID)
+	ce.exec(t, `INSERT INTO permissions (id, client_id, name, description) VALUES ($1, $2, 'inventory:read', 'See stock levels')`, uuid.New(), client)
+	m, b := ce.meAPI(t), ce.browser(t)
+	login, beta := b.agree(t, "login", "openid offline_access inventory:read"), b.agree(t, "beta", "openid offline_access")
+
+	type consent struct {
+		Client struct {
+			ID, Name string
+			ClientID string `json:"client_id"`
+		}
+		Tenant struct{ ID, Slug, Name string }
+		Scopes []struct {
+			Name        string
+			Description *string
+		}
+		GrantedAt time.Time `json:"granted_at"`
+	}
+	var list struct{ Data []consent }
+	m.want(t, 200, "", "GET", "/consents", "", "", &list)
+	if len(list.Data) != 2 || list.Data[0].Tenant.Slug != "beta" || list.Data[1].Tenant.Slug != "login" {
+		t.Fatalf("%+v", list)
+	}
+	got := list.Data[1]
+	if got.Client.ID != "cli_"+client || got.Client.ClientID != ce.clientID || got.Client.Name != "Platform SPA" ||
+		got.Tenant.ID != "ten_"+ce.login.ID.String() || time.Since(got.GrantedAt) > time.Minute || len(got.Scopes) != 3 {
+		t.Errorf("%+v", got)
+	}
+	for _, s := range got.Scopes {
+		if (s.Name == "inventory:read") != (s.Description != nil && *s.Description == "See stock levels") {
+			t.Errorf("scope %s: description %v", s.Name, s.Description)
+		}
+	}
+
+	path := "/consents/" + got.Tenant.ID + "/" + got.Client.ID
+	for _, wrong := range []string{"/consents/ten_" + ce.gamma.ID.String() + "/" + got.Client.ID, "/consents/" + got.Tenant.ID + "/cli_" + uuid.NewString(), "/consents/x/y"} {
+		m.want(t, 404, "not_found", "DELETE", wrong, "", "", nil)
+	}
+	m.want(t, 204, "", "DELETE", path, "", "", nil)
+	m.want(t, 404, "not_found", "DELETE", path, "", "", nil)
+	m.want(t, 200, "", "GET", "/consents", "", "", &list)
+	if len(list.Data) != 1 || list.Data[0].Tenant.Slug != "beta" {
+		t.Errorf("after withdrawing: %+v", list)
+	}
+	ce.withdrawn(t, b, login, beta)
+
+	// A First-party Client asks for none, so there is none to withdraw.
+	ce.exec(t, `UPDATE clients SET first_party = true WHERE client_id = $1`, ce.clientID)
+	m.want(t, 200, "", "GET", "/consents", "", "", &list)
+	if len(list.Data) != 0 {
+		t.Errorf("of a First-party Client: %+v", list)
+	}
+	m.want(t, 404, "not_found", "DELETE", "/consents/ten_"+ce.beta.ID.String()+"/"+got.Client.ID, "", "", nil)
+}
+
+func TestPortalConsents(t *testing.T) {
+	ce := newChooserEnv(t)
+	ce.thirdParty(t, "openid", "email", "offline_access")
+	b, portal := ce.browser(t), ce.browser(t)
+	portal.goes(t, portal.openPortal(t, "consents", userPassword), "/account/consents", "You have not given any outside application access")
+	login, beta := b.agree(t, "login", "openid email offline_access"), b.agree(t, "beta", "openid offline_access")
+
+	page := portal.do(t, "GET", "/account/consents", nil, nil)
+	for _, want := range []string{"Platform SPA", "Login · last allowed 20", "Beta · last allowed 20", "See your email address"} {
+		if !strings.Contains(page.body, want) {
+			t.Errorf("the page misses %q:\n%s", want, page.body)
+		}
+	}
+	client := match(t, regexp.MustCompile(`name="client" value="([^"]+)"`), page.body)
+	form := func() url.Values { return url.Values{"tenant": {ce.login.ID.String()}, "client": {client}} }
+	if r := portal.do(t, "POST", "/account/consents/withdraw", form(), nil); r.status != http.StatusForbidden {
+		t.Errorf("without a CSRF token = %d", r.status)
+	}
+	ce.age(t) // needs no recent sign-in
+	portal.goes(t, portal.form(t, "/account/consents/withdraw", form()), "/account/consents?done=consent", "The access is withdrawn")
+	portal.form(t, "/account/consents/withdraw", form()).refused(t, "not possible any more")
+	if page = portal.do(t, "GET", "/account/consents", nil, nil); strings.Contains(page.body, "Login · ") || !strings.Contains(page.body, "Beta · ") {
+		t.Errorf("after withdrawing:\n%s", page.body)
+	}
+	ce.withdrawn(t, b, login, beta)
 }

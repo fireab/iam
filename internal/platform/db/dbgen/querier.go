@@ -292,6 +292,11 @@ type Querier interface {
 	ListMembers(ctx context.Context, arg ListMembersParams) ([]ListMembersRow, error)
 	// Every Role a Membership holds, as client_id/role.
 	ListMembershipRoleNames(ctx context.Context, arg ListMembershipRoleNamesParams) ([]string, error)
+	// What the account portal shows: the Account's Consents to Third-party
+	// Clients. One given before a Client became First-party is left out: it is
+	// not asked for any more, so withdrawing it would not keep the Client out.
+	// Account scope.
+	ListOwnConsents(ctx context.Context, accountID uuid.UUID) ([]ListOwnConsentsRow, error)
 	// What the account portal shows: the Account's active Memberships and those
 	// waiting for an answer, in Tenants that are active. Account scope.
 	ListOwnMemberships(ctx context.Context, accountID uuid.UUID) ([]ListOwnMembershipsRow, error)
