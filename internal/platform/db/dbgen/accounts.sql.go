@@ -25,6 +25,25 @@ func (q *Queries) ActivateAccount(ctx context.Context, id uuid.UUID) (int64, err
 	return result.RowsAffected(), nil
 }
 
+const cancelAccountDeletion = `-- name: CancelAccountDeletion :execrows
+UPDATE accounts SET status = 'active', deletion_requested_at = NULL, updated_at = now()
+WHERE id = $1 AND status = 'pending_deletion' AND deletion_requested_at > $2
+`
+
+type CancelAccountDeletionParams struct {
+	ID    uuid.UUID
+	Since pgtype.Timestamptz
+}
+
+// No row when it is not being deleted, or was asked for before since.
+func (q *Queries) CancelAccountDeletion(ctx context.Context, arg CancelAccountDeletionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelAccountDeletion, arg.ID, arg.Since)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const clearPrimaryIdentifier = `-- name: ClearPrimaryIdentifier :exec
 UPDATE account_identifiers
 SET is_primary = false
@@ -39,6 +58,23 @@ type ClearPrimaryIdentifierParams struct {
 func (q *Queries) ClearPrimaryIdentifier(ctx context.Context, arg ClearPrimaryIdentifierParams) error {
 	_, err := q.db.Exec(ctx, clearPrimaryIdentifier, arg.AccountID, arg.Kind)
 	return err
+}
+
+const deleteIdentifier = `-- name: DeleteIdentifier :execrows
+DELETE FROM account_identifiers WHERE id = $1 AND account_id = $2
+`
+
+type DeleteIdentifierParams struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+}
+
+func (q *Queries) DeleteIdentifier(ctx context.Context, arg DeleteIdentifierParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteIdentifier, arg.ID, arg.AccountID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const disableAccount = `-- name: DisableAccount :one
@@ -235,6 +271,34 @@ func (q *Queries) InsertIdentifier(ctx context.Context, arg InsertIdentifierPara
 	return i, err
 }
 
+const insertUsername = `-- name: InsertUsername :one
+INSERT INTO account_identifiers (id, account_id, kind, value_norm, is_primary, verified_at)
+VALUES ($1, $2, 'username', $3, true, now())
+RETURNING id, account_id, kind, value_norm, verified_at, is_primary, created_at
+`
+
+type InsertUsernameParams struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+	ValueNorm string
+}
+
+// There is nothing to verify about a username: it is usable at once.
+func (q *Queries) InsertUsername(ctx context.Context, arg InsertUsernameParams) (AccountIdentifier, error) {
+	row := q.db.QueryRow(ctx, insertUsername, arg.ID, arg.AccountID, arg.ValueNorm)
+	var i AccountIdentifier
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.Kind,
+		&i.ValueNorm,
+		&i.VerifiedAt,
+		&i.IsPrimary,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const listAccountIdentifiers = `-- name: ListAccountIdentifiers :many
 SELECT id, account_id, kind, value_norm, verified_at, is_primary, created_at FROM account_identifiers WHERE account_id = $1 ORDER BY kind, created_at
 `
@@ -299,6 +363,34 @@ func (q *Queries) MarkIdentifierVerified(ctx context.Context, id uuid.UUID) (Acc
 		&i.VerifiedAt,
 		&i.IsPrimary,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const requestAccountDeletion = `-- name: RequestAccountDeletion :one
+UPDATE accounts SET status = 'pending_deletion', deletion_requested_at = now(), updated_at = now()
+WHERE id = $1 AND status = 'active'
+RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version
+`
+
+// No row when the Account is not active.
+func (q *Queries) RequestAccountDeletion(ctx context.Context, id uuid.UUID) (Account, error) {
+	row := q.db.QueryRow(ctx, requestAccountDeletion, id)
+	var i Account
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.DisplayName,
+		&i.GivenName,
+		&i.FamilyName,
+		&i.Locale,
+		&i.PictureUrl,
+		&i.LastLoginAt,
+		&i.DeletionRequestedAt,
+		&i.DisabledReason,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }

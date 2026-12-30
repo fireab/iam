@@ -2,11 +2,13 @@ package tenancy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 )
 
@@ -44,4 +46,20 @@ func OwnMemberships(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) ([]OwnM
 		}
 	}
 	return out, nil
+}
+
+// EndMemberships removes every Membership of an Account that is being deleted,
+// also those that wait for an answer (docs/04 F15). tx is account-scoped. Each
+// Tenant gets membership.removed with the reason account_deleted.
+func EndMemberships(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, by audit.Actor) error {
+	tenants, err := dbgen.New(tx).ListAccountTenants(ctx, accountID)
+	if err != nil {
+		return fmt.Errorf("tenancy: list tenants of account: %w", err)
+	}
+	for _, id := range tenants {
+		if _, err := removeMember(ctx, tx, id, accountID, removedAccountDeleted, map[string]any{}, by); err != nil && !errors.Is(err, ErrMembershipNotFound) {
+			return err
+		}
+	}
+	return nil
 }

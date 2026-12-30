@@ -2,10 +2,7 @@ package web
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"embed"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
@@ -117,10 +114,10 @@ type LoginConfig struct {
 // Identifier is counted under a keyed pseudonym, whether or not an Account
 // has it, so known and unknown addresses are throttled alike.
 type LoginLimits struct {
-	Limiter       *ratelimit.Limiter
-	PerIP         ratelimit.Rule
-	Failures      ratelimit.FailurePolicy
-	IdentifierKey []byte // HMAC key for Identifier pseudonyms (derive it from the master key)
+	Limiter  *ratelimit.Limiter
+	PerIP    ratelimit.Rule
+	Failures ratelimit.FailurePolicy
+	Subjects ratelimit.Subjects
 }
 
 // Login serves the sign-in pages (docs/04 F1): identifier first, then
@@ -351,7 +348,7 @@ func (l *Login) identifierSubmit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, value, err := identity.ParseIdentifier(r.PostFormValue("identifier"), l.cfg.PhoneRegion)
+	_, value, err := identity.ParseLogin(r.PostFormValue("identifier"), l.cfg.PhoneRegion)
 	if err != nil {
 		l.identifierForm(v, r.PostFormValue("identifier"), "login.error.identifier_invalid")
 		return
@@ -422,18 +419,15 @@ func (l *Login) tooMany(w http.ResponseWriter, lc *i18n.Localizer, retryAfter ti
 		Error: msg(lc, "login.error.rate_limited", map[string]string{"Minutes": strconv.Itoa(minutes)})})
 }
 
-// pseudonym is the rate-limit subject of an Identifier: an HMAC of the
-// normalised value (the raw input, lowercased, when it is not a valid
-// one), never the value itself, computed alike for known and unknown
-// addresses.
+// pseudonym is the rate-limit subject of an Identifier: of the normalised
+// value (the raw input, lowercased, when it is not a valid one), computed
+// alike for known and unknown addresses.
 func (l *Login) pseudonym(identifier string) string {
-	_, norm, err := identity.ParseIdentifier(identifier, l.cfg.PhoneRegion)
+	_, norm, err := identity.ParseLogin(identifier, l.cfg.PhoneRegion)
 	if err != nil {
 		norm = strings.ToLower(strings.TrimSpace(identifier))
 	}
-	m := hmac.New(sha256.New, l.cfg.Limits.IdentifierKey)
-	m.Write([]byte(norm))
-	return hex.EncodeToString(m.Sum(nil))
+	return l.cfg.Limits.Subjects.Of(norm)
 }
 
 // passwordSubmit is step 2.
@@ -489,7 +483,7 @@ func (l *Login) passwordAttempt(w http.ResponseWriter, r *http.Request, lc *i18n
 // page. clientID is empty outside a sign-in request.
 func (l *Login) checkPassword(w http.ResponseWriter, r *http.Request, lc *i18n.Localizer, identifier, clientID string) (c passwordCheck, answered bool) {
 	ctx := r.Context()
-	kind, value, parseErr := identity.ParseIdentifier(identifier, l.cfg.PhoneRegion)
+	kind, value, parseErr := identity.ParseLogin(identifier, l.cfg.PhoneRegion)
 	c.value = value
 	password := r.PostFormValue("password")
 	actor := requestActor(r)

@@ -36,13 +36,14 @@ const (
 	StatusPendingDeletion = dbgen.AccountStatusPendingDeletion
 )
 
-// Kind is an Identifier kind. Usernames do not exist yet.
+// Kind is an Identifier kind.
 type Kind = dbgen.IdentifierKind
 
 // The Identifier kinds.
 const (
-	KindEmail = dbgen.IdentifierKindEmail
-	KindPhone = dbgen.IdentifierKindPhone
+	KindEmail    = dbgen.IdentifierKindEmail
+	KindPhone    = dbgen.IdentifierKindPhone
+	KindUsername = dbgen.IdentifierKindUsername // no message can go to it
 )
 
 // Account is one person's global identity, shared across Tenants (ADR 0002).

@@ -229,7 +229,7 @@ func (p *Passwords) set(ctx context.Context, c passwordChange) error {
 				return err
 			}
 			for _, i := range idents {
-				if !i.Verified() {
+				if !i.Verified() || i.Kind == KindUsername {
 					continue
 				}
 				if err := session.PublishNotice(ctx, tx, nil, accountID, session.NoticePasswordReset, "", map[string]any{"identifier_id": i.ID}); err != nil {

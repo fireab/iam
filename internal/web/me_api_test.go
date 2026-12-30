@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/fireab/iam/internal/account"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/tenancy"
 )
@@ -47,6 +48,9 @@ func (m meAPI) want(t *testing.T, status int, code, method, path, body, etag str
 		r.Header.Set("Origin", m.b.e.srv.URL)
 		r.Header.Set("X-CSRF-Token", m.b.e.login.APICSRF(r, sess.ID))
 	}
+	if method == http.MethodPost {
+		r.Header.Set("Idempotency-Key", uuid.NewString())
+	}
 	if body != "" {
 		r.Header.Set("Content-Type", "application/json")
 	}
@@ -62,6 +66,21 @@ func (m meAPI) want(t *testing.T, status int, code, method, path, body, etag str
 			t.Fatal(err)
 		}
 	}
+}
+
+// caller is the browser's signed-in Account, as the handlers see it.
+func (m meAPI) caller(t *testing.T) account.Caller {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	u, _ := url.Parse(m.b.e.srv.URL)
+	for _, c := range m.b.c.Jar.Cookies(u) {
+		r.AddCookie(c)
+	}
+	sess, err := m.b.e.login.RequestSession(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return account.CallerOf(r, sess)
 }
 
 func TestMyProfile(t *testing.T) {

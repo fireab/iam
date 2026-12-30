@@ -150,7 +150,7 @@ func (e *env) uncheckedAPI(t *testing.T, limits httpapi.Limits) http.Handler {
 		t.Fatal(err)
 	}
 	h, err := httpapi.NewHandler(httpapi.Config{Issuer: e.srv.URL, Verify: e.provider.VerifyServiceToken, Operations: ops,
-		Server:      &httpapi.Server{Onboarding: onboarding.New(e.d.Pool, e.passwords, e.contact.Sends), Pool: e.d.Pool, Webhooks: webhooks.New(e.keyring, false), Sessions: e.sessions},
+		Server:      &httpapi.Server{Onboarding: onboarding.New(e.d.Pool, e.passwords, e.contact.Sends), Pool: e.d.Pool, Webhooks: webhooks.New(e.keyring, false), Account: e.accounts},
 		Idempotency: httpapi.NewIdempotency(e.d.Pool, e.keyring),
 		Session:     e.login.RequestSession, CSRF: e.login.CheckAPICSRF, Limits: limits,
 	})

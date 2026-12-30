@@ -47,6 +47,8 @@ const (
 	ActionReset            = "mfa.reset"
 	ActionVerified         = "mfa.verified"
 	ActionRecoveryCodeUsed = "mfa.recovery_code.used"
+
+	ActionRecoveryCodesRegenerated = "mfa.recovery_codes.regenerated"
 )
 
 // Recovery codes: 10 codes of 10 characters from 32 unambiguous symbols
@@ -355,33 +357,24 @@ func (s *Service) UseRecoveryCode(ctx context.Context, accountID uuid.UUID, code
 }
 
 // RemoveTOTP deletes a confirmed TOTP factor of the Account. When it was
-// the last factor, the recovery codes go too: they are a fallback for a
+// the last one, the recovery codes go too: they are a fallback for a
 // factor, not a factor of their own. Audited and announced as mfa.removed.
-// (The account portal that calls it is M6.)
-func (s *Service) RemoveTOTP(ctx context.Context, accountID, credentialID uuid.UUID, by audit.Actor) error {
-	return s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		q := dbgen.New(tx)
+// The Account's other IAM Sessions end (docs/04 F10): keep is the session
+// making the change.
+func (s *Service) RemoveTOTP(ctx context.Context, accountID, credentialID, keep uuid.UUID, by audit.Actor) error {
+	return s.remove(ctx, accountID, keep, by, func(q *dbgen.Queries) (map[string]any, error) {
 		n, err := q.DeleteTOTP(ctx, dbgen.DeleteTOTPParams{ID: credentialID, AccountID: accountID})
 		if err != nil {
-			return fmt.Errorf("mfa: remove: %w", err)
+			return nil, err
 		}
 		if n == 0 {
-			return ErrNotFound
+			return nil, ErrNotFound
 		}
 		left, err := q.CountConfirmedTOTP(ctx, accountID)
-		if err != nil {
-			return fmt.Errorf("mfa: count factors: %w", err)
+		if err == nil && left == 0 {
+			err = q.DeleteRecoveryCodes(ctx, accountID)
 		}
-		if left == 0 {
-			if err := q.DeleteRecoveryCodes(ctx, accountID); err != nil {
-				return fmt.Errorf("mfa: drop recovery codes: %w", err)
-			}
-		}
-		details := map[string]any{"factor": "totp", "credential_id": credentialID, "recovery_codes_removed": left == 0}
-		if err := record(ctx, tx, by, accountID, ActionRemoved, audit.Success, details); err != nil {
-			return err
-		}
-		return announce(ctx, tx, accountID, ActionRemoved, details)
+		return map[string]any{"factor": "totp", "credential_id": credentialID, "recovery_codes_removed": left == 0}, err
 	})
 }
 

@@ -4705,8 +4705,9 @@ paths:
 
         Errors of its own:
 
-        - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-      x-status: planned
+        - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
+        - `422 validation_failed` with `not_reachable`: no code can be sent there, such as an SMS none of your Tenants pays for.
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -4767,7 +4768,7 @@ paths:
 
         - `409 identifier_taken`: another Account has it; only someone who holds it learns this.
         - `422 code_invalid`: the code is wrong or expired.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -4826,8 +4827,9 @@ paths:
 
         Errors of its own:
 
-        - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-      x-status: planned
+        - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
+        - `409 invalid_state`: it is not verified.
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -4878,9 +4880,9 @@ paths:
 
         Errors of its own:
 
-        - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-        - `409 in_use`: it is the last verified one, or the phone of the SMS factor.
-      x-status: planned
+        - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
+        - `409 in_use`: it is the last verified email address or phone number, or the phone of the SMS factor.
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -4911,6 +4913,73 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+
+  /api/v1/me/username:change:
+    post:
+      tags: [Account (self-service)]
+      operationId: setMyUsername
+      summary: Set your username
+      description: |
+        Another way to sign in, beside your email address and phone number. It replaces the one you have, which is free for others at once. Remove it with `DELETE /me/identifiers/{idf}`.
+
+        A username needs no code, no message can go to it, and it does not count as a verified Identifier when you remove another one.
+
+        Always the signed-in Account. No `tenant_id` applies.
+
+        Errors of its own:
+
+        - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
+        - `409 identifier_taken`: another Account has it.
+      x-status: implemented
+      x-ticket: 123ru7v3chc
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UsernameSet'
+            examples:
+              example:
+                value: { username: ana.bekele }
+      responses:
+        '200':
+          description: Done.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountIdentifier'
+              examples:
+                example:
+                  value: { id: idf_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c0e, kind: username, value: ana.bekele, verified: true, primary: true }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/v1/me/credentials:
     get:
       tags: [Account (self-service)]
@@ -4920,7 +4989,7 @@ paths:
         Never returns a secret.
 
         Always the signed-in Account. No `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -4963,9 +5032,10 @@ paths:
 
         Errors of its own:
 
+        - `403 reauthentication_required`: the Account has a second factor and this sign-in did not pass it: sign in again first.
         - `422 password_incorrect`: the current password is wrong.
         - `422 password_refused`: the new password is too short or breached.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5019,8 +5089,8 @@ paths:
 
         Errors of its own:
 
-        - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-      x-status: planned
+        - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5082,7 +5152,7 @@ paths:
         Errors of its own:
 
         - `422 code_invalid`: the code is wrong or expired.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5140,12 +5210,14 @@ paths:
       operationId: removeMyTotp
       summary: Remove an authenticator app
       description: |
+        Ends your other IAM Sessions.
+
         Always the signed-in Account; an ID of another Account answers `404`. No `tenant_id` applies.
 
         Errors of its own:
 
-        - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-      x-status: planned
+        - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5184,8 +5256,8 @@ paths:
 
         Errors of its own:
 
-        - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-      x-status: planned
+        - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5236,7 +5308,7 @@ paths:
         Errors of its own:
 
         - `422 passkey_refused`: the answer does not fit the options, or they expired.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5291,12 +5363,14 @@ paths:
       operationId: removeMyPasskey
       summary: Remove a passkey
       description: |
+        Ends your other IAM Sessions.
+
         Always the signed-in Account; an ID of another Account answers `404`. No `tenant_id` applies.
 
         Errors of its own:
 
-        - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-      x-status: planned
+        - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5335,9 +5409,9 @@ paths:
 
         Errors of its own:
 
-        - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-        - `422 validation_failed`: the phone is not verified or not yours.
-      x-status: planned
+        - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
+        - `422 validation_failed`: the phone is not verified or not yours, or none of your Tenants sends codes to it.
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5391,12 +5465,14 @@ paths:
       operationId: disableMySmsFactor
       summary: Stop using SMS codes
       description: |
+        Ends your other IAM Sessions.
+
         Always the signed-in Account. No `tenant_id` applies.
 
         Errors of its own:
 
-        - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-      x-status: planned
+        - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5433,9 +5509,9 @@ paths:
 
         Errors of its own:
 
-        - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-        - `409 invalid_state`: the Account has no second factor.
-      x-status: planned
+        - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
+        - `409 invalid_state`: the Account has no authenticator app: the codes stand in for one.
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -5513,6 +5589,40 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Account (self-service)]
+      operationId: endMySessions
+      summary: Sign out everywhere
+      description: |
+        Ends every IAM Session of the Account, also the one that makes this request, and revokes their Grants. The Clients hear it by back-channel logout.
+
+        Always the signed-in Account. No `tenant_id` applies.
+      x-status: implemented
+      x-ticket: 123ru7v3chc
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '204':
+          description: Done.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/v1/me/sessions/{ses}:
     delete:
       tags: [Account (self-service)]
@@ -5861,16 +5971,19 @@ paths:
       operationId: deleteMe
       summary: Delete your Account
       description: |
-        Ends every IAM Session and Membership. The data is purged after 14 days
+        Ends every IAM Session and Membership at once; each Tenant's Webhooks
+        receive `membership.removed`. The data is purged after 14 days
         (docs/04 F15).
+
+        Until then, signing in shows a page to keep the Account. There is no operation for it, since no IAM Session is left to call it with. The Memberships do not come back.
 
         Always the signed-in Account. No `tenant_id` applies.
 
         Errors of its own:
 
-        - `403 reauthentication_required`: the sign-in is too long ago: sign in again first.
-        - `409 last_platform_admin`: you are the only Platform Admin.
-      x-status: planned
+        - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
+        - `409 last_platform_admin`: you are the only Platform Admin. Not answered yet: Platform Admins come with the platform console.
+      x-status: implemented
       x-ticket: 123ru7v3chc
       security:
         - sessionCookie: []
@@ -6765,7 +6878,7 @@ components:
         | 401 | `unauthenticated` | No valid token or session |
         | 403 | `insufficient_scope` | The token lacks the scope |
         | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
-        | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+        | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
         | 403 | `not_owner` | The Platform defines this, not the Tenant |
         | 404 | `not_found` | No such resource, or it belongs to another Tenant |
         | 409 | `idempotency_in_progress` | The first request with this key is still running |
@@ -9001,6 +9114,16 @@ components:
           type: string
           format: date-time
           description: When the code stops working.
+    UsernameSet:
+      type: object
+      required: [username]
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          minLength: 3
+          maxLength: 32
+          description: Letters, digits, dots, dashes and underscores, starting with a letter. Stored in lower case.
     IdentifierVerify:
       type: object
       required: [verification_id, code]

@@ -257,6 +257,32 @@ func (q *Queries) ListAccountMemberships(ctx context.Context, accountID uuid.UUI
 	return items, nil
 }
 
+const listAccountTenants = `-- name: ListAccountTenants :many
+SELECT tenant_id FROM memberships WHERE account_id = $1 ORDER BY tenant_id
+`
+
+// Every Tenant where the Account has a Membership of any status. Account
+// scope. Ordered, so that two that end them all lock alike.
+func (q *Queries) ListAccountTenants(ctx context.Context, accountID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listAccountTenants, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var tenant_id uuid.UUID
+		if err := rows.Scan(&tenant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEligibleTenants = `-- name: ListEligibleTenants :many
 SELECT t.id, t.slug, t.name
 FROM memberships m

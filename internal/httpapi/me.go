@@ -2,13 +2,9 @@ package httpapi
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"net/http"
 	"net/url"
-	"slices"
-	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -46,7 +42,7 @@ func (s *Server) GetMe(ctx context.Context, _ apigen.GetMeRequestObject) (apigen
 	}); err != nil {
 		return nil, err
 	}
-	out := account(acc)
+	out := meOf(acc)
 	return apigen.GetMe200JSONResponse{Body: out, Headers: apigen.GetMe200ResponseHeaders{ETag: &out.Etag}}, nil
 }
 
@@ -75,11 +71,11 @@ func (s *Server) UpdateMe(ctx context.Context, r apigen.UpdateMeRequestObject) (
 	if err != nil {
 		return nil, err
 	}
-	out := account(acc)
+	out := meOf(acc)
 	return apigen.UpdateMe200JSONResponse{Body: out, Headers: apigen.UpdateMe200ResponseHeaders{ETag: &out.Etag}}, nil
 }
 
-func account(a identity.Account) apigen.Me {
+func meOf(a identity.Account) apigen.Me {
 	locale := apigen.ProfileLocale(a.Locale)
 	return apigen.Me{
 		Id: "acc_" + a.ID.String(), Status: apigen.AccountStatus(a.Status), CreatedAt: a.CreatedAt.UTC(), Etag: etag(a.Version),
@@ -162,7 +158,7 @@ func (s *Server) ListMySessions(ctx context.Context, _ apigen.ListMySessionsRequ
 	if err != nil {
 		return nil, err
 	}
-	devices, err := s.Sessions.Devices(ctx, c.AccountID)
+	devices, err := s.Account.Sessions.Devices(ctx, c.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -190,19 +186,33 @@ func (s *Server) EndMySession(ctx context.Context, r apigen.EndMySessionRequestO
 	if err != nil {
 		return nil, err
 	}
-	ended, err := s.Sessions.End(ctx, []uuid.UUID{id}, c.AccountID, session.ReasonLogout, c.Actor)
-	if err != nil {
-		return nil, err
-	}
-	if len(ended) == 0 {
+	if err := s.Account.EndSession(ctx, c, id); errors.Is(err, session.ErrNotFound) {
 		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
 	}
 	return apigen.EndMySession204Response{}, nil
 }
 
+// EndMySessions signs out everywhere, here too.
+func (s *Server) EndMySessions(ctx context.Context, _ apigen.EndMySessionsRequestObject) (apigen.EndMySessionsResponseObject, error) {
+	c, err := me(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Account.SignOutEverywhere(ctx, c); err != nil {
+		return nil, err
+	}
+	return apigen.EndMySessions204Response{}, nil
+}
+
 // ListMyMemberships lists the Tenants the Account belongs to or is invited to.
 func (s *Server) ListMyMemberships(ctx context.Context, _ apigen.ListMyMembershipsRequestObject) (apigen.ListMyMembershipsResponseObject, error) {
-	all, err := s.ownMemberships(ctx)
+	c, err := me(ctx)
+	if err != nil {
+		return nil, err
+	}
+	all, err := s.Account.Memberships(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -211,36 +221,6 @@ func (s *Server) ListMyMemberships(ctx context.Context, _ apigen.ListMyMembershi
 		out.Data = append(out.Data, ownMembership(m))
 	}
 	return out, nil
-}
-
-func (s *Server) ownMemberships(ctx context.Context) ([]tenancy.OwnMembership, error) {
-	c, err := me(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var all []tenancy.OwnMembership
-	err = s.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		all, err = tenancy.OwnMemberships(ctx, tx, c.AccountID)
-		return err
-	})
-	return all, err
-}
-
-// myMembership finds the caller's Membership that a path names.
-func (s *Server) myMembership(ctx context.Context, mem string) (tenancy.OwnMembership, error) {
-	id, err := pathID("mem_", mem)
-	if err != nil {
-		return tenancy.OwnMembership{}, err
-	}
-	all, err := s.ownMemberships(ctx)
-	if err != nil {
-		return tenancy.OwnMembership{}, err
-	}
-	i := slices.IndexFunc(all, func(m tenancy.OwnMembership) bool { return m.ID == id })
-	if i < 0 {
-		return tenancy.OwnMembership{}, ErrNotFound
-	}
-	return all[i], nil
 }
 
 func ownMembership(m tenancy.OwnMembership) apigen.MyMembership {
@@ -277,7 +257,14 @@ func (s *Server) UpdateMyMembership(ctx context.Context, r apigen.UpdateMyMember
 	if err != nil {
 		return nil, err
 	}
-	m, err := s.myMembership(ctx, r.Mem)
+	id, err := pathID("mem_", r.Mem)
+	if err != nil {
+		return nil, err
+	}
+	m, err := s.Account.Membership(ctx, c, id)
+	if errors.Is(err, tenancy.ErrMembershipNotFound) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -313,38 +300,19 @@ func (s *Server) LeaveMyMembership(ctx context.Context, r apigen.LeaveMyMembersh
 	if err != nil {
 		return nil, err
 	}
-	m, err := s.myMembership(ctx, r.Mem)
+	id, err := pathID("mem_", r.Mem)
 	if err != nil {
 		return nil, err
 	}
-	if m.Status != tenancy.MembershipActive {
-		return nil, errMembershipPending
-	}
-	err = s.Pool.InTenantTx(ctx, m.TenantID, func(tx pgx.Tx) error {
-		_, err := tenancy.LeaveTenant(ctx, tx, m.TenantID, c.AccountID, c.Actor)
-		return err
-	})
-	if errors.Is(err, tenancy.ErrMembershipNotFound) {
+	switch err := s.Account.Leave(ctx, c, id); {
+	case errors.Is(err, tenancy.ErrMembershipNotFound):
 		return nil, ErrNotFound
-	}
-	if err != nil {
+	case errors.Is(err, tenancy.ErrMembershipPending):
+		return nil, errMembershipPending
+	case err != nil:
 		return nil, err
 	}
 	return apigen.LeaveMyMembership204Response{}, nil
-}
-
-// ActivityActions are the audit events the Account's own activity shows. The
-// account portal has a text for each (locales, "activity.<action>"). Left out
-// is what a sign-in writes on its way (login.tenant_resolved, mfa.verified,
-// token.issued) and what others did about the Account before it was a Member.
-var ActivityActions = []string{
-	"account.activated", "account.created", "account.disabled", "account.updated",
-	"consent.given", "consent.withdrawn", "credential.changed", "grants.revoked",
-	"identifier.added", "identifier.primary_changed", "identifier.removed", "identifier.verified",
-	"login.failed", "login.reauthenticated", "login.succeeded",
-	"membership.created", "membership.removed", "membership.suspended", "membership.updated",
-	"mfa.enrolled", "mfa.passkey_sign_count_regression", "mfa.removed", "mfa.reset",
-	"password.reset_requested", "role.assigned", "role.unassigned", "session.revoked",
 }
 
 // ListMyActivity lists what happened to the Account, newest first.
@@ -359,48 +327,32 @@ func (s *Server) ListMyActivity(ctx context.Context, r apigen.ListMyActivityRequ
 	}
 	var before audit.Position
 	if r.Params.Cursor != nil {
-		if before, err = positionOf(*r.Params.Cursor); err != nil {
-			return nil, err
+		if before, err = audit.ParseCursor(*r.Params.Cursor); err != nil {
+			return nil, errBadCursor
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, auditReadTimeout)
 	defer cancel()
+	page, err := s.Account.Activity(ctx, c, before, limit)
+	if err != nil {
+		return nil, err
+	}
 	out := apigen.ListMyActivity200JSONResponse{Data: []apigen.Activity{}, NextCursor: nullable.NewNullNullable[string]()}
-	err = s.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		rows, err := audit.Activity(ctx, tx, c.AccountID, ActivityActions, before, int32(limit)+1) // #nosec G115 -- at most maxLimit
-		if err != nil {
-			return err
-		}
-		if len(rows) > limit {
-			rows = rows[:limit]
-			last := rows[limit-1]
-			out.NextCursor = nullable.NewNullableWithValue(positionCursor(audit.Position{At: last.OccurredAt, ID: last.ID}))
-		}
-		tenants := map[uuid.UUID]tenancy.Tenant{}
-		for _, e := range rows {
-			if e.TenantID != nil {
-				if _, seen := tenants[*e.TenantID]; !seen {
-					t, err := tenancy.GetTenant(ctx, tx, *e.TenantID)
-					if err != nil && !errors.Is(err, tenancy.ErrNotFound) {
-						return err
-					}
-					tenants[*e.TenantID] = t
-				}
-			}
-			out.Data = append(out.Data, activity(e, c.AccountID, tenants))
-		}
-		return nil
-	})
-	return out, err
+	if page.Next != nil {
+		out.NextCursor.Set(page.Next.Cursor())
+	}
+	for _, e := range page.Entries {
+		out.Data = append(out.Data, activity(e, c, page.Tenants))
+	}
+	return out, nil
 }
 
-func activity(e audit.Entry, self uuid.UUID, tenants map[uuid.UUID]tenancy.Tenant) apigen.Activity {
+func activity(e audit.Entry, c AccountCaller, tenants map[uuid.UUID]tenancy.Tenant) apigen.Activity {
 	out := apigen.Activity{
 		Id: "evt_" + e.ID.String(), OccurredAt: e.OccurredAt, Action: e.Action, Result: apigen.ActivityResult(e.Result),
-		ByYou: e.ActorType == audit.ActorAccount && e.ActorID != nil && *e.ActorID == self,
+		ByYou: c.ByCaller(e),
 		Ip:    nullable.NewNullNullable[string](), UserAgent: nullable.NewNullNullable[string](), Tenant: nullable.NewNullNullable[apigen.TenantSummary](),
 	}
-	// Where an admin works from is not the Account's to know.
 	if out.ByYou {
 		out.UserAgent = nullableText(e.UserAgent)
 		if e.IP != nil {
@@ -411,22 +363,4 @@ func activity(e audit.Entry, self uuid.UUID, tenants map[uuid.UUID]tenancy.Tenan
 		out.Tenant.Set(tenantSummary(tenants[*e.TenantID]))
 	}
 	return out
-}
-
-// positionCursor and positionOf carry a place in a list ordered by time.
-func positionCursor(p audit.Position) string {
-	raw := binary.BigEndian.AppendUint64(nil, uint64(p.At.UnixMicro())) // #nosec G115 -- the clock is after 1970
-	return base64.RawURLEncoding.EncodeToString(append(raw, p.ID[:]...))
-}
-
-func positionOf(cursor string) (audit.Position, error) {
-	raw, err := base64.RawURLEncoding.DecodeString(cursor)
-	if err != nil || len(raw) != 24 {
-		return audit.Position{}, errBadCursor
-	}
-	at := int64(binary.BigEndian.Uint64(raw)) // #nosec G115 -- checked next
-	if at < 0 || at > 1<<55 {
-		return audit.Position{}, errBadCursor
-	}
-	return audit.Position{At: time.UnixMicro(at), ID: uuid.UUID(raw[8:])}, nil
 }

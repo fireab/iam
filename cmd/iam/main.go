@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fireab/iam/internal/account"
 	"github.com/fireab/iam/internal/buildinfo"
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/contact"
@@ -156,7 +157,7 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		}
 		rl := cfg.RateLimits
 		loginLimits := web.LoginLimits{
-			Limiter: limiter, PerIP: rule(rl.LoginIP), IdentifierKey: idKey,
+			Limiter: limiter, PerIP: rule(rl.LoginIP), Subjects: idKey,
 			Failures: ratelimit.FailurePolicy{
 				Window: rl.LoginFailureWindow, BackoffAfter: rl.LoginBackoffAfter, BackoffBase: time.Second,
 				BackoffMax: rl.LoginBackoffMax, LockAfter: rl.LoginLockAfter, LockFor: rl.LoginLockFor,
@@ -174,9 +175,15 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 			return err
 		}
 		people := onboarding.New(infra.pool, passwords, codes.Sends)
+		factors := mfa.NewService(infra.pool, infra.keyring, limiter, mfaIssuer, sessions)
+		accounts := account.New(account.Deps{
+			Pool: infra.pool, Redis: infra.rdb, Passwords: passwords, MFA: factors, Passkeys: passkeys, Contact: codes, Sessions: sessions,
+			MinPassword: resets.AccountMinLength, PhoneRegion: cfg.Notify.PhoneRegion,
+			Attempts: account.Attempts{Limiter: limiter, Policy: loginLimits.Failures, Subjects: idKey},
+		})
 		login, err := web.NewLogin(web.LoginConfig{
 			Requests: provider, Pool: infra.pool, Passwords: passwords,
-			Sessions: sessions, MFA: mfa.NewService(infra.pool, infra.keyring, limiter, mfaIssuer, sessions),
+			Sessions: sessions, MFA: factors,
 			Passkeys: passkeys, Issuer: issuer, CSRFKey: csrfKey,
 			Limits: loginLimits, Contact: codes, Recovery: resets, PhoneRegion: cfg.Notify.PhoneRegion,
 			Invitations: people,
@@ -186,7 +193,7 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		}
 		deps.OIDC = provider.Handler()
 		deps.Login = login.Handler()
-		if deps.API, err = newAPI(issuer, cfg.Env == config.EnvDev, provider, infra, people, login, sessions,
+		if deps.API, err = newAPI(issuer, cfg.Env == config.EnvDev, provider, infra, people, login, accounts,
 			httpapi.Limits{Limiter: limiter, PerClient: rule(rl.APIClient), PerAccount: rule(rl.APIAccount)}); err != nil {
 			return err
 		}
@@ -196,14 +203,14 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 
 // newAPI builds the Management API: the operations of api/openapi.yaml whose
 // x-status is implemented.
-func newAPI(issuer string, dev bool, provider *oidcprovider.Provider, in infra, people *onboarding.Service, login *web.Login, sessions *session.Store, limits httpapi.Limits) (http.Handler, error) {
+func newAPI(issuer string, dev bool, provider *oidcprovider.Provider, in infra, people *onboarding.Service, login *web.Login, accounts *account.Service, limits httpapi.Limits) (http.Handler, error) {
 	ops, err := httpapi.ContractOperations()
 	if err != nil {
 		return nil, err
 	}
 	return httpapi.NewHandler(httpapi.Config{
 		Issuer: issuer, Verify: provider.VerifyServiceToken, Operations: ops,
-		Server:      &httpapi.Server{Onboarding: people, Pool: in.pool, Webhooks: webhooks.New(in.keyring, dev), Sessions: sessions},
+		Server:      &httpapi.Server{Onboarding: people, Pool: in.pool, Webhooks: webhooks.New(in.keyring, dev), Account: accounts},
 		Idempotency: httpapi.NewIdempotency(in.pool, in.keyring),
 		Session:     login.RequestSession, CSRF: login.CheckAPICSRF, Limits: limits,
 	})

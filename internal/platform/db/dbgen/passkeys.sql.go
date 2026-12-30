@@ -35,6 +35,23 @@ func (q *Queries) DeleteAllPasskeys(ctx context.Context, accountID uuid.UUID) (i
 	return result.RowsAffected(), nil
 }
 
+const deletePasskey = `-- name: DeletePasskey :execrows
+DELETE FROM webauthn_credentials WHERE id = $1 AND account_id = $2
+`
+
+type DeletePasskeyParams struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+}
+
+func (q *Queries) DeletePasskey(ctx context.Context, arg DeletePasskeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePasskey, arg.ID, arg.AccountID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const holdPasskey = `-- name: HoldPasskey :one
 SELECT id FROM webauthn_credentials WHERE id = $1 FOR SHARE
 `

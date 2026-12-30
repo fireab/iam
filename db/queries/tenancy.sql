@@ -147,3 +147,8 @@ FROM memberships m
 JOIN tenants t ON t.id = m.tenant_id
 WHERE m.account_id = @account_id AND m.status IN ('pending', 'active') AND t.status = 'active'
 ORDER BY t.name, m.id;
+
+-- name: ListAccountTenants :many
+-- Every Tenant where the Account has a Membership of any status. Account
+-- scope. Ordered, so that two that end them all lock alike.
+SELECT tenant_id FROM memberships WHERE account_id = @account_id ORDER BY tenant_id;

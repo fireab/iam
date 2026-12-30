@@ -252,10 +252,12 @@ func (s *Service) MinLength(ctx context.Context, t string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return s.minLength(ctx, tk.AccountID)
+	return s.AccountMinLength(ctx, tk.AccountID)
 }
 
-func (s *Service) minLength(ctx context.Context, accountID uuid.UUID) (int, error) {
+// AccountMinLength is how long a password of the Account must be: the
+// longest any of its Tenants asks.
+func (s *Service) AccountMinLength(ctx context.Context, accountID uuid.UUID) (int, error) {
 	longest := *policy.Defaults().Password.MinLength
 	tenants, err := tenancy.ActiveTenants(ctx, s.Pool, accountID)
 	if err != nil {
@@ -316,7 +318,7 @@ func (s *Service) Reset(ctx context.Context, t, password string, by audit.Actor)
 	if err != nil {
 		return identity.Identifier{}, err
 	}
-	minLength, err := s.minLength(ctx, tk.AccountID)
+	minLength, err := s.AccountMinLength(ctx, tk.AccountID)
 	if err != nil {
 		return identity.Identifier{}, err
 	}

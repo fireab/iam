@@ -2,6 +2,9 @@ package audit
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -17,6 +20,28 @@ import (
 type Position struct {
 	At time.Time
 	ID uuid.UUID
+}
+
+// Cursor is the position as text for a link to the next page.
+func (p Position) Cursor() string {
+	raw := binary.BigEndian.AppendUint64(nil, uint64(p.At.UnixMicro())) // #nosec G115 -- the clock is after 1970
+	return base64.RawURLEncoding.EncodeToString(append(raw, p.ID[:]...))
+}
+
+// ErrBadCursor is for text that Cursor did not make.
+var ErrBadCursor = errors.New("audit: bad cursor")
+
+// ParseCursor reads what Cursor made.
+func ParseCursor(cursor string) (Position, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil || len(raw) != 24 {
+		return Position{}, ErrBadCursor
+	}
+	at := int64(binary.BigEndian.Uint64(raw)) // #nosec G115 -- checked next
+	if at < 0 || at > 1<<55 {
+		return Position{}, ErrBadCursor
+	}
+	return Position{At: time.UnixMicro(at), ID: uuid.UUID(raw[8:])}, nil
 }
 
 // Activity returns a page of what happened to an Account, in any Tenant and

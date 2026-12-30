@@ -49,6 +49,7 @@ const (
 	ReasonMembershipSuspended = "membership_suspended"
 	ReasonMembershipRemoved   = "membership_removed"
 	ReasonAccountDisabled     = "account_disabled"
+	ReasonAccountDeleted      = "account_deleted"
 	ReasonClientDisabled      = "client_disabled"
 )
 

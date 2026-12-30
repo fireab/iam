@@ -65,3 +65,23 @@ SET display_name = sqlc.narg(display_name), given_name = sqlc.narg(given_name), 
     picture_url = sqlc.narg(picture_url), locale = @locale, version = version + 1, updated_at = now()
 WHERE id = @id AND version = @version
 RETURNING *;
+
+-- name: InsertUsername :one
+-- There is nothing to verify about a username: it is usable at once.
+INSERT INTO account_identifiers (id, account_id, kind, value_norm, is_primary, verified_at)
+VALUES (@id, @account_id, 'username', @value_norm, true, now())
+RETURNING *;
+
+-- name: DeleteIdentifier :execrows
+DELETE FROM account_identifiers WHERE id = @id AND account_id = @account_id;
+
+-- name: RequestAccountDeletion :one
+-- No row when the Account is not active.
+UPDATE accounts SET status = 'pending_deletion', deletion_requested_at = now(), updated_at = now()
+WHERE id = @id AND status = 'active'
+RETURNING *;
+
+-- name: CancelAccountDeletion :execrows
+-- No row when it is not being deleted, or was asked for before since.
+UPDATE accounts SET status = 'active', deletion_requested_at = NULL, updated_at = now()
+WHERE id = @id AND status = 'pending_deletion' AND deletion_requested_at > @since;
