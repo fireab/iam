@@ -4660,7 +4660,10 @@ paths:
       tags: [Account (self-service)]
       operationId: listMyIdentifiers
       summary: List your Identifiers
-      description: Always the signed-in Account. No `tenant_id` applies.
+      description: |
+        Always the signed-in Account. No `tenant_id` applies.
+
+        While this IAM Session has yet to pass the second factor the Account has, the `value` of a phone is masked, as in `+251••••••567`: it may be what receives the codes.
       x-status: implemented
       x-ticket: 123ru7v3chc
       security:
@@ -4766,6 +4769,7 @@ paths:
 
         Errors of its own:
 
+        - `403 reauthentication_required`: the Account got a second factor meanwhile, and this IAM Session has not passed it.
         - `409 identifier_taken`: another Account has it; only someone who holds it learns this.
         - `422 code_invalid`: the code is wrong or expired.
       x-status: implemented
@@ -5077,6 +5081,8 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Busy'
   /api/v1/me/credentials/totp:
     post:
       tags: [Account (self-service)]
@@ -5151,6 +5157,7 @@ paths:
 
         Errors of its own:
 
+        - `403 reauthentication_required`: the Account got a second factor meanwhile, and this IAM Session has not passed it.
         - `422 code_invalid`: the code is wrong or expired.
       x-status: implemented
       x-ticket: 123ru7v3chc
@@ -5307,6 +5314,7 @@ paths:
 
         Errors of its own:
 
+        - `403 reauthentication_required`: the Account got a second factor meanwhile, and this IAM Session has not passed it.
         - `422 passkey_refused`: the answer does not fit the options, or they expired.
       x-status: implemented
       x-ticket: 123ru7v3chc
@@ -5782,6 +5790,7 @@ paths:
 
         Errors of its own:
 
+        - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
         - `409 invalid_state`: the Membership is not `active`; decline its Invitation instead.
       x-status: implemented
       x-ticket: 123ru7v3chc
@@ -6739,6 +6748,30 @@ components:
                 title: Too many requests
                 status: 429
                 instance: urn:trace:4bf92f3577b34da6a3ce929d0e0e4736
+    Busy:
+      description: |
+        Too many passwords are being checked. Nothing was done: wait `Retry-After`
+        seconds and send it again.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimit-Limit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimit-Remaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimit-Reset'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            busy:
+              value:
+                type: https://iam.example.com/errors/busy
+                title: Too busy to check a password now
+                status: 503
+                instance: urn:trace:4bf92f3577b34da6a3ce929d0e0e4736
     InternalError:
       description: |
         Something failed on our side. Repeat a POST with the same
@@ -6913,6 +6946,7 @@ components:
         | 429 | `rate_limited` | Too many requests |
         | 429 | `resend_limit_reached` | The Invitation was sent too often today |
         | 500 | `internal_error` | Our fault; the details are only logged |
+        | 503 | `busy` | Too many passwords are being checked; try again |
       required: [type, title, status]
       properties:
         type:

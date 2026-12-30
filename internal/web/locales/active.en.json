@@ -192,7 +192,6 @@
   "account.tenants.intro": "The organizations you belong to, and those that invite you.",
   "account.tenants.active": "Member",
   "account.tenants.pending": "Invited",
-  "account.tenants.suspended": "Suspended by the organization",
   "account.tenants.leave": "Leave",
   "account.tenants.leave_hint": "You lose access to this organization at once. To come back, it must invite you again.",
   "account.activity.intro": "What happened to your account. If you do not recognize something, change your password.",

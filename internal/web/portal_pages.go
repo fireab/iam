@@ -59,7 +59,7 @@ func (l *Login) identifiersPage(v portalView, errID string, verify *account.Veri
 	n, err := l.cfg.Accounts.Needs(ctx, v.c)
 	var all []identity.Identifier
 	if err == nil {
-		all, err = l.identifiers(ctx, v.c.AccountID)
+		all, err = l.cfg.Accounts.Identifiers(ctx, v.c)
 	}
 	if err != nil {
 		l.serverError(v.w, v.r, v.lc, "identifiers page", err)
@@ -83,7 +83,14 @@ func (l *Login) identifierAdd(v portalView) {
 	}
 	pending, err := l.cfg.Accounts.AddIdentifier(v.r.Context(), v.c, kind, v.r.PostFormValue("value"))
 	if err != nil {
-		l.refused(v, err, sectionIdentifiers, l.showIdentifiers)
+		l.refused(v, err, sectionIdentifiers, func(v portalView, errID string) {
+			// Asked for again too soon: the code sent before still works.
+			if before, berr := l.cfg.Accounts.Verification(v.r.Context(), v.c, v.r.PostFormValue("verification")); berr == nil {
+				l.identifiersPage(v, errID, &before)
+				return
+			}
+			l.showIdentifiers(v, errID)
+		})
 		return
 	}
 	l.identifiersPage(v, "", &pending)
@@ -133,11 +140,13 @@ func (l *Login) showSecurity(v portalView, errID string) {
 	n, err := l.cfg.Accounts.Needs(ctx, v.c)
 	var info identity.PasswordInfo
 	if err == nil {
-		info, err = l.cfg.Passwords.Info(ctx, v.c.AccountID)
+		if info, err = l.cfg.Passwords.Info(ctx, v.c.AccountID); errors.Is(err, identity.ErrNotFound) {
+			err = nil // it signs in without one
+		}
 	}
 	var all []identity.Identifier
 	if err == nil {
-		all, err = l.identifiers(ctx, v.c.AccountID)
+		all, err = l.cfg.Accounts.Identifiers(ctx, v.c)
 	}
 	if err != nil {
 		l.serverError(v.w, v.r, v.lc, "security page", err)
@@ -298,16 +307,22 @@ type tenantRow struct {
 
 func (l *Login) showTenants(v portalView, errID string) {
 	all, err := l.cfg.Accounts.Memberships(v.r.Context(), v.c)
+	var n account.Needs
+	if err == nil {
+		n, err = l.cfg.Accounts.Needs(v.r.Context(), v.c)
+	}
 	if err != nil {
 		l.serverError(v.w, v.r, v.lc, "tenants page", err)
 		return
 	}
+	member := false
 	rows := make([]tenantRow, len(all))
 	for i, m := range all {
 		rows[i] = tenantRow{OwnMembership: m, Active: m.Status == tenancy.MembershipActive,
 			Invited: m.Status == tenancy.MembershipPending && m.InvitationID != uuid.Nil}
+		member = member || rows[i].Active
 	}
-	l.section(v, sectionTenants, errID, false, rows)
+	l.section(v, sectionTenants, errID, member && n.Any(), rows) // only leaving needs it
 }
 
 func (l *Login) tenantAnswer(v portalView) {

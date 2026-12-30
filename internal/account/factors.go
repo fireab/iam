@@ -28,6 +28,9 @@ func (s *Service) BeginTOTP(ctx context.Context, c Caller, label string) (mfa.En
 // ConfirmTOTP adds the authenticator app BeginTOTP started, with a code from
 // it. mfa.ErrInvalidCode, mfa.ErrNotFound or mfa.TooManyAttemptsError if not.
 func (s *Service) ConfirmTOTP(ctx context.Context, c Caller, id uuid.UUID, code string) (mfa.Confirmed, error) {
+	if err := s.factorPassed(ctx, c); err != nil {
+		return mfa.Confirmed{}, err
+	}
 	done, err := s.MFA.ConfirmTOTP(ctx, c.AccountID, id, code, c.Actor)
 	if err != nil {
 		return done, err
@@ -59,6 +62,9 @@ func (s *Service) BeginPasskey(ctx context.Context, c Caller) (mfa.Options, erro
 // AddPasskey stores the passkey the browser made for BeginPasskey in the same
 // IAM Session. mfa.ErrPasskey if the answer does not fit.
 func (s *Service) AddPasskey(ctx context.Context, c Caller, ceremony string, credential []byte, label string) (mfa.Passkey, error) {
+	if err := s.factorPassed(ctx, c); err != nil {
+		return mfa.Passkey{}, err
+	}
 	pk, err := s.Passkeys.Enroll(ctx, c.AccountID, c.SessionID, mfa.Answer{Request: c.request(), ID: ceremony, JSON: credential}, label, c.Actor)
 	if err != nil {
 		return pk, err

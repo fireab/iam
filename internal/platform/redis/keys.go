@@ -66,7 +66,9 @@ func ResetTicketKey(ticketSHA256 []byte) string {
 func IdentifierKey(id string) string { return Prefix + "idf:" + id }
 
 // KeepAccountKey names the Account that its owner may keep from deletion.
-func KeepAccountKey(ticket string) string { return Prefix + "keep:" + ticket }
+func KeepAccountKey(ticketSHA256 [32]byte) string {
+	return Prefix + "keep:" + hex.EncodeToString(ticketSHA256[:])
+}
 
 // RateLimitScope is what a rate limit counts. Only these values build keys.
 type RateLimitScope string

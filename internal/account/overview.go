@@ -59,6 +59,9 @@ func (s *Service) Membership(ctx context.Context, c Caller, id uuid.UUID) (tenan
 // Leave ends the caller's Membership. tenancy.ErrMembershipPending if it is not
 // active: an Invitation is declined instead.
 func (s *Service) Leave(ctx context.Context, c Caller, id uuid.UUID) error {
+	if err := s.confirmed(ctx, c); err != nil { // only the Tenant can undo it
+		return err
+	}
 	m, err := s.Membership(ctx, c, id)
 	if err != nil {
 		return err

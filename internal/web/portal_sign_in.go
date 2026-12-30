@@ -208,7 +208,7 @@ func (l *Login) showConfirm(v portalView, errID string, sent bool) {
 				l.serverError(v.w, v.r, v.lc, "confirm", err)
 				return
 			}
-			d.SMS = maskPhone(phone)
+			d.SMS = identity.MaskPhone(phone)
 		}
 	}
 	if len(n.Factors.Passkeys) > 0 {

@@ -2,14 +2,24 @@ package web_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/fireab/iam/internal/account"
+	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa/passkeytest"
+	"github.com/fireab/iam/internal/notice"
+	"github.com/fireab/iam/internal/platform/config"
+	"github.com/fireab/iam/internal/platform/db"
+	"github.com/fireab/iam/internal/ratelimit"
+	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/web"
 )
 
@@ -278,5 +288,89 @@ func TestEndMySessions(t *testing.T) {
 	}
 	if r := m.b.do(t, "GET", web.LoginPath+"?authRequest="+m.b.start(t, nil), nil, nil); r.status != 200 || !strings.Contains(r.body, `name="identifier"`) {
 		t.Errorf("the ended session still signs in: %d", r.status)
+	}
+}
+
+// TestDeletionNoticeBySMS: an Account with only a phone hears of its
+// deletion, though no Tenant is left to pay for the message.
+func TestDeletionNoticeBySMS(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	m := e.meAPI(t)
+	e.addPhone(t, e.acct.ID, userPhone)
+	e.exec(t, `DELETE FROM account_identifiers WHERE account_id = $1 AND kind = 'email'`, e.acct.ID)
+	m.want(t, 202, "", "POST", ":delete", "", "", nil)
+	d := events.NewDispatcher(e.d.Pool)
+	d.Handle(session.EventSecurityNotice, notice.New(e.contact).Handle)
+	if _, err := d.DispatchOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(e.out.sms); n != 1 || e.out.sms[0].To != userPhone {
+		t.Errorf("sms: %+v", e.out.sms)
+	}
+}
+
+// TestStaleEnrollment: what was begun with the password alone cannot be
+// completed once the Account has a second factor.
+func TestStaleEnrollment(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	thief, owner := e.meAPI(t), e.meAPI(t)
+	var stale, totp struct{ ID, Secret string }
+	thief.want(t, 201, "", "POST", "/credentials/totp", `{"label":"Thief"}`, "", &stale)
+	var o struct {
+		CeremonyID string         `json:"ceremony_id"`
+		PublicKey  map[string]any `json:"public_key"`
+	}
+	thief.want(t, 200, "", "POST", "/credentials/passkeys:begin", "", "", &o)
+	passkey, _ := json.Marshal(map[string]any{"ceremony_id": o.CeremonyID, "credential": json.RawMessage(passkeytest.New(e.srv.URL, rpID).Create(t, o.PublicKey)), "label": "Thief"})
+
+	e.addPhone(t, e.acct.ID, userPhone)
+	phone := "idf_" + e.query(t, `SELECT id::text FROM account_identifiers WHERE account_id = $1 AND kind = 'phone'`, e.acct.ID)
+	owner.want(t, 200, "", "POST", "/credentials/sms", `{"identifier_id":"`+phone+`"}`, "", nil)
+
+	thief.want(t, 403, "reauthentication_required", "POST", "/credentials/totp/"+stale.ID+":confirm", `{"code":"`+totpAt(t, stale.Secret, 0)+`"}`, "", nil)
+	thief.want(t, 403, "reauthentication_required", "POST", "/credentials/passkeys", string(passkey), "", nil)
+	thief.want(t, 403, "reauthentication_required", "POST", "/credentials/totp", `{}`, "", &totp)
+	var idents struct{ Data []identifierDTO }
+	thief.want(t, 200, "", "GET", "/identifiers", "", "", &idents)
+	for _, i := range idents.Data {
+		if i.Value == userPhone {
+			t.Error("the phone of the codes is shown before the second factor")
+		}
+	}
+}
+
+// TestUncheckedPasswordIsNoSuccess: when a password could not be checked, the
+// wrong ones before it still count, here and on the sign-in form.
+func TestUncheckedPasswordIsNoSuccess(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	c := e.meAPI(t).caller(t)
+	deps := e.accounts.Deps
+	deps.Attempts = account.Attempts{Limiter: ratelimit.New(e.rdb), Policy: ratelimit.FailurePolicy{
+		Window: 15 * time.Minute, BackoffAfter: 3, BackoffBase: time.Minute, BackoffMax: time.Minute, LockAfter: 3, LockFor: 15 * time.Minute,
+	}}
+	works := account.New(deps)
+	pool, err := db.Open(t.Context(), config.Secret(e.d.AppURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.Close()
+	hasher, err := identity.NewHasher(fastArgon2, identity.PoolConfig{Workers: 1, Wait: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.Passwords = identity.NewPasswords(pool, hasher, identity.NewBreachCheck(nil), nil)
+	broken := account.New(deps)
+
+	for range 2 {
+		if err := works.ChangePassword(t.Context(), c, "wrong", newPassword); !errors.Is(err, identity.ErrWrongPassword) {
+			t.Fatalf("wrong password: %v", err)
+		}
+	}
+	if err := broken.ChangePassword(t.Context(), c, "wrong", newPassword); err == nil || errors.Is(err, identity.ErrWrongPassword) {
+		t.Fatalf("without a database: %v", err)
+	}
+	var limited *account.TooManyAttemptsError
+	if err := works.ChangePassword(t.Context(), c, userPassword, newPassword); !errors.As(err, &limited) {
+		t.Errorf("the count was cleared: %v", err)
 	}
 }

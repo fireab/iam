@@ -24,7 +24,7 @@ type Error struct {
 	Detail string // for a developer; never internals or another Tenant's data
 	// Errors are the invalid parts of the request. They never repeat a value.
 	Errors []apigen.FieldError
-	// RetryAfter is sent with a 429, if set.
+	// RetryAfter is sent with a 429 or 503, if set.
 	RetryAfter time.Duration
 }
 

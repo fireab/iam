@@ -7,6 +7,7 @@ package account
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -146,6 +147,42 @@ func (s *Service) confirmed(ctx context.Context, c Caller) error {
 	return nil
 }
 
+// factorPassed returns ErrReauthenticate while c has yet to pass the second
+// factor. It is also checked where something begun earlier completes: the
+// Account may have got its factor in between.
+func (s *Service) factorPassed(ctx context.Context, c Caller) error {
+	n, err := s.Needs(ctx, c)
+	if err != nil {
+		return err
+	}
+	if n.Factor {
+		return ErrReauthenticate
+	}
+	return nil
+}
+
+// Identifiers lists those of the caller. Until it has passed the second
+// factor, phone numbers are masked: one of them may be what receives it.
+func (s *Service) Identifiers(ctx context.Context, c Caller) ([]identity.Identifier, error) {
+	n, err := s.Needs(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	var all []identity.Identifier
+	if err := s.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		all, err = identity.ListIdentifiers(ctx, tx, c.AccountID)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	for i := range all {
+		if n.Factor && all[i].Kind == identity.KindPhone {
+			all[i].Value = identity.MaskPhone(all[i].Value)
+		}
+	}
+	return all, nil
+}
+
 // change runs fn with the Account locked: one change of it at a time, and
 // none once it is disabled or being deleted.
 func (s *Service) change(ctx context.Context, c Caller, fn func(pgx.Tx) error) error {
@@ -245,6 +282,9 @@ func (s *Service) Verification(ctx context.Context, c Caller, id string) (Verifi
 // identity.ErrCodeInvalid or ErrCodeLocked for a wrong code;
 // identity.ErrIdentifierTaken if another Account has it.
 func (s *Service) VerifyIdentifier(ctx context.Context, c Caller, id, code string) (identity.Identifier, error) {
+	if err := s.factorPassed(ctx, c); err != nil {
+		return identity.Identifier{}, err
+	}
 	v, err := s.Verification(ctx, c, id)
 	if err != nil {
 		return identity.Identifier{}, err
@@ -351,12 +391,8 @@ func (s *Service) SetUsername(ctx context.Context, c Caller, raw string) (identi
 // identity.ErrWrongPassword or TooManyAttemptsError for the current one; the
 // password errors of internal/identity for the new one.
 func (s *Service) ChangePassword(ctx context.Context, c Caller, current, next string) error {
-	n, err := s.Needs(ctx, c)
-	if err != nil {
+	if err := s.factorPassed(ctx, c); err != nil {
 		return err
-	}
-	if n.Factor {
-		return ErrReauthenticate
 	}
 	shortest, err := s.MinPassword(ctx, c.AccountID)
 	if err != nil {
@@ -379,9 +415,12 @@ func (s *Service) attempt(ctx context.Context, c Caller, check func() error) err
 		return &TooManyAttemptsError{RetryAfter: d.RetryAfter}
 	}
 	err = check()
-	if !errors.Is(err, identity.ErrWrongPassword) {
+	if err == nil || newPasswordRefused(err) {
 		s.Attempts.Limiter.Succeeded(ctx, subject)
 		return err
+	}
+	if !errors.Is(err, identity.ErrWrongPassword) {
+		return err // not judged (the hasher is busy, say): it proves nothing
 	}
 	if rerr := s.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		details := map[string]any{"via": Via, "reason": "bad_credentials"}
@@ -398,6 +437,13 @@ func (s *Service) attempt(ctx context.Context, c Caller, check func() error) err
 		return fmt.Errorf("account: %w", rerr)
 	}
 	return err
+}
+
+// newPasswordRefused reports an error about the new password, which is only
+// looked at once the current one was right.
+func newPasswordRefused(err error) bool {
+	return errors.Is(err, identity.ErrPasswordTooShort) || errors.Is(err, identity.ErrPasswordTooLong) ||
+		errors.Is(err, identity.ErrPasswordBreached) || errors.Is(err, identity.ErrPasswordInvalid)
 }
 
 // Name is what the Account is called where it must be told from others: its
@@ -421,8 +467,12 @@ func (s *Service) Delete(ctx context.Context, c Caller) (time.Time, error) {
 	if err := s.confirmed(ctx, c); err != nil {
 		return time.Time{}, err
 	}
+	notice, err := s.deletionNotice(ctx, c)
+	if err != nil {
+		return time.Time{}, err
+	}
 	var purge time.Time
-	err := s.change(ctx, c, func(tx pgx.Tx) error {
+	err = s.change(ctx, c, func(tx pgx.Tx) error {
 		var err error
 		if purge, err = identity.RequestDeletion(ctx, tx, c.AccountID, c.Actor); err != nil {
 			return err
@@ -433,16 +483,42 @@ func (s *Service) Delete(ctx context.Context, c Caller) (time.Time, error) {
 		if _, err := s.Sessions.EndAccountSessions(ctx, tx, c.AccountID, uuid.Nil, session.ReasonAccountDeleted, c.Actor); err != nil {
 			return err
 		}
-		return session.PublishNotice(ctx, tx, nil, c.AccountID, session.NoticeDeletionRequested, "", nil)
+		return session.PublishNotice(ctx, tx, nil, c.AccountID, session.NoticeDeletionRequested, "", notice)
 	})
 	return purge, err
+}
+
+// deletionNotice are the details of the notice of a deletion. An Account
+// with only a phone gets it by SMS, which one of its Tenants pays for, and
+// none is left to choose from once its Memberships have ended.
+func (s *Service) deletionNotice(ctx context.Context, c Caller) (map[string]any, error) {
+	var idents []identity.Identifier
+	if err := s.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		idents, err = identity.ListIdentifiers(ctx, tx, c.AccountID)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if i, ok := identity.Preferred(idents, identity.KindEmail); ok && i.Verified() {
+		return nil, nil
+	}
+	phone, ok := identity.Preferred(idents, identity.KindPhone)
+	if !ok || !phone.Verified() {
+		return nil, nil
+	}
+	origin, err := s.Contact.Payer(ctx, contact.To{AccountID: c.AccountID, Kind: phone.Kind, Value: phone.Value}, contact.Origin{})
+	if errors.Is(err, contact.ErrCountry) {
+		return nil, nil // it cannot be sent
+	}
+	return map[string]any{"payer_id": origin.TenantID}, err
 }
 
 // OfferKeep returns a ticket for Keep, for an Account that is being deleted
 // and whose owner just entered its password.
 func (s *Service) OfferKeep(ctx context.Context, accountID uuid.UUID) (string, error) {
 	ticket := randomID()
-	if err := s.Redis.Set(ctx, redis.KeepAccountKey(ticket), accountID.String(), redis.AuthRequestTTL).Err(); err != nil {
+	if err := s.Redis.Set(ctx, redis.KeepAccountKey(sha256.Sum256([]byte(ticket))), accountID.String(), redis.AuthRequestTTL).Err(); err != nil {
 		return "", fmt.Errorf("account: store ticket: %w", err)
 	}
 	return ticket, nil
@@ -452,7 +528,7 @@ func (s *Service) OfferKeep(ctx context.Context, accountID uuid.UUID) (string, e
 // Account's Memberships do not come back. identity.ErrNotFound if the ticket
 // is unknown, or it is too late.
 func (s *Service) Keep(ctx context.Context, ticket string, by audit.Actor) error {
-	v, err := s.Redis.GetDel(ctx, redis.KeepAccountKey(ticket)).Result()
+	v, err := s.Redis.GetDel(ctx, redis.KeepAccountKey(sha256.Sum256([]byte(ticket)))).Result()
 	if errors.Is(err, goredis.Nil) {
 		return identity.ErrNotFound
 	}

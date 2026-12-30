@@ -136,3 +136,12 @@ func SetUsername(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, username s
 	}
 	return toIdentifier(row), record(ctx, tx, by, "identifier.added", "identifier", row.ID, accountID, map[string]any{"identifier_kind": string(KindUsername)})
 }
+
+// MaskPhone keeps the start and the last three digits of a number: enough
+// for its owner, too little for someone who only knows the password.
+func MaskPhone(e164 string) string {
+	if len(e164) < 8 {
+		return "•••"
+	}
+	return e164[:4] + strings.Repeat("•", len(e164)-7) + e164[len(e164)-3:]
+}

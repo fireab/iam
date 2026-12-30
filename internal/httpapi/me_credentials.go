@@ -49,6 +49,8 @@ func accountError(err error) error {
 		return &Error{Status: http.StatusUnprocessableEntity, Code: "password_refused", Title: "The new password is not acceptable", Detail: err.Error()}
 	case errors.Is(err, mfa.ErrPasskey):
 		return &Error{Status: http.StatusUnprocessableEntity, Code: "passkey_refused", Title: "The passkey answer is not valid"}
+	case errors.Is(err, identity.ErrHasherBusy):
+		return &Error{Status: http.StatusServiceUnavailable, Code: "busy", Title: "Too busy to check a password now", RetryAfter: 2 * time.Second}
 	case errors.As(err, &passwords):
 		tooMany.RetryAfter = passwords.RetryAfter
 		return tooMany

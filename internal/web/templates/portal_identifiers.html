@@ -13,6 +13,7 @@
     {{template "csrf" .}}
     <input type="hidden" name="kind" value="{{.Data.Verify.Kind}}">
     <input type="hidden" name="value" value="{{.Data.Verify.Value}}">
+    <input type="hidden" name="verification" value="{{.Data.Verify.ID}}">
     <button type="submit" class="secondary">{{.T.code_resend}}</button>
   </form>
 </section>

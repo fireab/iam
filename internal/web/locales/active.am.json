@@ -192,7 +192,6 @@
   "account.tenants.intro": "አባል የሆኑባቸው እና የጋበዙዎት ድርጅቶች።",
   "account.tenants.active": "አባል",
   "account.tenants.pending": "የተጋበዙ",
-  "account.tenants.suspended": "በድርጅቱ ታግዷል",
   "account.tenants.leave": "ልቀቅ",
   "account.tenants.leave_hint": "የዚህ ድርጅት መዳረሻዎ ወዲያውኑ ይቋረጣል። ለመመለስ እንደገና ሊጋብዝዎ ይገባል።",
   "account.activity.intro": "በመለያዎ ላይ የተከናወነው። የማያውቁት ነገር ካለ የይለፍ ቃልዎን ይቀይሩ።",

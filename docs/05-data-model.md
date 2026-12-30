@@ -744,7 +744,7 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | `otp:{purpose}:{identifier}` (HMAC of the Identifier, and of the Account for a sign-in code) | HMAC of the email/SMS one-time code, wrong-attempt count, send count, last send time (Redis hash) | 10 min from the last send; 15 min for a password reset |
 | `reset:{sha256 of the ticket}` | Account and Identifier (IDs) of a password reset whose code was right (F12) | 15 min, consumed with `GETDEL` |
 | `idf:{id}` | Email address or phone number an Account wants to add, until its code is entered (docs/06 §4) | 10 min |
-| `keep:{ticket}` | Account that its owner may keep from deletion (F15); used once | 10 min |
+| `keep:{sha256 of the ticket}` | Account that its owner may keep from deletion (F15); used once | 10 min |
 | `rl:{scope}:{key}` | Sliding-window rate-limit counters (IP, Identifier, Client, Account, country) | window |
 | `pol:{tenant}:{client}:{defaults}:{ver}` | Effective policy | 10 min |
 | `cli:{client_id}:{ver}` | Client config | 10 min |

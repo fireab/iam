@@ -157,7 +157,7 @@ func TestPortalTexts(t *testing.T) {
 			ids = append(ids, m[1])
 		}
 	}
-	for _, s := range []string{"active", "pending", "suspended"} {
+	for _, s := range []string{"active", "pending"} {
 		ids = append(ids, "account.tenants."+s)
 	}
 	for _, id := range ids {
@@ -179,6 +179,8 @@ func TestPortalIdentifiers(t *testing.T) {
 	verification := match(t, regexp.MustCompile(`name="verification" value="([^"]+)"`), page.body)
 	_, code := e.out.lastSMS(t, 1)
 	b.form(t, "/account/identifiers/verify", url.Values{"verification": {verification}, "code": {wrongCode(code)}}).refused(t, verification)
+	// Asking again too soon keeps the form of the code that is on its way.
+	b.form(t, "/account/identifiers/add", url.Values{"kind": {"phone"}, "value": {userPhone}, "verification": {verification}}).refused(t, verification)
 	b.goes(t, b.form(t, "/account/identifiers/verify", url.Values{"verification": {verification}, "code": {code[:3] + " " + code[3:]}}),
 		"/account/identifiers?done=identifier_added", userPhone[1:])
 
@@ -292,6 +294,11 @@ func TestPortalSMS(t *testing.T) {
 	b.openPortal(t, "", userPassword)
 	page := b.do(t, "GET", "/account/security", nil, nil)
 	b.goes(t, b.form(t, "/account/security/sms", url.Values{"id": {match(t, idRe, page.body)}}), "/account/security?done=sms", "/account/confirm?next=security")
+	for _, path := range []string{"/account/security", "/account/identifiers"} { // nor is it told to who knows the password only
+		if page := b.do(t, "GET", path, nil, nil); page.status != 200 || strings.Contains(page.body, "911234") {
+			t.Errorf("%s shows the phone", path)
+		}
+	}
 	page = b.do(t, "GET", "/account/confirm?next=security", nil, nil)
 	if strings.Contains(page.body, "911234") || !strings.Contains(page.body, "•567") {
 		t.Errorf("the phone is not masked:\n%s", page.body)
@@ -333,6 +340,11 @@ func TestPortalSessionsAndTenants(t *testing.T) {
 	e.inviteTo(t, "gamma")
 	page = b.do(t, "GET", "/account/tenants", nil, nil)
 	b.goes(t, b.form(t, "/account/tenants/answer", url.Values{"id": {match(t, invitation, page.body)}, "decision": {"decline"}}), "/account/tenants?done=declined", "declined")
+	e.age(t)
+	if page = b.do(t, "GET", "/account/tenants", nil, nil); strings.Contains(page.body, "/account/tenants/leave") || !strings.Contains(page.body, "/account/confirm?next=tenants") {
+		t.Error("leaving is offered after an old sign-in")
+	}
+	b.form(t, "/account/confirm/password", url.Values{"next": {"tenants"}, "password": {userPassword}})
 	mem := e.query(t, `SELECT id::text FROM memberships WHERE account_id = $1 AND tenant_id = $2`, e.acct.ID, e.tenantID)
 	b.goes(t, b.form(t, "/account/tenants/leave", url.Values{"id": {mem}}), "/account/tenants?done=left", "You left")
 	b.form(t, "/account/tenants/leave", url.Values{"id": {mem}}).refused(t, "not possible any more")
@@ -432,6 +444,7 @@ func TestPortalTemporaryPassword(t *testing.T) {
 	b := e.browser(t)
 	b.goes(t, b.openPortal(t, "", userPassword), "/account", "")
 	b.goes(t, b.do(t, "GET", "/account", nil, nil), "/account/security", "Your password is temporary")
+	b.goes(t, b.form(t, "/account/profile", url.Values{"name": {"x"}, "locale": {"en"}}), "/account/security", "")
 	b.goes(t, b.form(t, "/account/security/password", url.Values{"current_password": {userPassword}, "new_password": {newPassword}, "confirm_password": {newPassword}}),
 		"/account/security?done=password", "")
 	if r := b.do(t, "GET", "/account", nil, nil); r.status != 200 {

@@ -80,20 +80,11 @@ func (cs codeStep) form(to string, sent bool) *codeForm {
 	case cs.known == nil:
 		f.To, f.Target = to, to
 	case cs.kind == identity.KindPhone:
-		f.Known, f.Target = true, maskPhone(cs.known.Value)
+		f.Known, f.Target = true, identity.MaskPhone(cs.known.Value)
 	default:
 		f.Known, f.Target = true, cs.known.Value
 	}
 	return &f
-}
-
-// maskPhone keeps the start and the last three digits of a number: enough
-// for its owner, too little for someone who only knows the password.
-func maskPhone(e164 string) string {
-	if len(e164) < 8 {
-		return "•••"
-	}
-	return e164[:4] + strings.Repeat("•", len(e164)-7) + e164[len(e164)-3:]
 }
 
 // postedCode checks a code form's post and works out where the code goes.

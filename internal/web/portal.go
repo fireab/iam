@@ -192,7 +192,7 @@ func (l *Login) portal(w http.ResponseWriter, r *http.Request, section string) (
 		return v, false
 	}
 	v.lc = l.localizer(r, []string{v.acc.Locale})
-	if section == sectionSecurity || r.Method != http.MethodGet {
+	if section == sectionSecurity || slices.Contains([]string{portalPath + "/security/password", portalPath + "/sign-out"}, r.URL.Path) {
 		return v, true
 	}
 	// A temporary password is replaced before anything else.

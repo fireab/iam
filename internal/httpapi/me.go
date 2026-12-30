@@ -138,13 +138,10 @@ func (s *Server) ListMyIdentifiers(ctx context.Context, _ apigen.ListMyIdentifie
 		return nil, err
 	}
 	out := apigen.ListMyIdentifiers200JSONResponse{Data: []apigen.AccountIdentifier{}}
-	err = s.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		all, err := identity.ListIdentifiers(ctx, tx, c.AccountID)
-		for _, i := range all {
-			out.Data = append(out.Data, accountIdentifier(i))
-		}
-		return err
-	})
+	all, err := s.Account.Identifiers(ctx, c)
+	for _, i := range all {
+		out.Data = append(out.Data, accountIdentifier(i))
+	}
 	return out, err
 }
 

@@ -2417,6 +2417,7 @@ type PolicyChange struct {
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type Problem struct {
 	// Detail What went wrong this time, for a developer. Never contains internal details
 	// or another Tenant's data.
@@ -3242,7 +3243,58 @@ type WebhookIdPath = WebhookId
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type BadRequest = Problem
+
+// Busy An error (RFC 9457 `application/problem+json`). `type` ends with one of
+// these codes; new ones may be added.
+//
+// | Status | Code | Meaning |
+// |---|---|---|
+// | 400 | `invalid_request` | Malformed JSON, an unknown member, or a bad parameter or cursor |
+// | 400 | `idempotency_key_missing` | POST without `Idempotency-Key` |
+// | 400 | `if_match_missing` | PATCH or PUT without `If-Match` |
+// | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
+// | 401 | `unauthenticated` | No valid token or session |
+// | 403 | `insufficient_scope` | The token lacks the scope |
+// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
+// | 403 | `not_owner` | The Platform defines this, not the Tenant |
+// | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `idempotency_in_progress` | The first request with this key is still running |
+// | 409 | `already_exists` | The name is taken |
+// | 409 | `already_member` | The person already has a Membership in the Tenant |
+// | 409 | `invalid_state` | The resource is in a state that does not allow it |
+// | 409 | `identifier_taken` | Another Account has the Identifier |
+// | 409 | `in_use` | Something still depends on it |
+// | 409 | `limit_reached` | The Tenant has as many as it can have |
+// | 409 | `invitation_expired` | The Invitation is no longer open |
+// | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
+// | 412 | `precondition_failed` | `If-Match` names an older version |
+// | 413 | `payload_too_large` | The body is too large |
+// | 415 | `unsupported_media_type` | A content type the endpoint does not take |
+// | 422 | `validation_failed` | Well-formed, but a value is not acceptable; see `errors` |
+// | 422 | `idempotency_key_reused` | The key was used with another request |
+// | 422 | `onboarding_method_not_allowed` | The Policy does not allow the Onboarding Method |
+// | 422 | `role_ambiguous` | Several Clients define a Role of this name |
+// | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
+// | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+// | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+// | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
+// | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
+// | 422 | `claim_reserved` | The IAM sets this claim itself |
+// | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
+// | 422 | `url_not_allowed` | Not HTTPS, or a private address |
+// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `code_invalid` | The code is wrong or expired |
+// | 422 | `password_incorrect` | The current password is wrong |
+// | 422 | `password_refused` | The password is too short or breached |
+// | 422 | `passkey_refused` | The passkey answer is not valid |
+// | 429 | `rate_limited` | Too many requests |
+// | 429 | `resend_limit_reached` | The Invitation was sent too often today |
+// | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
+type Busy = Problem
 
 // Conflict An error (RFC 9457 `application/problem+json`). `type` ends with one of
 // these codes; new ones may be added.
@@ -3291,6 +3343,7 @@ type BadRequest = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type Conflict = Problem
 
 // Forbidden An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3340,6 +3393,7 @@ type Conflict = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type Forbidden = Problem
 
 // InternalError An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3389,6 +3443,7 @@ type Forbidden = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type InternalError = Problem
 
 // NotFound An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3438,6 +3493,7 @@ type InternalError = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type NotFound = Problem
 
 // PayloadTooLarge An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3487,6 +3543,7 @@ type NotFound = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type PayloadTooLarge = Problem
 
 // PreconditionFailed An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3536,6 +3593,7 @@ type PayloadTooLarge = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type PreconditionFailed = Problem
 
 // TooManyRequests An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3585,6 +3643,7 @@ type PreconditionFailed = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type TooManyRequests = Problem
 
 // Unauthorized An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3634,6 +3693,7 @@ type TooManyRequests = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type Unauthorized = Problem
 
 // UnprocessableContent An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3683,6 +3743,7 @@ type Unauthorized = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type UnprocessableContent = Problem
 
 // UnsupportedMediaType An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3732,6 +3793,7 @@ type UnprocessableContent = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type UnsupportedMediaType = Problem
 
 // UploadAssetParams defines parameters for UploadAsset.
@@ -12227,6 +12289,15 @@ func ReceiveEventWebhookHandler(si WebhookReceiverInterface, errHandler func(w h
 
 type BadRequestApplicationProblemPlusJSONResponse Problem
 
+type BusyResponseHeaders struct {
+	RetryAfter *int
+}
+type BusyApplicationProblemPlusJSONResponse struct {
+	Body Problem
+
+	Headers BusyResponseHeaders
+}
+
 type ConflictApplicationProblemPlusJSONResponse Problem
 
 type ForbiddenApplicationProblemPlusJSONResponse Problem
@@ -18996,6 +19067,31 @@ func (response ChangeMyPassword500ApplicationProblemPlusJSONResponse) VisitChang
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ChangeMyPassword503ApplicationProblemPlusJSONResponse struct {
+	BusyApplicationProblemPlusJSONResponse
+}
+
+func (response ChangeMyPassword503ApplicationProblemPlusJSONResponse) VisitChangeMyPasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", *response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Retry-After: %w", err)
+			}
+			w.Header().Set("Retry-After", v)
+		}
+	}
+	w.WriteHeader(503)
 	_, err := buf.WriteTo(w)
 	return err
 }
