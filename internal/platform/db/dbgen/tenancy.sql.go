@@ -257,6 +257,32 @@ func (q *Queries) ListAccountMemberships(ctx context.Context, accountID uuid.UUI
 	return items, nil
 }
 
+const listAccountTenants = `-- name: ListAccountTenants :many
+SELECT tenant_id FROM memberships WHERE account_id = $1 ORDER BY tenant_id
+`
+
+// Every Tenant where the Account has a Membership of any status. Account
+// scope. Ordered, so that two that end them all lock alike.
+func (q *Queries) ListAccountTenants(ctx context.Context, accountID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listAccountTenants, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var tenant_id uuid.UUID
+		if err := rows.Scan(&tenant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEligibleTenants = `-- name: ListEligibleTenants :many
 SELECT t.id, t.slug, t.name
 FROM memberships m
@@ -432,6 +458,65 @@ func (q *Queries) ListMembershipRoleNames(ctx context.Context, arg ListMembershi
 			return nil, err
 		}
 		items = append(items, role)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOwnMemberships = `-- name: ListOwnMemberships :many
+SELECT m.id, m.status, m.attributes, m.version, m.created_at, t.id AS tenant_id, t.slug, t.name,
+       (SELECT i.id FROM invitations i
+        WHERE i.tenant_id = m.tenant_id AND i.membership_id = m.id AND i.status = 'pending' AND i.expires_at > now()
+        ORDER BY i.created_at DESC LIMIT 1) AS invitation_id,
+       (SELECT coalesce(array_agg(d.key ORDER BY d.key), '{}')::text[] FROM tenant_attribute_defs d
+        WHERE d.tenant_id = m.tenant_id AND d.user_editable) AS editable
+FROM memberships m
+JOIN tenants t ON t.id = m.tenant_id
+WHERE m.account_id = $1 AND m.status IN ('pending', 'active') AND t.status = 'active'
+ORDER BY t.name, m.id
+`
+
+type ListOwnMembershipsRow struct {
+	ID           uuid.UUID
+	Status       MembershipStatus
+	Attributes   []byte
+	Version      int64
+	CreatedAt    pgtype.Timestamptz
+	TenantID     uuid.UUID
+	Slug         string
+	Name         string
+	InvitationID uuid.UUID
+	Editable     []string
+}
+
+// What the account portal shows: the Account's active Memberships and those
+// waiting for an answer, in Tenants that are active. Account scope.
+func (q *Queries) ListOwnMemberships(ctx context.Context, accountID uuid.UUID) ([]ListOwnMembershipsRow, error) {
+	rows, err := q.db.Query(ctx, listOwnMemberships, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListOwnMembershipsRow{}
+	for rows.Next() {
+		var i ListOwnMembershipsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.Attributes,
+			&i.Version,
+			&i.CreatedAt,
+			&i.TenantID,
+			&i.Slug,
+			&i.Name,
+			&i.InvitationID,
+			&i.Editable,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

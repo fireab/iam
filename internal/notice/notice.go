@@ -43,6 +43,7 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 		Notice       string    `json:"notice"`
 		Reason       string    `json:"reason"`
 		IdentifierID uuid.UUID `json:"identifier_id"` // where to send it; default as below
+		PayerID      uuid.UUID `json:"payer_id"`      // the Tenant that pays for an SMS, if one was chosen
 	}
 	if err := json.Unmarshal(d.Payload, &p); err != nil {
 		return fmt.Errorf("notice: malformed event: %w", err)
@@ -87,6 +88,7 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 		return nil
 	}
 	if to.Kind == identity.KindPhone {
+		c.TenantID = p.PayerID
 		if d.TenantID != nil {
 			c.TenantID = *d.TenantID // it caused the notice
 		}

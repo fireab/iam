@@ -1,0 +1,6 @@
+{{define "content"}}
+<p>{{.M "account.delete.body"}}</p>
+<ul class="scopes"><li>{{.M "account.delete.tenants"}}</li><li>{{.M "account.delete.sessions"}}</li><li>{{.M "account.delete.grace"}}</li></ul>
+{{if not .Locked}}<form method="post" action="/account/delete">{{template "csrf" .}}<button type="submit" class="danger">{{.M "account.nav.delete"}}</button></form>{{end}}
+<p class="alt"><a href="/account">{{.M "account.back"}}</a></p>
+{{end}}

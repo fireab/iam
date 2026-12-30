@@ -36,13 +36,14 @@ const (
 	StatusPendingDeletion = dbgen.AccountStatusPendingDeletion
 )
 
-// Kind is an Identifier kind. Usernames do not exist yet.
+// Kind is an Identifier kind.
 type Kind = dbgen.IdentifierKind
 
 // The Identifier kinds.
 const (
-	KindEmail = dbgen.IdentifierKindEmail
-	KindPhone = dbgen.IdentifierKindPhone
+	KindEmail    = dbgen.IdentifierKindEmail
+	KindPhone    = dbgen.IdentifierKindPhone
+	KindUsername = dbgen.IdentifierKindUsername // no message can go to it
 )
 
 // Account is one person's global identity, shared across Tenants (ADR 0002).
@@ -54,6 +55,7 @@ type Account struct {
 	FamilyName  string
 	PictureURL  string
 	Locale      string
+	Version     int64 // of the Global Profile
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
@@ -365,7 +367,7 @@ func toAccount(r dbgen.Account) Account {
 	return Account{
 		ID: r.ID, Status: r.Status, DisplayName: r.DisplayName.String, GivenName: r.GivenName.String,
 		FamilyName: r.FamilyName.String, PictureURL: r.PictureUrl.String, Locale: r.Locale,
-		CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
+		Version: r.Version, CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
 	}
 }
 

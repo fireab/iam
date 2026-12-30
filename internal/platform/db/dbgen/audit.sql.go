@@ -90,6 +90,72 @@ func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventPara
 	return err
 }
 
+const listAccountActivity = `-- name: ListAccountActivity :many
+SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
+       target_type, target_id, subject_account_id, result, reason, ip, user_agent,
+       details, prev_hash, hash
+FROM audit_events
+WHERE subject_account_id = $1 AND action = ANY ($2::text[])
+  AND (occurred_at, id) < ($3, $4::uuid)
+ORDER BY occurred_at DESC, id DESC
+LIMIT $5
+`
+
+type ListAccountActivityParams struct {
+	AccountID  uuid.NullUUID
+	Actions    []string
+	BeforeTime pgtype.Timestamptz
+	BeforeID   uuid.UUID
+	PageSize   int32
+}
+
+// What happened to an Account, in any Tenant and none, newest first: only the
+// given actions. Account scope: the filter on the subject is what limits it.
+func (q *Queries) ListAccountActivity(ctx context.Context, arg ListAccountActivityParams) ([]AuditEvent, error) {
+	rows, err := q.db.Query(ctx, listAccountActivity,
+		arg.AccountID,
+		arg.Actions,
+		arg.BeforeTime,
+		arg.BeforeID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditEvent{}
+	for rows.Next() {
+		var i AuditEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.OccurredAt,
+			&i.ChainKey,
+			&i.Seq,
+			&i.TenantID,
+			&i.ActorType,
+			&i.ActorID,
+			&i.Action,
+			&i.TargetType,
+			&i.TargetID,
+			&i.SubjectAccountID,
+			&i.Result,
+			&i.Reason,
+			&i.Ip,
+			&i.UserAgent,
+			&i.Details,
+			&i.PrevHash,
+			&i.Hash,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAuditChain = `-- name: ListAuditChain :many
 SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
        target_type, target_id, subject_account_id, result, reason, ip, user_agent,

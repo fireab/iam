@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/fireab/iam/internal/account"
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/events/webhooks"
 	"github.com/fireab/iam/internal/httpapi/apigen"
@@ -21,6 +22,7 @@ type Server struct {
 	Onboarding *onboarding.Service
 	Pool       *db.Pool
 	Webhooks   *webhooks.Service
+	Account    *account.Service
 }
 
 // clientActor is the Service Client in audit events.

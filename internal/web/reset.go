@@ -102,7 +102,7 @@ func (l *Login) resetIdentifier(v resetView) (identity.Kind, string, bool) {
 	typed := v.r.PostFormValue("identifier")
 	kind, value, err := identity.ParseIdentifier(typed, l.cfg.PhoneRegion)
 	if err != nil {
-		l.showReset(v, "start", "login.error.identifier_invalid", func(p *page) { p.Email = typed })
+		l.showReset(v, "start", "login.error.contact_invalid", func(p *page) { p.Email = typed })
 		return "", "", false
 	}
 	return kind, value, true

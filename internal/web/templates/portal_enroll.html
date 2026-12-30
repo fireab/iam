@@ -1,0 +1,14 @@
+{{define "content"}}
+<p>{{.M "account.totp.scan"}}</p>
+<div class="qr-box">{{.Data.QR}}</div>
+<p class="manual">{{.T.enroll_manual}} <code class="secret">{{.Data.Secret}}</code></p>
+<p class="alt"><a href="{{.Data.URI}}">{{.T.enroll_open_app}}</a></p>
+<form method="post" action="/account/security/totp/confirm" novalidate>
+  {{template "csrf" .}}
+  <input type="hidden" name="id" value="{{.Data.ID}}">
+  <label for="code">{{.T.code_label}}</label>
+  <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required autofocus>
+  <button type="submit">{{.T.verify}}</button>
+</form>
+<p class="alt"><a href="{{.URL .Section}}">{{.M "account.back"}}</a></p>
+{{end}}

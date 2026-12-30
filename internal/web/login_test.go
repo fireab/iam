@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/fireab/iam/internal/account"
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/contact"
@@ -64,6 +65,7 @@ type env struct {
 	provider  *oidcprovider.Provider
 	keyring   *iamcrypto.Keyring
 	login     *web.Login
+	accounts  *account.Service
 }
 
 // newEnv runs the whole public handler (provider + login UI) over TLS, so
@@ -160,7 +162,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		lim.provider.Limiter = lim.limiter
 		pc.RateLimits = lim.provider
 		lim.login.Limiter = lim.limiter
-		lim.login.IdentifierKey, _ = keyring.DeriveKey(iamcrypto.PurposeRateLimitIdentifier)
+		lim.login.Subjects, _ = keyring.DeriveKey(iamcrypto.PurposeRateLimitIdentifier)
 	}
 	codeKey, _ := keyring.DeriveKey(iamcrypto.PurposeOIDCCode)
 	copy(pc.CryptoKey[:], codeKey)
@@ -192,9 +194,13 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 	if err != nil {
 		t.Fatal(err)
 	}
+	accounts := account.New(account.Deps{
+		Pool: d.Pool, Redis: rdb, Passwords: passwords, MFA: factors, Passkeys: passkeys, Contact: codes, Sessions: sessions,
+		MinPassword: resets.AccountMinLength, PhoneRegion: "ET",
+	})
 	login, err := web.NewLogin(web.LoginConfig{
 		Requests: provider, Pool: d.Pool, Passwords: passwords, Recovery: resets, Sessions: sessions,
-		MFA: factors, Passkeys: passkeys, Invitations: onboarding.New(d.Pool, passwords, codes.Sends),
+		MFA: factors, Passkeys: passkeys, Invitations: onboarding.New(d.Pool, passwords, codes.Sends), Accounts: accounts,
 		Issuer: srv.URL, CSRFKey: csrfKey, Contact: codes, PhoneRegion: "ET",
 		Limits: func() web.LoginLimits {
 			if lim == nil {
@@ -210,7 +216,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		Metrics: telemetry.NewMetrics(), Readiness: telemetry.NewReadiness(time.Second),
 		OIDC: provider.Handler(), Login: login.Handler(),
 	})
-	return &env{login: login, keyring: keyring, provider: provider, signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID, out: out, mfa: factors, resets: resets, contact: codes, passwords: passwords}
+	return &env{login: login, accounts: accounts, keyring: keyring, provider: provider, signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID, out: out, mfa: factors, resets: resets, contact: codes, passwords: passwords}
 }
 
 // browser is a client with cookies that does not follow redirects.

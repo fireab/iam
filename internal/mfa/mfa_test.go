@@ -19,6 +19,7 @@ import (
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/platform/testenv"
 	"github.com/fireab/iam/internal/ratelimit"
+	"github.com/fireab/iam/internal/session"
 )
 
 var self = audit.Actor{Type: audit.ActorSystem}
@@ -41,7 +42,7 @@ func newFixture(t *testing.T, limiter *ratelimit.Limiter) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.svc = NewService(f.d.Pool, keys, limiter, "Central IAM", nil)
+	f.svc = NewService(f.d.Pool, keys, limiter, "Central IAM", session.NewStore(f.d.Pool, nil))
 	f.svc.now = func() time.Time { return f.clock }
 	err = f.d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error {
 		_, err := tx.Exec(context.Background(), `INSERT INTO accounts (id, status) VALUES ($1, 'active')`, f.account)
@@ -219,10 +220,10 @@ func TestRemoveTOTP(t *testing.T) {
 	f := newFixture(t, nil)
 	ctx := context.Background()
 	_, c := f.enroll(t)
-	if err := f.svc.RemoveTOTP(ctx, uuid.Must(uuid.NewV7()), c.CredentialID, self); !errors.Is(err, ErrNotFound) {
+	if err := f.svc.RemoveTOTP(ctx, uuid.Must(uuid.NewV7()), c.CredentialID, uuid.Nil, self); !errors.Is(err, ErrNotFound) {
 		t.Errorf("removing as another Account: %v, want ErrNotFound", err)
 	}
-	if err := f.svc.RemoveTOTP(ctx, f.account, c.CredentialID, self); err != nil {
+	if err := f.svc.RemoveTOTP(ctx, f.account, c.CredentialID, uuid.Nil, self); err != nil {
 		t.Fatal(err)
 	}
 	if has, _ := f.svc.HasTOTP(ctx, f.account); has {

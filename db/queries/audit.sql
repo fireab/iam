@@ -62,3 +62,15 @@ SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
        details, prev_hash, hash
 FROM audit_events
 WHERE tenant_id = @tenant_id AND action = @action AND subject_account_id = ANY (@accounts::uuid[]);
+
+-- name: ListAccountActivity :many
+-- What happened to an Account, in any Tenant and none, newest first: only the
+-- given actions. Account scope: the filter on the subject is what limits it.
+SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
+       target_type, target_id, subject_account_id, result, reason, ip, user_agent,
+       details, prev_hash, hash
+FROM audit_events
+WHERE subject_account_id = @account_id AND action = ANY (@actions::text[])
+  AND (occurred_at, id) < (@before_time, @before_id::uuid)
+ORDER BY occurred_at DESC, id DESC
+LIMIT @page_size;

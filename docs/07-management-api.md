@@ -98,16 +98,16 @@ What can be changed with PATCH also has `GET .../{id}`, with its `ETag`. Besides
 
 ## 5. Account (self-service) endpoints
 
-Used by the account portal (session cookie + CSRF token): `/api/v1/me`, `/me/identifiers`, `/me/credentials/*`, `/me/sessions`, `/me/memberships`, `/me/invitations/{inv}:accept|decline`, `/me/activity`, `/me:delete`. `/me/sessions` returns `session.Store.Devices` (label, user agent, IP, last use per active IAM Session; built in 123ru7v3chv).
+Used by the account portal (session cookie + CSRF token): `/api/v1/me`, `/me/identifiers`, `/me/credentials/*`, `/me/sessions`, `/me/memberships`, `/me/invitations/{inv}:accept|decline`, `/me/activity`, `/me/username:change`, `/me:delete`. The portal's own pages (`/account/*`) call the same code (`internal/account`) and not these endpoints. `/me/sessions` returns `session.Store.Devices` (label, user agent, IP, last use per active IAM Session; built in 123ru7v3chv).
 
-Below them: add, verify, make primary and remove an Identifier; change the password; add and remove authenticator apps, passkeys and the SMS factor; new recovery codes; end one IAM Session; change the Tenant Attributes the Tenant marked `user_editable`. A new Identifier is stored only once its code is entered (docs/06), so adding one neither reserves it nor tells whether it is taken. Adding or removing a way to sign in needs a recent sign-in (`403 reauthentication_required`). A `pending` Membership carries the `invitation_id` to accept or decline.
+Below them: add, verify, make primary and remove an Identifier; change the password; add and remove authenticator apps, passkeys and the SMS factor; new recovery codes; set the username; end one IAM Session, or all of them with this one; change the Tenant Attributes the Tenant marked `user_editable`. A new Identifier is stored only once its code is entered (docs/06), so adding one neither reserves it nor tells whether it is taken. Changing a way to sign in, and deleting the Account, needs a sign-in of the last 10 minutes and the second factor the Account has (`403 reauthentication_required`; docs/08 §4). A `pending` Membership carries the `invitation_id` to accept or decline.
 
-**Authentication** (built in 123ru7v3k7e): the IAM Session cookie. A bearer token opens nothing here. A write also needs `Origin` equal to the issuer's origin (or `Sec-Fetch-Site: same-origin`) and `X-CSRF-Token`, an HMAC of the browser's `__Host-iam_csrf` cookie and the IAM Session, which the portal's pages will carry (M6); otherwise `403 csrf_invalid`. An `Idempotency-Key` belongs to the Account.
+**Authentication** (built in 123ru7v3k7e): the IAM Session cookie. A bearer token opens nothing here. A write also needs `Origin` equal to the issuer's origin (or `Sec-Fetch-Site: same-origin`) and `X-CSRF-Token`, an HMAC of the browser's `__Host-iam_csrf` cookie and the IAM Session, which the portal's pages carry; otherwise `403 csrf_invalid`. An `Idempotency-Key` belongs to the Account.
 
 ### Not covered yet
 
 - Nothing here defines the Roles and Permissions of a Platform Client, or its Client Policy for every Tenant. Both exist in the code (`clients.DefineRole`, `policy.SetClient`) and need platform endpoints.
-- An Account's deletion can be cancelled during the 14 days (docs/04 F15), but not through this API: the Account has no session left. 123ru7v3chk decides how.
+- An Account's deletion can be cancelled during the 14 days (docs/04 F15), but not through this API: the Account has no session left. Signing in on a page offers it.
 
 ## 6. Example
 

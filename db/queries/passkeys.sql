@@ -24,3 +24,6 @@ SELECT count(*) FROM webauthn_credentials WHERE account_id = @account_id;
 
 -- name: DeleteAllPasskeys :execrows
 DELETE FROM webauthn_credentials WHERE account_id = @account_id;
+
+-- name: DeletePasskey :execrows
+DELETE FROM webauthn_credentials WHERE id = @id AND account_id = @account_id;

@@ -34,7 +34,7 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
 ```
 
 - All signing goes through a `Signer` interface. In v1 it is backed by envelope-decrypted keys held in memory; later it can be backed by Vault Transit or a cloud KMS without changing callers.
-- **Master key rotation:** add the new version → the worker re-encrypts every row (signing keys, `totp_credentials.secret_enc`, webhook secrets, …) → the old version is removed. Both versions are readable while this runs. Recovery codes are HMACs, which cannot be re-keyed: each row records its key version, and removing a version voids the codes made under it (the Account gets a new set when it next enrolls a factor; regenerating on demand is M6). A seed or code under a removed version is skipped, so it never blocks the Account's other factors.
+- **Master key rotation:** add the new version → the worker re-encrypts every row (signing keys, `totp_credentials.secret_enc`, webhook secrets, …) → the old version is removed. Both versions are readable while this runs. Recovery codes are HMACs, which cannot be re-keyed: each row records its key version, and removing a version voids the codes made under it (the Account gets a new set when it next enrolls a factor; its owner can replace them in the account portal). A seed or code under a removed version is skipped, so it never blocks the Account's other factors.
 - **Signing key rotation:** a `next` key is published in JWKS ahead of time → it becomes `active` → the previous key is `retired`, and stays in JWKS for the longest token TTL plus a buffer → then it is removed.
 - The master key never appears in environment variables, images, logs or the database.
 
@@ -46,6 +46,12 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
 - Strict CSP: `default-src 'self'; script-src 'self'; frame-ancestors 'none'`. htmx is served locally, with no inline script.
 - Templates use Go `html/template` (or `templ`) auto-escaping. Tenant branding is limited to sanitized fields: no tenant HTML, CSS or JS; logos are re-encoded raster images (PNG or JPEG, no SVG), with their size read from the header before anything is decoded.
 - Headers: HSTS (preload), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, COOP. Exception: the login pages use `Referrer-Policy: same-origin`, because under `no-referrer` browsers send `Origin: null` on form posts and the Origin check could never pass; nothing is sent to other origins either way.
+- **Sensitive changes in the account portal** (123ru7v3chc; the same on `/me`). Adding, removing or changing an Identifier, a password, a factor or the recovery codes, leaving a Tenant (only the Tenant can undo it), and deleting the Account, need:
+  - a sign-in (password or passkey) at most 10 minutes old. Changing the password asks for the current one, which counts as that;
+  - the second factor, passed in this IAM Session, if the Account has one. A stolen password is then not enough to remove it, or to read the Account's phone numbers: they are masked until then.
+
+  The portal shows a confirm page for what is missing, and hides the forms until then. Wrong answers there count in the same limits as at sign-in. Ending sessions, answering an Invitation and editing the name need only the session and the CSRF token.
+- The account portal's form token is the HMAC of the `__Host-iam_csrf` cookie ‖ IAM Session (the same as `X-CSRF-Token` on `/me`); before sign-in, of the cookie ‖ a fixed value.
 - Login pages cannot be embedded in frames (clickjacking).
 
 ## 5. Abuse & enumeration protection

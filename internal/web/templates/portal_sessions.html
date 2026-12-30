@@ -1,0 +1,12 @@
+{{define "content"}}
+<p>{{.M "account.sessions.intro"}}</p>
+<ul class="devices">
+{{range .Data}}  <li>
+    <span class="device">{{.Label}}{{if .Current}} · {{$.M "account.sessions.current"}}{{end}}</span>
+    <span class="device-meta">{{if .IP}}{{.IP}} · {{end}}{{$.T.limit_last_seen}} {{.LastSeen}}</span>
+    <form method="post" action="/account/sessions/end">{{template "csrf" $}}<input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="secondary" aria-label="{{$.T.limit_sign_out}} {{.Label}}">{{$.T.limit_sign_out}}</button></form>
+  </li>
+{{end}}</ul>
+<form method="post" action="/account/sessions/end-all">{{template "csrf" .}}<button type="submit">{{.M "account.sessions.end_all"}}</button></form>
+<p class="hint">{{.M "account.sessions.end_all_hint"}}</p>
+{{end}}

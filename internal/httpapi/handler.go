@@ -5,19 +5,17 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/account"
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/redis"
-	"github.com/fireab/iam/internal/ratelimit"
 	"github.com/fireab/iam/internal/session"
 )
 
@@ -176,10 +174,7 @@ func (h *handler) authorize(next http.Handler) http.Handler {
 type accountKey struct{}
 
 // AccountCaller is the signed-in Account that calls a /me operation.
-type AccountCaller struct {
-	AccountID uuid.UUID
-	Actor     audit.Actor
-}
+type AccountCaller = account.Caller
 
 // AccountFrom is the caller of an authorized /me request.
 func AccountFrom(ctx context.Context) (AccountCaller, bool) {
@@ -207,11 +202,7 @@ func (h *handler) authorizeAccount(next http.Handler, w http.ResponseWriter, r *
 			Detail: "Send the page's token in X-CSRF-Token, from a page of the IAM"})
 		return
 	}
-	by := audit.Actor{Type: audit.ActorAccount, ID: &sess.AccountID, UserAgent: r.UserAgent()}
-	if ip, err := netip.ParseAddr(ratelimit.PeerIP(r)); err == nil {
-		by.IP = &ip
-	}
-	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), accountKey{}, AccountCaller{AccountID: sess.AccountID, Actor: by})))
+	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), accountKey{}, account.CallerOf(r, sess))))
 }
 
 func (h *handler) unauthenticated(w http.ResponseWriter, r *http.Request, challenge string) {

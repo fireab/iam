@@ -402,11 +402,15 @@ func UpdateAttributes(ctx context.Context, tx pgx.Tx, tenantID, membershipID uui
 // UpdateOwnAttributes is UpdateAttributes for the Member's own changes in
 // the account portal: only in an active Tenant, on an active Membership,
 // and only attributes that are user_editable (ErrAttributeNotEditable).
-func UpdateOwnAttributes(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID, changes Attributes, by audit.Actor) (Membership, error) {
+// ErrVersionConflict: the Membership is no longer the given version.
+func UpdateOwnAttributes(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID, version int64, changes Attributes, by audit.Actor) (Membership, error) {
 	q := dbgen.New(tx)
 	m, err := lockedMembership(q.LockActiveMembership(ctx, dbgen.LockActiveMembershipParams{TenantID: tenantID, AccountID: accountID}))
 	if err != nil {
 		return Membership{}, err
+	}
+	if m.Version != version {
+		return Membership{}, ErrVersionConflict
 	}
 	return updateAttributes(ctx, tx, m, changes, true, by)
 }

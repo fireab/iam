@@ -1,0 +1,9 @@
+{{define "content"}}
+<p>{{.M "account.keep.body"}}</p>
+<form method="post" action="/account/keep">
+  {{template "csrf" .}}
+  <input type="hidden" name="ticket" value="{{.Data.Ticket}}">
+  <input type="hidden" name="authRequest" value="{{.AuthRequest}}">
+  <button type="submit">{{.M "account.keep.submit"}}</button>
+</form>
+{{end}}

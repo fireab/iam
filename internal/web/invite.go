@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/nicksnyder/go-i18n/v2/i18n"
 
@@ -188,7 +187,7 @@ func (l *Login) inviteSignInSubmit(w http.ResponseWriter, r *http.Request) {
 		l.toInvite(v)
 		return
 	}
-	c, answered := l.checkPassword(w, r, v.lc, v.inv.Identifier, "")
+	c, answered := l.checkPassword(w, r, v.lc, v.inv.Identifier, atInvitation)
 	switch {
 	case answered:
 	case !c.ok:
@@ -218,7 +217,7 @@ func (l *Login) inviteActivateSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if v.inv.AsksTemporary && !l.passwordAttempt(w, r, v.lc, v.inv.Identifier, "") {
+	if v.inv.AsksTemporary && !l.passwordAttempt(w, r, v.lc, v.inv.Identifier, atInvitation) {
 		return
 	}
 	err := l.cfg.Invitations.Activate(ctx, v.inv, password, r.PostFormValue("temporary_password"), v.actor())
@@ -233,7 +232,7 @@ func (l *Login) inviteActivateSubmit(w http.ResponseWriter, r *http.Request) {
 	case onboarding.Closed(err):
 		l.toInvite(v) // which shows what it is now
 	case errors.Is(err, identity.ErrWrongPassword):
-		l.recordFailure(ctx, v.actor(), &v.inv.AccountID, "", "bad_credentials")
+		l.recordFailure(ctx, v.actor(), &v.inv.AccountID, atInvitation, "bad_credentials")
 		l.showInvite(v, "invite.error.temporary")
 	case errors.Is(err, identity.ErrPasswordReused):
 		l.showInvite(v, "invite.error.reused")
@@ -249,10 +248,7 @@ func (l *Login) inviteActivateSubmit(w http.ResponseWriter, r *http.Request) {
 // inviteSession signs the browser in to the invited Account and shows the
 // Invitation again, to be answered.
 func (l *Login) inviteSession(v inviteView, auth primaryAuth) {
-	amr := []string{auth.amr}
-	err := l.startSession(v.w, v.r, session.New{
-		ID: uuid.Must(uuid.NewV7()), AccountID: v.inv.AccountID, AuthTime: time.Now(), AMR: amr, ACR: token.ACRFor(amr), LoginKind: string(auth.kind),
-	}, auth, "")
+	err := l.openSession(v.w, v.r, v.inv.AccountID, auth, atInvitation)
 	switch {
 	case signInGone(err):
 		l.inviteClosed(v)

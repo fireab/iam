@@ -50,6 +50,11 @@ func RemoveMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID,
 	return removeMember(ctx, tx, tenantID, accountID, removedByAdmin, map[string]any{}, by)
 }
 
+// LeaveTenant is RemoveMember for the Member's own decision.
+func LeaveTenant(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID, by audit.Actor) (Membership, error) {
+	return removeMember(ctx, tx, tenantID, accountID, removedLeft, map[string]any{}, by)
+}
+
 // removeMember is RemoveMember with the reason that goes in the event and
 // the audit log, and details for the latter. An Invitation goes with it.
 func removeMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID, reason string, details map[string]any, by audit.Actor) (Membership, error) {

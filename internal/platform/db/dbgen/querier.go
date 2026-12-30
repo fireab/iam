@@ -30,6 +30,8 @@ type Querier interface {
 	AttributeInUse(ctx context.Context, arg AttributeInUseParams) (bool, error)
 	// Whether a Membership of the Tenant has one of these values for the key.
 	AttributeValueInUse(ctx context.Context, arg AttributeValueInUseParams) (bool, error)
+	// No row when it is not being deleted, or was asked for before since.
+	CancelAccountDeletion(ctx context.Context, arg CancelAccountDeletionParams) (int64, error)
 	// Affects a row for the one request that may run: the key is new, or expired.
 	ClaimIdempotencyKey(ctx context.Context, arg ClaimIdempotencyKeyParams) (int64, error)
 	// Due, undelivered events, locked for this transaction. SKIP LOCKED lets
@@ -65,8 +67,10 @@ type Querier interface {
 	DeleteClientSecrets(ctx context.Context, clientID uuid.UUID) error
 	DeleteConsent(ctx context.Context, arg DeleteConsentParams) ([]string, error)
 	DeleteEndpointDeliveries(ctx context.Context, arg DeleteEndpointDeliveriesParams) (int64, error)
+	DeleteIdentifier(ctx context.Context, arg DeleteIdentifierParams) (int64, error)
 	DeleteMappingsNeedingScope(ctx context.Context, arg DeleteMappingsNeedingScopeParams) ([]string, error)
 	DeleteMembership(ctx context.Context, arg DeleteMembershipParams) (Membership, error)
+	DeletePasskey(ctx context.Context, arg DeletePasskeyParams) (int64, error)
 	// An Account has at most one unconfirmed enrollment: starting a new one
 	// (or confirming) drops the others.
 	DeletePendingTOTP(ctx context.Context, accountID uuid.UUID) error
@@ -220,6 +224,8 @@ type Querier interface {
 	InsertTOTP(ctx context.Context, arg InsertTOTPParams) error
 	InsertTenant(ctx context.Context, arg InsertTenantParams) (Tenant, error)
 	InsertTenantPolicy(ctx context.Context, tenantID uuid.UUID) error
+	// There is nothing to verify about a username: it is usable at once.
+	InsertUsername(ctx context.Context, arg InsertUsernameParams) (AccountIdentifier, error)
 	// An event handed out twice still gives one delivery per endpoint.
 	InsertWebhookDelivery(ctx context.Context, arg InsertWebhookDeliveryParams) error
 	InsertWebhookEndpoint(ctx context.Context, arg InsertWebhookEndpointParams) (WebhookEndpoint, error)
@@ -228,6 +234,9 @@ type Querier interface {
 	LastUsedTenant(ctx context.Context, arg LastUsedTenantParams) (uuid.UUID, error)
 	// The Memberships of these Accounts in a Tenant that are not pending.
 	ListAcceptedMemberships(ctx context.Context, arg ListAcceptedMembershipsParams) ([]ListAcceptedMembershipsRow, error)
+	// What happened to an Account, in any Tenant and none, newest first: only the
+	// given actions. Account scope: the filter on the subject is what limits it.
+	ListAccountActivity(ctx context.Context, arg ListAccountActivityParams) ([]AuditEvent, error)
 	// The active Grants of an Account in one Tenant (tenant scope), oldest
 	// first; keyset pagination by id.
 	ListAccountGrantsInTenant(ctx context.Context, arg ListAccountGrantsInTenantParams) ([]ListAccountGrantsInTenantRow, error)
@@ -237,6 +246,9 @@ type Querier interface {
 	// The device list (GET /me/sessions, docs/07): the Account's active
 	// sessions, most recently used first.
 	ListAccountSessions(ctx context.Context, accountID uuid.UUID) ([]IamSession, error)
+	// Every Tenant where the Account has a Membership of any status. Account
+	// scope. Ordered, so that two that end them all lock alike.
+	ListAccountTenants(ctx context.Context, accountID uuid.UUID) ([]uuid.UUID, error)
 	ListActiveClientSecretHashes(ctx context.Context, clientID uuid.UUID) ([][]byte, error)
 	ListAttributeDefs(ctx context.Context, tenantID uuid.UUID) ([]TenantAttributeDef, error)
 	// A page of definitions by ID, or one of them.
@@ -280,6 +292,9 @@ type Querier interface {
 	ListMembers(ctx context.Context, arg ListMembersParams) ([]ListMembersRow, error)
 	// Every Role a Membership holds, as client_id/role.
 	ListMembershipRoleNames(ctx context.Context, arg ListMembershipRoleNamesParams) ([]string, error)
+	// What the account portal shows: the Account's active Memberships and those
+	// waiting for an answer, in Tenants that are active. Account scope.
+	ListOwnMemberships(ctx context.Context, accountID uuid.UUID) ([]ListOwnMembershipsRow, error)
 	ListPasskeys(ctx context.Context, accountID uuid.UUID) ([]WebauthnCredential, error)
 	ListPermissionsByName(ctx context.Context, arg ListPermissionsByNameParams) ([]ListPermissionsByNameRow, error)
 	// A page of the Platform Clients that are enabled globally, with their
@@ -403,6 +418,8 @@ type Querier interface {
 	ReopenInvitation(ctx context.Context, arg ReopenInvitationParams) (int64, error)
 	// Puts a dead-lettered event back in the queue (03 §9: "can be replayed").
 	ReplayOutboxEvent(ctx context.Context, id uuid.UUID) (int64, error)
+	// No row when the Account is not active.
+	RequestAccountDeletion(ctx context.Context, id uuid.UUID) (Account, error)
 	RequeueWebhookDelivery(ctx context.Context, arg RequeueWebhookDeliveryParams) error
 	// Counts one SMS against the Tenant's budget for the UTC day, atomically.
 	// No row comes back once the budget is spent. The first of a day is always
@@ -471,6 +488,8 @@ type Querier interface {
 	UnverifyPhones(ctx context.Context, accountID uuid.UUID) (int64, error)
 	UpdateAttributeDef(ctx context.Context, arg UpdateAttributeDefParams) error
 	UpdateClient(ctx context.Context, arg UpdateClientParams) error
+	// No row when the Account does not exist or has another version.
+	UpdateProfile(ctx context.Context, arg UpdateProfileParams) (Account, error)
 	UpdateServiceClientSettings(ctx context.Context, arg UpdateServiceClientSettingsParams) error
 	UpdateTenantPolicy(ctx context.Context, arg UpdateTenantPolicyParams) (int32, error)
 	UpdateWebhookEndpoint(ctx context.Context, arg UpdateWebhookEndpointParams) (WebhookEndpoint, error)

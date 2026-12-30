@@ -2382,7 +2382,7 @@ type PolicyChange struct {
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
-// | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
@@ -2417,6 +2417,7 @@ type PolicyChange struct {
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type Problem struct {
 	// Detail What went wrong this time, for a developer. Never contains internal details
 	// or another Tenant's data.
@@ -2878,6 +2879,12 @@ type UserCreated struct {
 // UserCreatedStatus defines model for UserCreated.Status.
 type UserCreatedStatus string
 
+// UsernameSet defines model for UsernameSet.
+type UsernameSet struct {
+	// Username Letters, digits, dots, dashes and underscores, starting with a letter. Stored in lower case.
+	Username string `json:"username"`
+}
+
 // VerificationCode defines model for VerificationCode.
 type VerificationCode struct {
 	// Code The code from the message or the authenticator app.
@@ -3201,7 +3208,7 @@ type WebhookIdPath = WebhookId
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
-// | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
@@ -3236,7 +3243,58 @@ type WebhookIdPath = WebhookId
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type BadRequest = Problem
+
+// Busy An error (RFC 9457 `application/problem+json`). `type` ends with one of
+// these codes; new ones may be added.
+//
+// | Status | Code | Meaning |
+// |---|---|---|
+// | 400 | `invalid_request` | Malformed JSON, an unknown member, or a bad parameter or cursor |
+// | 400 | `idempotency_key_missing` | POST without `Idempotency-Key` |
+// | 400 | `if_match_missing` | PATCH or PUT without `If-Match` |
+// | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
+// | 401 | `unauthenticated` | No valid token or session |
+// | 403 | `insufficient_scope` | The token lacks the scope |
+// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
+// | 403 | `not_owner` | The Platform defines this, not the Tenant |
+// | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `idempotency_in_progress` | The first request with this key is still running |
+// | 409 | `already_exists` | The name is taken |
+// | 409 | `already_member` | The person already has a Membership in the Tenant |
+// | 409 | `invalid_state` | The resource is in a state that does not allow it |
+// | 409 | `identifier_taken` | Another Account has the Identifier |
+// | 409 | `in_use` | Something still depends on it |
+// | 409 | `limit_reached` | The Tenant has as many as it can have |
+// | 409 | `invitation_expired` | The Invitation is no longer open |
+// | 409 | `last_platform_admin` | The last Platform Admin cannot be removed |
+// | 412 | `precondition_failed` | `If-Match` names an older version |
+// | 413 | `payload_too_large` | The body is too large |
+// | 415 | `unsupported_media_type` | A content type the endpoint does not take |
+// | 422 | `validation_failed` | Well-formed, but a value is not acceptable; see `errors` |
+// | 422 | `idempotency_key_reused` | The key was used with another request |
+// | 422 | `onboarding_method_not_allowed` | The Policy does not allow the Onboarding Method |
+// | 422 | `role_ambiguous` | Several Clients define a Role of this name |
+// | 422 | `role_not_assignable` | The Role cannot be assigned in this Tenant |
+// | 422 | `policy_invalid` | The Policy breaks the schema or a platform limit |
+// | 422 | `policy_conflict` | The Tenant Policy conflicts with a Client Policy |
+// | 422 | `attribute_not_editable` | Members cannot change this Tenant Attribute |
+// | 422 | `policy_looser` | A Client Policy setting is looser than the Tenant Policy |
+// | 422 | `claim_reserved` | The IAM sets this claim itself |
+// | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
+// | 422 | `url_not_allowed` | Not HTTPS, or a private address |
+// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `code_invalid` | The code is wrong or expired |
+// | 422 | `password_incorrect` | The current password is wrong |
+// | 422 | `password_refused` | The password is too short or breached |
+// | 422 | `passkey_refused` | The passkey answer is not valid |
+// | 429 | `rate_limited` | Too many requests |
+// | 429 | `resend_limit_reached` | The Invitation was sent too often today |
+// | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
+type Busy = Problem
 
 // Conflict An error (RFC 9457 `application/problem+json`). `type` ends with one of
 // these codes; new ones may be added.
@@ -3250,7 +3308,7 @@ type BadRequest = Problem
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
-// | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
@@ -3285,6 +3343,7 @@ type BadRequest = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type Conflict = Problem
 
 // Forbidden An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3299,7 +3358,7 @@ type Conflict = Problem
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
-// | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
@@ -3334,6 +3393,7 @@ type Conflict = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type Forbidden = Problem
 
 // InternalError An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3348,7 +3408,7 @@ type Forbidden = Problem
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
-// | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
@@ -3383,6 +3443,7 @@ type Forbidden = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type InternalError = Problem
 
 // NotFound An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3397,7 +3458,7 @@ type InternalError = Problem
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
-// | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
@@ -3432,6 +3493,7 @@ type InternalError = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type NotFound = Problem
 
 // PayloadTooLarge An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3446,7 +3508,7 @@ type NotFound = Problem
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
-// | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
@@ -3481,6 +3543,7 @@ type NotFound = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type PayloadTooLarge = Problem
 
 // PreconditionFailed An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3495,7 +3558,7 @@ type PayloadTooLarge = Problem
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
-// | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
@@ -3530,6 +3593,7 @@ type PayloadTooLarge = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type PreconditionFailed = Problem
 
 // TooManyRequests An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3544,7 +3608,7 @@ type PreconditionFailed = Problem
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
-// | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
@@ -3579,6 +3643,7 @@ type PreconditionFailed = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type TooManyRequests = Problem
 
 // Unauthorized An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3593,7 +3658,7 @@ type TooManyRequests = Problem
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
-// | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
@@ -3628,6 +3693,7 @@ type TooManyRequests = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type Unauthorized = Problem
 
 // UnprocessableContent An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3642,7 +3708,7 @@ type Unauthorized = Problem
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
-// | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
@@ -3677,6 +3743,7 @@ type Unauthorized = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type UnprocessableContent = Problem
 
 // UnsupportedMediaType An error (RFC 9457 `application/problem+json`). `type` ends with one of
@@ -3691,7 +3758,7 @@ type UnprocessableContent = Problem
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
 // | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
-// | 403 | `reauthentication_required` | The sign-in is too long ago for this action |
+// | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
@@ -3726,6 +3793,7 @@ type UnprocessableContent = Problem
 // | 429 | `rate_limited` | Too many requests |
 // | 429 | `resend_limit_reached` | The Invitation was sent too often today |
 // | 500 | `internal_error` | Our fault; the details are only logged |
+// | 503 | `busy` | Too many passwords are being checked; try again |
 type UnsupportedMediaType = Problem
 
 // UploadAssetParams defines parameters for UploadAsset.
@@ -4242,6 +4310,23 @@ type UpdateMyMembershipParams struct {
 	// IfMatch The `ETag` of the version the change is based on. `400 if_match_missing`
 	// without it, `412` when the resource has changed since. `*` is not accepted.
 	IfMatch IfMatch `json:"If-Match"`
+}
+
+// SetMyUsernameParams defines parameters for SetMyUsername.
+type SetMyUsernameParams struct {
+	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
+	// again when it retries. The same key with the same request answers the first
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
+	//
+	// - Missing: `400 idempotency_key_missing`.
+	// - The first request is still running: `409 idempotency_in_progress`.
+	// - Used before with another request: `422 idempotency_key_reused`.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
 // DeleteMeParams defines parameters for DeleteMe.
@@ -5003,6 +5088,9 @@ type VerifyMyIdentifierJSONRequestBody = IdentifierVerify
 // UpdateMyMembershipJSONRequestBody defines body for UpdateMyMembership for application/json ContentType.
 type UpdateMyMembershipJSONRequestBody = MyMembershipUpdate
 
+// SetMyUsernameJSONRequestBody defines body for SetMyUsername for application/json ContentType.
+type SetMyUsernameJSONRequestBody = UsernameSet
+
 // UpdateMemberJSONRequestBody defines body for UpdateMember for application/json ContentType.
 type UpdateMemberJSONRequestBody = MemberUpdate
 
@@ -5310,15 +5398,24 @@ type ServerInterface interface {
 	// ListMyMemberships List your Memberships
 	// (GET /api/v1/me/memberships)
 	ListMyMemberships(w http.ResponseWriter, r *http.Request)
+	// LeaveMyMembership Leave a Tenant
+	// (DELETE /api/v1/me/memberships/{mem})
+	LeaveMyMembership(w http.ResponseWriter, r *http.Request, mem MemberIdPath)
 	// UpdateMyMembership Change your Tenant Attributes
 	// (PATCH /api/v1/me/memberships/{mem})
 	UpdateMyMembership(w http.ResponseWriter, r *http.Request, mem MemberIdPath, params UpdateMyMembershipParams)
+	// EndMySessions Sign out everywhere
+	// (DELETE /api/v1/me/sessions)
+	EndMySessions(w http.ResponseWriter, r *http.Request)
 	// ListMySessions List your IAM Sessions
 	// (GET /api/v1/me/sessions)
 	ListMySessions(w http.ResponseWriter, r *http.Request)
 	// EndMySession End an IAM Session
 	// (DELETE /api/v1/me/sessions/{ses})
 	EndMySession(w http.ResponseWriter, r *http.Request, ses SessionIdPath)
+	// SetMyUsername Set your username
+	// (POST /api/v1/me/username:change)
+	SetMyUsername(w http.ResponseWriter, r *http.Request, params SetMyUsernameParams)
 	// DeleteMe Delete your Account
 	// (POST /api/v1/me:delete)
 	DeleteMe(w http.ResponseWriter, r *http.Request, params DeleteMeParams)
@@ -5798,9 +5895,21 @@ func (_ Unimplemented) ListMyMemberships(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// LeaveMyMembership Leave a Tenant
+// (DELETE /api/v1/me/memberships/{mem})
+func (_ Unimplemented) LeaveMyMembership(w http.ResponseWriter, r *http.Request, mem MemberIdPath) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // UpdateMyMembership Change your Tenant Attributes
 // (PATCH /api/v1/me/memberships/{mem})
 func (_ Unimplemented) UpdateMyMembership(w http.ResponseWriter, r *http.Request, mem MemberIdPath, params UpdateMyMembershipParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// EndMySessions Sign out everywhere
+// (DELETE /api/v1/me/sessions)
+func (_ Unimplemented) EndMySessions(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -5813,6 +5922,12 @@ func (_ Unimplemented) ListMySessions(w http.ResponseWriter, r *http.Request) {
 // EndMySession End an IAM Session
 // (DELETE /api/v1/me/sessions/{ses})
 func (_ Unimplemented) EndMySession(w http.ResponseWriter, r *http.Request, ses SessionIdPath) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// SetMyUsername Set your username
+// (POST /api/v1/me/username:change)
+func (_ Unimplemented) SetMyUsername(w http.ResponseWriter, r *http.Request, params SetMyUsernameParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -8511,6 +8626,32 @@ func (siw *ServerInterfaceWrapper) ListMyMemberships(w http.ResponseWriter, r *h
 	handler.ServeHTTP(w, r)
 }
 
+// LeaveMyMembership operation middleware
+func (siw *ServerInterfaceWrapper) LeaveMyMembership(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "mem" -------------
+	var mem MemberIdPath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "mem", chi.URLParam(r, "mem"), &mem, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "mem", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.LeaveMyMembership(w, r, mem)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // UpdateMyMembership operation middleware
 func (siw *ServerInterfaceWrapper) UpdateMyMembership(w http.ResponseWriter, r *http.Request) {
 
@@ -8565,6 +8706,20 @@ func (siw *ServerInterfaceWrapper) UpdateMyMembership(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// EndMySessions operation middleware
+func (siw *ServerInterfaceWrapper) EndMySessions(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.EndMySessions(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListMySessions operation middleware
 func (siw *ServerInterfaceWrapper) ListMySessions(w http.ResponseWriter, r *http.Request) {
 
@@ -8596,6 +8751,51 @@ func (siw *ServerInterfaceWrapper) EndMySession(w http.ResponseWriter, r *http.R
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.EndMySession(w, r, ses)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetMyUsername operation middleware
+func (siw *ServerInterfaceWrapper) SetMyUsername(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SetMyUsernameParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetMyUsername(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -11793,13 +11993,22 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/api/v1/me/memberships", wrapper.ListMyMemberships)
 	})
 	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/v1/me/memberships/{mem}", wrapper.LeaveMyMembership)
+	})
+	r.Group(func(r chi.Router) {
 		r.Patch(options.BaseURL+"/api/v1/me/memberships/{mem}", wrapper.UpdateMyMembership)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/v1/me/sessions", wrapper.EndMySessions)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/me/sessions", wrapper.ListMySessions)
 	})
 	r.Group(func(r chi.Router) {
 		r.Delete(options.BaseURL+"/api/v1/me/sessions/{ses}", wrapper.EndMySession)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/me/username:change", wrapper.SetMyUsername)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/v1/me:delete", wrapper.DeleteMe)
@@ -12079,6 +12288,15 @@ func ReceiveEventWebhookHandler(si WebhookReceiverInterface, errHandler func(w h
 }
 
 type BadRequestApplicationProblemPlusJSONResponse Problem
+
+type BusyResponseHeaders struct {
+	RetryAfter *int
+}
+type BusyApplicationProblemPlusJSONResponse struct {
+	Body Problem
+
+	Headers BusyResponseHeaders
+}
 
 type ConflictApplicationProblemPlusJSONResponse Problem
 
@@ -18853,6 +19071,31 @@ func (response ChangeMyPassword500ApplicationProblemPlusJSONResponse) VisitChang
 	return err
 }
 
+type ChangeMyPassword503ApplicationProblemPlusJSONResponse struct {
+	BusyApplicationProblemPlusJSONResponse
+}
+
+func (response ChangeMyPassword503ApplicationProblemPlusJSONResponse) VisitChangeMyPasswordResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", *response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Retry-After: %w", err)
+			}
+			w.Header().Set("Retry-After", v)
+		}
+	}
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RegenerateMyRecoveryCodesRequestObject struct {
 	Params RegenerateMyRecoveryCodesParams
 }
@@ -20995,6 +21238,152 @@ func (response ListMyMemberships500ApplicationProblemPlusJSONResponse) VisitList
 	return err
 }
 
+type LeaveMyMembershipRequestObject struct {
+	Mem MemberIdPath `json:"mem"`
+}
+
+type LeaveMyMembershipResponseObject interface {
+	VisitLeaveMyMembershipResponse(w http.ResponseWriter) error
+}
+
+type LeaveMyMembership204Response struct {
+}
+
+func (response LeaveMyMembership204Response) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type LeaveMyMembership400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response LeaveMyMembership400ApplicationProblemPlusJSONResponse) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LeaveMyMembership401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response LeaveMyMembership401ApplicationProblemPlusJSONResponse) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.WWWAuthenticate != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "WWW-Authenticate", *response.Headers.WWWAuthenticate, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header WWW-Authenticate: %w", err)
+			}
+			w.Header().Set("WWW-Authenticate", v)
+		}
+	}
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LeaveMyMembership403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response LeaveMyMembership403ApplicationProblemPlusJSONResponse) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LeaveMyMembership404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response LeaveMyMembership404ApplicationProblemPlusJSONResponse) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LeaveMyMembership409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response LeaveMyMembership409ApplicationProblemPlusJSONResponse) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LeaveMyMembership429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response LeaveMyMembership429ApplicationProblemPlusJSONResponse) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", *response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Retry-After: %w", err)
+			}
+			w.Header().Set("Retry-After", v)
+		}
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type LeaveMyMembership500ApplicationProblemPlusJSONResponse struct {
+	InternalErrorApplicationProblemPlusJSONResponse
+}
+
+func (response LeaveMyMembership500ApplicationProblemPlusJSONResponse) VisitLeaveMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalErrorApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type UpdateMyMembershipRequestObject struct {
 	Mem    MemberIdPath `json:"mem"`
 	Params UpdateMyMembershipParams
@@ -21202,6 +21591,119 @@ type UpdateMyMembership500ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response UpdateMyMembership500ApplicationProblemPlusJSONResponse) VisitUpdateMyMembershipResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalErrorApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type EndMySessionsRequestObject struct {
+}
+
+type EndMySessionsResponseObject interface {
+	VisitEndMySessionsResponse(w http.ResponseWriter) error
+}
+
+type EndMySessions204Response struct {
+}
+
+func (response EndMySessions204Response) VisitEndMySessionsResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type EndMySessions400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response EndMySessions400ApplicationProblemPlusJSONResponse) VisitEndMySessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type EndMySessions401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response EndMySessions401ApplicationProblemPlusJSONResponse) VisitEndMySessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.WWWAuthenticate != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "WWW-Authenticate", *response.Headers.WWWAuthenticate, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header WWW-Authenticate: %w", err)
+			}
+			w.Header().Set("WWW-Authenticate", v)
+		}
+	}
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type EndMySessions403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response EndMySessions403ApplicationProblemPlusJSONResponse) VisitEndMySessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type EndMySessions429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response EndMySessions429ApplicationProblemPlusJSONResponse) VisitEndMySessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", *response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Retry-After: %w", err)
+			}
+			w.Header().Set("Retry-After", v)
+		}
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type EndMySessions500ApplicationProblemPlusJSONResponse struct {
+	InternalErrorApplicationProblemPlusJSONResponse
+}
+
+func (response EndMySessions500ApplicationProblemPlusJSONResponse) VisitEndMySessionsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.InternalErrorApplicationProblemPlusJSONResponse); err != nil {
@@ -21451,6 +21953,175 @@ type EndMySession500ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response EndMySession500ApplicationProblemPlusJSONResponse) VisitEndMySessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalErrorApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetMyUsernameRequestObject struct {
+	Params SetMyUsernameParams
+	Body   *SetMyUsernameJSONRequestBody
+}
+
+type SetMyUsernameResponseObject interface {
+	VisitSetMyUsernameResponse(w http.ResponseWriter) error
+}
+
+type SetMyUsername200JSONResponse AccountIdentifier
+
+func (response SetMyUsername200JSONResponse) VisitSetMyUsernameResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetMyUsername400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response SetMyUsername400ApplicationProblemPlusJSONResponse) VisitSetMyUsernameResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetMyUsername401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response SetMyUsername401ApplicationProblemPlusJSONResponse) VisitSetMyUsernameResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.WWWAuthenticate != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "WWW-Authenticate", *response.Headers.WWWAuthenticate, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header WWW-Authenticate: %w", err)
+			}
+			w.Header().Set("WWW-Authenticate", v)
+		}
+	}
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetMyUsername403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response SetMyUsername403ApplicationProblemPlusJSONResponse) VisitSetMyUsernameResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetMyUsername409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response SetMyUsername409ApplicationProblemPlusJSONResponse) VisitSetMyUsernameResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetMyUsername415ApplicationProblemPlusJSONResponse struct {
+	UnsupportedMediaTypeApplicationProblemPlusJSONResponse
+}
+
+func (response SetMyUsername415ApplicationProblemPlusJSONResponse) VisitSetMyUsernameResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnsupportedMediaTypeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetMyUsername422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableContentApplicationProblemPlusJSONResponse
+}
+
+func (response SetMyUsername422ApplicationProblemPlusJSONResponse) VisitSetMyUsernameResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnprocessableContentApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetMyUsername429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response SetMyUsername429ApplicationProblemPlusJSONResponse) VisitSetMyUsernameResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", *response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Retry-After: %w", err)
+			}
+			w.Header().Set("Retry-After", v)
+		}
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SetMyUsername500ApplicationProblemPlusJSONResponse struct {
+	InternalErrorApplicationProblemPlusJSONResponse
+}
+
+func (response SetMyUsername500ApplicationProblemPlusJSONResponse) VisitSetMyUsernameResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.InternalErrorApplicationProblemPlusJSONResponse); err != nil {
@@ -29567,15 +30238,24 @@ type StrictServerInterface interface {
 	// ListMyMemberships List your Memberships
 	// (GET /api/v1/me/memberships)
 	ListMyMemberships(ctx context.Context, request ListMyMembershipsRequestObject) (ListMyMembershipsResponseObject, error)
+	// LeaveMyMembership Leave a Tenant
+	// (DELETE /api/v1/me/memberships/{mem})
+	LeaveMyMembership(ctx context.Context, request LeaveMyMembershipRequestObject) (LeaveMyMembershipResponseObject, error)
 	// UpdateMyMembership Change your Tenant Attributes
 	// (PATCH /api/v1/me/memberships/{mem})
 	UpdateMyMembership(ctx context.Context, request UpdateMyMembershipRequestObject) (UpdateMyMembershipResponseObject, error)
+	// EndMySessions Sign out everywhere
+	// (DELETE /api/v1/me/sessions)
+	EndMySessions(ctx context.Context, request EndMySessionsRequestObject) (EndMySessionsResponseObject, error)
 	// ListMySessions List your IAM Sessions
 	// (GET /api/v1/me/sessions)
 	ListMySessions(ctx context.Context, request ListMySessionsRequestObject) (ListMySessionsResponseObject, error)
 	// EndMySession End an IAM Session
 	// (DELETE /api/v1/me/sessions/{ses})
 	EndMySession(ctx context.Context, request EndMySessionRequestObject) (EndMySessionResponseObject, error)
+	// SetMyUsername Set your username
+	// (POST /api/v1/me/username:change)
+	SetMyUsername(ctx context.Context, request SetMyUsernameRequestObject) (SetMyUsernameResponseObject, error)
 	// DeleteMe Delete your Account
 	// (POST /api/v1/me:delete)
 	DeleteMe(ctx context.Context, request DeleteMeRequestObject) (DeleteMeResponseObject, error)
@@ -31340,6 +32020,32 @@ func (sh *strictHandler) ListMyMemberships(w http.ResponseWriter, r *http.Reques
 	}
 }
 
+// LeaveMyMembership operation middleware
+func (sh *strictHandler) LeaveMyMembership(w http.ResponseWriter, r *http.Request, mem MemberIdPath) {
+	var request LeaveMyMembershipRequestObject
+
+	request.Mem = mem
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.LeaveMyMembership(ctx, request.(LeaveMyMembershipRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "LeaveMyMembership")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(LeaveMyMembershipResponseObject); ok {
+		if err := validResponse.VisitLeaveMyMembershipResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // UpdateMyMembership operation middleware
 func (sh *strictHandler) UpdateMyMembership(w http.ResponseWriter, r *http.Request, mem MemberIdPath, params UpdateMyMembershipParams) {
 	var request UpdateMyMembershipRequestObject
@@ -31367,6 +32073,30 @@ func (sh *strictHandler) UpdateMyMembership(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateMyMembershipResponseObject); ok {
 		if err := validResponse.VisitUpdateMyMembershipResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// EndMySessions operation middleware
+func (sh *strictHandler) EndMySessions(w http.ResponseWriter, r *http.Request) {
+	var request EndMySessionsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.EndMySessions(ctx, request.(EndMySessionsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "EndMySessions")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(EndMySessionsResponseObject); ok {
+		if err := validResponse.VisitEndMySessionsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -31417,6 +32147,39 @@ func (sh *strictHandler) EndMySession(w http.ResponseWriter, r *http.Request, se
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(EndMySessionResponseObject); ok {
 		if err := validResponse.VisitEndMySessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// SetMyUsername operation middleware
+func (sh *strictHandler) SetMyUsername(w http.ResponseWriter, r *http.Request, params SetMyUsernameParams) {
+	var request SetMyUsernameRequestObject
+
+	request.Params = params
+
+	var body SetMyUsernameJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SetMyUsername(ctx, request.(SetMyUsernameRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SetMyUsername")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SetMyUsernameResponseObject); ok {
+		if err := validResponse.VisitSetMyUsernameResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

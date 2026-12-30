@@ -1,0 +1,64 @@
+{{define "content"}}
+{{if .Data.Verify}}
+<section>
+  <p>{{.M "account.code.sent"}} <span class="who">{{.Data.Verify.Value}}</span></p>
+  <form method="post" action="/account/identifiers/verify" novalidate>
+    {{template "csrf" .}}
+    <input type="hidden" name="verification" value="{{.Data.Verify.ID}}">
+    <label for="code">{{.T.code_label}}</label>
+    <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required autofocus>
+    <button type="submit">{{.T.verify}}</button>
+  </form>
+  <form method="post" action="/account/identifiers/add">
+    {{template "csrf" .}}
+    <input type="hidden" name="kind" value="{{.Data.Verify.Kind}}">
+    <input type="hidden" name="value" value="{{.Data.Verify.Value}}">
+    <input type="hidden" name="verification" value="{{.Data.Verify.ID}}">
+    <button type="submit" class="secondary">{{.T.code_resend}}</button>
+  </form>
+</section>
+{{end}}
+<p>{{.M "account.identifiers.intro"}}</p>
+<ul class="devices">
+{{range .Data.Contacts}}  <li>
+    <span class="device">{{.Value}}</span>
+    <span class="device-meta">{{if .Verified}}{{$.M "account.identifiers.verified"}}{{else}}{{$.M "account.identifiers.unverified"}}{{end}}{{if .Primary}} · {{$.M "account.identifiers.primary"}}{{end}}</span>
+    {{if not $.Locked}}{{if and .Verified (not .Primary)}}<form method="post" action="/account/identifiers/primary">{{template "csrf" $}}<input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="secondary">{{$.M "account.identifiers.make_primary"}}</button></form>
+    {{end}}<form method="post" action="/account/identifiers/remove">{{template "csrf" $}}<input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="secondary" aria-label="{{$.M "account.remove"}} {{.Value}}">{{$.M "account.remove"}}</button></form>{{end}}
+  </li>
+{{end}}</ul>
+{{if not .Locked}}
+<section>
+  <h2>{{.M "account.identifiers.add_email"}}</h2>
+  <form method="post" action="/account/identifiers/add" novalidate>
+    {{template "csrf" .}}
+    <input type="hidden" name="kind" value="email">
+    <label for="email">{{.T.email_label}}</label>
+    <input id="email" name="value" type="email" autocomplete="email" required>
+    <button type="submit">{{.T.code_send}}</button>
+  </form>
+</section>
+<section>
+  <h2>{{.M "account.identifiers.add_phone"}}</h2>
+  <form method="post" action="/account/identifiers/add" novalidate>
+    {{template "csrf" .}}
+    <input type="hidden" name="kind" value="phone">
+    <label for="phone">{{.T.phone_label}}</label>
+    <input id="phone" name="value" type="tel" autocomplete="tel" required>
+    <button type="submit">{{.T.code_send}}</button>
+  </form>
+</section>
+{{end}}
+<section>
+  <h2>{{.M "account.username"}}</h2>
+  <p>{{.M "account.username.intro"}}</p>
+  {{with .Data.Username}}<p><strong>{{.Value}}</strong></p>
+  {{if not $.Locked}}<form method="post" action="/account/identifiers/remove">{{template "csrf" $}}<input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="secondary" aria-label="{{$.M "account.remove"}} {{.Value}}">{{$.M "account.remove"}}</button></form>{{end}}{{end}}
+  {{if not .Locked}}<form method="post" action="/account/identifiers/username" novalidate>
+    {{template "csrf" .}}
+    <label for="username">{{.M "account.username.new"}}</label>
+    <input id="username" name="username" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required>
+    <button type="submit">{{.M "account.save"}}</button>
+  </form>{{end}}
+</section>
+{{end}}

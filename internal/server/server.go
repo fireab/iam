@@ -56,7 +56,8 @@ type Deps struct {
 	// /oauth/, /oidc/); nil leaves them unmounted.
 	OIDC http.Handler
 	// Login serves the login UI (/login, /login/*) and the links of
-	// Invitations (/invite/*); nil leaves it unmounted.
+	// Invitations (/invite/*) and the account portal (/account, /account/*);
+	// nil leaves it unmounted.
 	Login http.Handler
 	// API serves the Management API (/api/v1/); nil leaves it unmounted.
 	API http.Handler
@@ -178,6 +179,8 @@ func NewHandler(deps Deps) http.Handler {
 		mux.Handle("/login", deps.Login)
 		mux.Handle("/login/", deps.Login)
 		mux.Handle(onboarding.InvitePath, deps.Login)
+		mux.Handle("/account", deps.Login)
+		mux.Handle("/account/", deps.Login)
 	}
 	if deps.API != nil {
 		mux.Handle("/api/v1/", deps.API)

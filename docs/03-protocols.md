@@ -45,7 +45,7 @@ One issuer: `https://iam.example.com` (ADR 0003).
 | Revocation | `POST /oauth/revoke` |
 | End session | `GET /oidc/logout` |
 | Login UI | `/login/*` (htmx; not part of the protocol) |
-| Account portal | `/account/*` |
+| Account portal | `/account`, `/account/*` (HTML pages and forms; the same actions as JSON are `/api/v1/me`, docs/07 §5) |
 | Tenant console | `/console/t/{tenant}/*` |
 | Platform console | `/platform/*` |
 | Management API | `/api/v1/*` |
@@ -134,7 +134,7 @@ Details (decided in 123ru7v3k75):
 - **The page** (`/login/consent`) comes last, after the Tenant and the Step-up. It names the Client and the Tenant and lists the requested scopes the Account has not agreed to yet, so a later request with one more scope asks for that one only. `prompt=consent` asks for all of them again.
 - **What it says.** The IAM's own scopes are worded in the page's language (English, Amharic). A custom scope shows the Permission's description as its owner wrote it, in one language, or its name without one. It is listed whether or not the Member holds the Permission: the Consent also covers it if they get it later. The page describes scopes, not single claims, so a Claim Mapping should sit behind the scope whose wording fits it.
 - **Refusals.** Declining ends the request with `access_denied` and changes no earlier Consent. `prompt=none` with something to agree to ends with `consent_required`.
-- **Withdrawing** (`session.Store.WithdrawConsent`; the page for it is the account portal's, M6) deletes the Consent and revokes the Account's Grants for that Client in that Tenant, on every device. The IAM Session stays, and the next login asks again. The code exchange checks the Consent once more in the transaction that creates the Grant, so a code issued before the withdrawal is `invalid_grant`. A refresh and userinfo check it too, which also stops Grants made before the Client became a Third-party one; an access token already issued is otherwise valid until `exp` (§8).
+- **Withdrawing** (`session.Store.WithdrawConsent`; no page or endpoint calls it yet; it belongs in the account portal) deletes the Consent and revokes the Account's Grants for that Client in that Tenant, on every device. The IAM Session stays, and the next login asks again. The code exchange checks the Consent once more in the transaction that creates the Grant, so a code issued before the withdrawal is `invalid_grant`. A refresh and userinfo check it too, which also stops Grants made before the Client became a Third-party one; an access token already issued is otherwise valid until `exp` (§8).
 - **Audit**: `consent.given`, `consent.declined`, `consent.withdrawn` on the Tenant's chain; the first and last are also webhook events.
 
 **Claim Mapping** (123ru7v3cjg): each mapping of the Client names a claim, its source, the scope it needs and where it goes (ID token, access token, userinfo); the rules are in [05 §2.3](05-data-model.md). Values are read from the Membership of the Active Tenant with the Roles: at the code exchange, at every refresh, and at every userinfo call. Userinfo has no mapped claims once the Member may not enter the Tenant with the Client. Introspection does not report mapped claims; they are in the access token.

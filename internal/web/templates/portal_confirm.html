@@ -1,0 +1,57 @@
+{{define "content"}}
+{{if .Data.SignIn}}
+<p>{{.M "account.confirm.intro"}}</p>
+<p class="who">{{.Name}}</p>
+<form method="post" action="/account/confirm/password" novalidate>
+  {{template "csrf" .}}
+  <input type="hidden" name="next" value="{{.Next}}">
+  <input type="hidden" name="username" value="{{.Name}}" autocomplete="username">
+  <label for="password">{{.T.password_label}}</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+  <button type="submit">{{.T.continue}}</button>
+</form>
+{{if .Passkey}}{{template "passkey" .}}{{end}}
+{{else}}
+{{if .Passkey}}{{if .Passkey.Only}}<p>{{.T.passkey_prompt}}</p>{{end}}
+{{template "passkey" .}}{{end}}
+{{if .Data.TOTP}}
+<p>{{.T.mfa_intro}}</p>
+<form method="post" action="/account/confirm/totp" novalidate>
+  {{template "csrf" .}}
+  <input type="hidden" name="next" value="{{.Next}}">
+  <label for="code">{{.T.code_label}}</label>
+  <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required autofocus>
+  <button type="submit">{{.T.verify}}</button>
+</form>
+<details class="alt-factor">
+  <summary>{{.T.recovery_summary}}</summary>
+  <form method="post" action="/account/confirm/recovery" novalidate>
+    {{template "csrf" .}}
+    <input type="hidden" name="next" value="{{.Next}}">
+    <label for="recovery_code">{{.T.recovery_label}}</label>
+    <input id="recovery_code" name="recovery_code" type="text" autocomplete="off" maxlength="16" required>
+    <button type="submit">{{.T.verify}}</button>
+  </form>
+</details>
+{{end}}
+{{if .Data.SMS}}
+{{if .Data.Sent}}
+<form method="post" action="/account/confirm/sms" novalidate>
+  {{template "csrf" .}}
+  <input type="hidden" name="next" value="{{.Next}}">
+  <p>{{.M "account.code.sent"}} <span class="who">{{.Data.SMS}}</span></p>
+  <label for="sms_code">{{.T.code_label}}</label>
+  <input id="sms_code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required>
+  <button type="submit">{{.T.verify}}</button>
+</form>
+{{end}}
+<form method="post" action="/account/confirm/sms/send">
+  {{template "csrf" .}}
+  <input type="hidden" name="next" value="{{.Next}}">
+  {{if not .Data.Sent}}<p>{{.T.code_known}} <span class="who">{{.Data.SMS}}</span></p>{{end}}
+  <button type="submit"{{if .Data.Sent}} class="secondary"{{end}}>{{if .Data.Sent}}{{.T.code_resend}}{{else}}{{.T.code_send}}{{end}}</button>
+</form>
+{{end}}
+{{end}}
+<p class="alt"><a href="{{.URL .Next}}">{{.M "account.back"}}</a></p>
+{{end}}
