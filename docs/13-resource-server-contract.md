@@ -94,7 +94,7 @@ After step 9 a verifier exposes to the application the **Principal**, the authen
 | Any token problem (steps 2–9) | 401 | `Bearer realm="…", error="invalid_token"` |
 | Valid token, wrong Tenant (§4) | 403 | `Bearer realm="…", error="insufficient_scope"` |
 | Valid token, missing Permission or Role (§5) | 403 | `Bearer realm="…", error="insufficient_scope"` |
-| Valid token, assurance too low (§5.2) | 401 | `Bearer realm="…", error="insufficient_user_authentication", acr_values="…"` (RFC 9470) |
+| Valid token, assurance too low (§5.3) | 401 | `Bearer realm="…", error="insufficient_user_authentication", acr_values="…"` (RFC 9470) |
 
 `error_description` is optional and SHOULD be generic ("token expired" is fine; never echo the token or say which claim of which tenant). Responses MUST NOT reveal whether a Tenant or object exists.
 
