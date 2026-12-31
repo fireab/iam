@@ -1,0 +1,17 @@
+{{define "content"}}
+<p><a href="{{.URL "invitations"}}">{{.M "console.invite.title"}}</a></p>
+<form method="get" action="{{.URL "members"}}" class="filter">
+  <div><label for="identifier">{{.M "console.identifier"}}</label><input id="identifier" name="identifier" type="text" value="{{.Data.Identifier}}" autocapitalize="none" spellcheck="false"></div>
+  <div><label for="status">{{.M "platform.status"}}</label><select id="status" name="status"><option value="">{{.M "platform.all"}}</option>{{range (args "active" "pending" "suspended")}}<option value="{{.}}"{{if eq . $.Data.Status}} selected{{end}}>{{$.M (print "console.status." .)}}</option>{{end}}</select></div>
+  <div><label for="role">{{.M "console.role"}}</label><select id="role" name="role"><option value="">{{.M "platform.all"}}</option>{{range .Data.Roles}}{{$id := print "rol_" .ID}}<option value="{{$id}}"{{if eq $id $.Data.Role}} selected{{end}}>{{.Client}}: {{.Name}}</option>{{end}}</select></div>
+  <div><label for="attribute">{{.M "console.member.attribute_filter"}}</label><input id="attribute" name="attribute" type="text" value="{{.Data.Attribute}}" placeholder="region:Oromia" spellcheck="false"></div>
+  <button type="submit" class="secondary">{{.M "platform.filter"}}</button>
+</form>
+{{if .Data.Rows}}<table>
+<thead><tr><th scope="col">{{.M "platform.name"}}</th><th scope="col">{{.M "platform.account.identifiers"}}</th><th scope="col">{{.M "platform.roles"}}</th><th scope="col">{{.M "platform.status"}}</th></tr></thead>
+<tbody>
+{{range .Data.Rows}}<tr><td><a href="{{$.URL "members" .Id}}">{{.Shown}}</a>{{if .TenantAdmin}}<br><span class="hint">{{$.M "platform.member.tenant_admin"}}</span>{{end}}</td><td>{{range .Identifiers}}{{.Value}}<br>{{end}}</td><td>{{range .Roles}}{{.Name}}<br>{{end}}</td><td>{{template "status" args $ .Status}}</td></tr>
+{{end}}</tbody></table>
+{{else if not .Error.Text}}<p>{{.M "platform.none"}}</p>{{end}}
+{{template "next" .}}
+{{end}}

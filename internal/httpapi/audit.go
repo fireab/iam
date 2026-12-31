@@ -16,7 +16,6 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/contact"
 	"github.com/fireab/iam/internal/httpapi/apigen"
-	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/tenancy"
 )
 
@@ -157,7 +156,7 @@ func (s *Server) auditPage(ctx context.Context, f auditFilter, size int) ([]audi
 	ctx, cancel := context.WithTimeout(ctx, auditReadTimeout)
 	defer cancel()
 	var rows []audit.Entry
-	err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		q := f.query
 		q.PageSize = int32(size) // #nosec G115 -- at most exportPage
 		if wanted := without(uuid.Nil, f.actor, f.subject); len(wanted) > 0 {

@@ -188,7 +188,7 @@ func (l *Login) confirmPage(w http.ResponseWriter, r *http.Request) {
 // to the section if nothing is.
 func (l *Login) showConfirm(v portalView, errID string, sent bool) {
 	ctx := v.r.Context()
-	n, err := l.cfg.Accounts.Needs(ctx, v.c)
+	n, err := l.confirmNeeds(v)
 	if err != nil {
 		l.serverError(v.w, v.r, v.lc, "confirm", err)
 		return

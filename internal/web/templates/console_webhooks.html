@@ -1,0 +1,14 @@
+{{define "content"}}
+<p>{{.M "console.webhooks.intro"}}</p>
+{{if .Data.Rows}}<ul class="devices">
+{{range .Data.Rows}}  <li><a class="device" href="{{$.URL "webhooks" .Id}}">{{.Url}}</a><span class="device-meta">{{if .Enabled}}{{template "status" args $ "active"}}{{else}}{{template "status" args $ "disabled"}}{{end}}{{range .EventTypes}} · {{.}}{{end}}</span></li>
+{{end}}</ul>{{else}}<p>{{.M "platform.none"}}</p>{{end}}
+{{if .Locked}}{{template "locked" .}}{{else}}<section>
+<h2>{{.M "console.webhooks.create"}}</h2>
+<form method="post" action="{{.URL "webhooks"}}">{{template "form" args . "create"}}
+  <label for="url">URL</label><input id="url" name="url" type="text" value="{{.Val "create" "url" ""}}" placeholder="https://" spellcheck="false" required>
+  <fieldset><legend>{{.M "console.webhooks.events"}}</legend>{{range .Data.Events}}<label class="check"><input type="checkbox" name="event_types" value="{{.}}"{{if $.Has "create" "event_types" . false}} checked{{end}}> <code>{{.}}</code></label>{{end}}</fieldset>
+  <button type="submit">{{.M "console.add"}}</button>
+</form>
+</section>{{end}}
+{{end}}

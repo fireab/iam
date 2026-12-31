@@ -1,0 +1,5 @@
+{{define "content"}}
+<p>{{.Data.Text}}</p>
+<p><a class="button" href="/account/{{.Data.Section}}">{{.M (print "account.nav." .Data.Section)}}</a></p>
+<p class="alt"><a href="/console/t/{{.Tenant.Slug}}">{{.M "console.blocked.retry"}}</a></p>
+{{end}}

@@ -1,0 +1,23 @@
+{{define "content"}}
+<p>{{.M "console.audit.intro"}}</p>
+<form method="get" action="{{.URL "audit"}}" class="filter">
+  <div><label for="actor">{{.M "platform.audit.actor"}}</label><input id="actor" name="actor" type="text" value="{{.Data.Actor}}" placeholder="acc_… cli_…" spellcheck="false"></div>
+  <div><label for="subject">{{.M "platform.audit.subject"}}</label><input id="subject" name="subject" type="text" value="{{.Data.Subject}}" placeholder="acc_…" spellcheck="false"></div>
+  <div><label for="action">{{.M "platform.audit.action"}}</label><input id="action" name="action" type="text" value="{{.Data.Action}}" placeholder="membership.created" spellcheck="false"></div>
+  <div><label for="result">{{.M "platform.audit.result"}}</label><select id="result" name="result"><option value="">{{.M "platform.all"}}</option><option value="success"{{if eq .Data.Result "success"}} selected{{end}}>{{.M "platform.audit.success"}}</option><option value="failure"{{if eq .Data.Result "failure"}} selected{{end}}>{{.M "account.activity.failed"}}</option></select></div>
+  <div><label for="from">{{.M "platform.audit.from"}}</label><input id="from" name="from" type="date" value="{{.Data.From}}"></div>
+  <div><label for="to">{{.M "platform.audit.to"}}</label><input id="to" name="to" type="date" value="{{.Data.To}}"></div>
+  <button type="submit" class="secondary">{{.M "platform.filter"}}</button>
+</form>
+<p>{{.M "console.audit.export"}} <a href="{{.Data.CSV}}">CSV</a> · <a href="{{.Data.JSON}}">JSON</a><br><span class="hint">{{.M "console.audit.export_hint"}}</span></p>
+{{if .Data.Rows}}<ul class="devices audit">
+{{range .Data.Rows}}  <li>
+    <span class="device">{{.Action}}{{if .Failed}} · <span class="error">{{$.M "account.activity.failed"}}</span>{{end}}</span>
+    <span class="device-meta">{{.At}} · {{.Actor}}{{if .IP}} · {{.IP}}{{end}}</span>
+    {{if .Reason}}<span>{{$.M "platform.reason"}}: {{.Reason}}</span>{{end}}
+    <span class="device-meta">{{if .Subject}}{{$.M "platform.audit.subject"}}: {{.Subject}} · {{end}}{{.Target}}</span>
+    {{if .Details}}<details><summary>{{$.M "platform.audit.details"}}</summary><code>{{.Details}}</code></details>{{end}}
+  </li>
+{{end}}</ul>{{else if not .Error.Text}}<p>{{.M "platform.none"}}</p>{{end}}
+{{template "next" .}}
+{{end}}

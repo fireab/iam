@@ -21,6 +21,8 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/contact"
+	"github.com/fireab/iam/internal/events/webhooks"
+	"github.com/fireab/iam/internal/httpapi"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/notify"
@@ -206,9 +208,11 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		Pool: d.Pool, Redis: rdb, Passwords: passwords, MFA: factors, Passkeys: passkeys, Contact: codes, Sessions: sessions,
 		MinPassword: resets.AccountMinLength, PhoneRegion: "ET", Admins: admins,
 	})
+	people := onboarding.New(d.Pool, passwords, codes.Sends)
+	operations := &httpapi.Server{Onboarding: people, Pool: d.Pool, Webhooks: webhooks.New(keyring, true), Account: accounts, Admin: admins}
 	login, err := web.NewLogin(web.LoginConfig{
 		Requests: provider, Pool: d.Pool, Passwords: passwords, Recovery: resets, Sessions: sessions,
-		MFA: factors, Passkeys: passkeys, Invitations: onboarding.New(d.Pool, passwords, codes.Sends), Accounts: accounts, Admin: admins,
+		MFA: factors, Passkeys: passkeys, Invitations: people, Accounts: accounts, Admin: admins, API: operations,
 		Issuer: srv.URL, CSRFKey: csrfKey, Contact: codes, PhoneRegion: "ET",
 		Limits: func() web.LoginLimits {
 			if lim == nil {

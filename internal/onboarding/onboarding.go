@@ -77,11 +77,12 @@ type Request struct {
 	TempPassword string // for the method temp_password only
 }
 
-// Caller is the Service Client asking. Its Tenant is the only one touched.
+// Caller is the Service Client or Tenant Admin asking. Its Tenant is the only
+// one touched.
 type Caller struct {
 	TenantID uuid.UUID
-	ClientID uuid.UUID
-	// Methods the Service Client may use; nil: all of the Policy's.
+	ClientID uuid.UUID // uuid.Nil: a Tenant Admin
+	// Methods the caller may use; nil: all of the Policy's.
 	Methods []string
 }
 
@@ -127,6 +128,10 @@ func (s *Service) Create(ctx context.Context, c Caller, r Request, by audit.Acto
 		temp = &t
 	}
 
+	via := tenancy.AddedViaAPI
+	if c.ClientID == uuid.Nil {
+		via = tenancy.AddedViaInvitation
+	}
 	var out Created
 	err = s.pool.InTenantTx(ctx, c.TenantID, func(tx pgx.Tx) error {
 		roles := make([]uuid.UUID, len(r.Roles))
@@ -143,7 +148,7 @@ func (s *Service) Create(ctx context.Context, c Caller, r Request, by audit.Acto
 		}
 		m, err := tenancy.AddMember(ctx, tx, tenancy.NewMembership{
 			TenantID: c.TenantID, AccountID: account, Status: tenancy.MembershipPending,
-			AddedVia: tenancy.AddedViaAPI, AddedBy: &c.ClientID, Attributes: r.Attributes,
+			AddedVia: via, AddedBy: by.ID, Attributes: r.Attributes,
 		}, by)
 		if err != nil {
 			return err

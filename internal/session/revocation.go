@@ -63,6 +63,8 @@ const (
 	NoticeAccountEnabled      = "account_enabled"
 	NoticeAdminGranted        = "platform_admin_granted"
 	NoticeAdminRevoked        = "platform_admin_revoked"
+	NoticeTenantAdminGranted  = "tenant_admin_granted" // by another Tenant Admin
+	NoticeTenantAdminRevoked  = "tenant_admin_revoked"
 
 	// These tell a Tenant Admin what a Platform Admin did to the Tenant.
 	NoticeTenantUpdated       = "tenant.updated"
@@ -78,7 +80,7 @@ var Notices = []string{
 	NoticePasswordReset, NoticeMFAReset, NoticePasskeyAdded, NoticeIdentifierAdded, NoticeDeletionRequested, NoticeOrphanWarning,
 	NoticeSessionRevoked, NoticeAccountDisabled,
 	NoticeTenantAccessRevoked, NoticeMembershipSuspended, NoticeMembershipRemoved, NoticeMembershipAssigned,
-	NoticeAccountEnabled, NoticeAdminGranted, NoticeAdminRevoked,
+	NoticeAccountEnabled, NoticeAdminGranted, NoticeAdminRevoked, NoticeTenantAdminGranted, NoticeTenantAdminRevoked,
 	NoticeTenantUpdated, NoticeTenantSuspended, NoticeTenantRestored, NoticeTenantDeleted, NoticeTenantMemberAdded, NoticeTenantClientChanged,
 }
 

@@ -16,14 +16,13 @@ import (
 	"github.com/fireab/iam/internal/branding"
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/notify"
-	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/policy"
 )
 
 // GetBranding returns the branding section of the Tenant Policy.
 func (s *Server) GetBranding(ctx context.Context, _ apigen.GetBrandingRequestObject) (apigen.GetBrandingResponseObject, error) {
 	var out apigen.Branding
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		st, err := policy.GetTenant(ctx, tx, by.TenantID)
 		out = brandingOf(st)
 		return err
@@ -36,7 +35,7 @@ func (s *Server) GetBranding(ctx context.Context, _ apigen.GetBrandingRequestObj
 // ReplaceBranding replaces the branding section of the Tenant Policy.
 func (s *Server) ReplaceBranding(ctx context.Context, r apigen.ReplaceBrandingRequestObject) (apigen.ReplaceBrandingResponseObject, error) {
 	var out apigen.Branding
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		st, err := policy.LockTenant(ctx, tx, by.TenantID)
 		if err != nil {
 			return err
@@ -51,7 +50,7 @@ func (s *Server) ReplaceBranding(ctx context.Context, r apigen.ReplaceBrandingRe
 				DisplayName: r.Body.DisplayName, LogoAssetID: r.Body.LogoAssetId, PrimaryColor: r.Body.PrimaryColor, DefaultLocale: r.Body.DefaultLocale,
 			}
 		}
-		if _, err := policy.SetTenant(ctx, tx, clientActor(by.ID), by.TenantID, p); err != nil {
+		if _, err := policy.SetTenant(ctx, tx, by.Actor, by.TenantID, p); err != nil {
 			return brandingError(err)
 		}
 		st, err = policy.GetTenant(ctx, tx, by.TenantID)
@@ -111,8 +110,8 @@ func (s *Server) UploadAsset(ctx context.Context, r apigen.UploadAssetRequestObj
 		return nil, err
 	}
 	var out apigen.UploadAsset201JSONResponse
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
-		a, err := branding.Upload(ctx, tx, by.TenantID, contentType, recoded, clientActor(by.ID))
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
+		a, err := branding.Upload(ctx, tx, by.TenantID, contentType, recoded, by.Actor)
 		out = apigen.UploadAsset201JSONResponse{Id: a.Ref(), ContentType: apigen.AssetContentType(a.ContentType), Size: a.Size, CreatedAt: a.CreatedAt.UTC()}
 		return err
 	}); err != nil {
@@ -126,7 +125,7 @@ func (s *Server) UploadAsset(ctx context.Context, r apigen.UploadAssetRequestObj
 func (s *Server) GetTemplate(ctx context.Context, r apigen.GetTemplateRequestObject) (apigen.GetTemplateResponseObject, error) {
 	key := branding.TemplateKey{Kind: notify.Kind(r.Kind), Channel: notify.Channel(r.Channel), Locale: string(r.Locale)}
 	var out apigen.Template
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		t, err := branding.GetTemplate(ctx, tx, by.TenantID, key)
 		out = template(t)
 		return templateError(err)
@@ -158,7 +157,7 @@ func (s *Server) ReplaceTemplate(ctx context.Context, r apigen.ReplaceTemplateRe
 		return nil, err
 	}
 	var out apigen.Template
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		t, err := branding.GetTemplate(ctx, tx, by.TenantID, key)
 		if err != nil {
 			return templateError(err)
@@ -166,7 +165,7 @@ func (s *Server) ReplaceTemplate(ctx context.Context, r apigen.ReplaceTemplateRe
 		if err := checkTag(r.Params.IfMatch, etag(t.Version)); err != nil {
 			return err
 		}
-		t, err = branding.SetTemplate(ctx, tx, by.TenantID, key, m, t.Version, clientActor(by.ID))
+		t, err = branding.SetTemplate(ctx, tx, by.TenantID, key, m, t.Version, by.Actor)
 		out = template(t)
 		return templateError(err)
 	}); err != nil {

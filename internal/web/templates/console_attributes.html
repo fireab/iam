@@ -1,0 +1,30 @@
+{{define "content"}}
+<p>{{.M "console.attributes.intro"}}</p>
+{{if .Data.Fields}}<ul class="devices">
+{{range .Data.Fields}}{{$form := print "edit-" .Id}}{{$url := $.URL "attributes" .Id}}  <li>
+    <span class="device">{{.Key}}</span><span class="device-meta">{{$.M (print "console.attributes.type." .Type)}}{{if .Required}} · {{$.M "console.attributes.required"}}{{end}}{{if .UserEditable}} · {{$.M "console.attributes.user_editable"}}{{end}}</span>
+    <details><summary>{{$.M "platform.client.edit"}}</summary>
+    <form method="post" action="{{$url}}">{{template "form" args $ $form}}{{template "etag" .Etag}}
+      {{if eq .Type "enum"}}<label for="{{$form}}-values">{{$.M "console.attributes.values"}}</label><textarea id="{{$form}}-values" name="enum_values" rows="4">{{$.Val $form "enum_values" ($.Lines .Choices)}}</textarea>{{end}}
+      <label class="check"><input type="checkbox" name="required" value="1"{{if $.Has $form "required" "1" .Required}} checked{{end}}> {{$.M "console.attributes.required"}}</label>
+      <label class="check"><input type="checkbox" name="user_editable" value="1"{{if $.Has $form "user_editable" "1" .UserEditable}} checked{{end}}> {{$.M "console.attributes.user_editable"}}</label>
+      <button type="submit">{{$.M "account.save"}}</button></form>
+    <form method="post" action="{{$url}}/delete">{{template "csrf" $}}<button type="submit" class="danger" aria-label="{{$.M "console.delete"}} {{.Key}}">{{$.M "console.delete"}}</button></form></details>
+  </li>
+{{end}}</ul>{{else}}<p>{{.M "platform.none"}}</p>{{end}}
+<section>
+<h2>{{.M "console.attributes.create"}}</h2>
+<form method="post" action="{{.URL "attributes"}}">{{template "form" args . "create"}}
+  <label for="key">{{.M "console.attributes.key"}}</label>
+  <input id="key" name="key" type="text" value="{{.Val "create" "key" ""}}" autocapitalize="none" spellcheck="false" required>
+  <p class="hint">{{.M "console.attributes.key_hint"}}</p>
+  <label for="type">{{.M "platform.client.type"}}</label>
+  <select id="type" name="type">{{range .Data.Types}}<option value="{{.}}"{{if $.Has "create" "type" . false}} selected{{end}}>{{$.M (print "console.attributes.type." .)}}</option>{{end}}</select>
+  <label for="enum_values">{{.M "console.attributes.values"}}</label>
+  <textarea id="enum_values" name="enum_values" rows="3">{{.Val "create" "enum_values" ""}}</textarea>
+  <label class="check"><input type="checkbox" name="required" value="1"{{if .Has "create" "required" "1" false}} checked{{end}}> {{.M "console.attributes.required"}}</label>
+  <label class="check"><input type="checkbox" name="user_editable" value="1"{{if .Has "create" "user_editable" "1" false}} checked{{end}}> {{.M "console.attributes.user_editable"}}</label>
+  <button type="submit">{{.M "console.add"}}</button>
+</form>
+</section>
+{{end}}

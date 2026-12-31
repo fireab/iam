@@ -1,0 +1,43 @@
+{{define "content"}}
+<section>
+<h2>{{.M "console.invite.title"}}</h2>
+<p>{{.M "console.invite.body"}}</p>
+<form method="post" action="{{.URL "invitations"}}" autocomplete="off">{{template "form" args . "invite"}}
+  <label for="identifier">{{.M "console.identifier"}}</label>
+  <input id="identifier" name="identifier" type="text" value="{{.Val "invite" "identifier" ""}}" autocapitalize="none" spellcheck="false" required>
+  <label for="name">{{.M "console.invite.name"}}</label>
+  <input id="name" name="name" type="text" value="{{.Val "invite" "name" ""}}">
+  <label for="given_name">{{.M "console.invite.given_name"}}</label>
+  <input id="given_name" name="given_name" type="text" value="{{.Val "invite" "given_name" ""}}">
+  <label for="family_name">{{.M "console.invite.family_name"}}</label>
+  <input id="family_name" name="family_name" type="text" value="{{.Val "invite" "family_name" ""}}">
+  <label for="locale">{{.M "console.invite.locale"}}</label>
+  <select id="locale" name="locale"><option value=""></option><option value="en"{{if .Has "invite" "locale" "en" false}} selected{{end}}>English</option><option value="am"{{if .Has "invite" "locale" "am" false}} selected{{end}}>አማርኛ</option></select>
+  <label for="method">{{.M "console.invite.method"}}</label>
+  <select id="method" name="method">{{range .Data.Methods}}<option value="{{.}}"{{if $.Has "invite" "method" . (eq . $.Data.Default)}} selected{{end}}>{{$.M (print "console.policy.option." .)}}</option>{{end}}</select>
+  {{if .In .Data.Methods "temp_password"}}<label for="temp_password">{{.M "console.invite.temp_password"}}</label>
+  <input id="temp_password" name="temp_password" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">{{end}}
+  {{if .Data.Roles}}<fieldset><legend>{{.M "platform.roles"}}</legend>
+  {{range .Data.Roles}}{{$id := print "rol_" .ID}}<label class="check"><input type="checkbox" name="roles" value="{{$id}}"{{if $.Has "invite" "roles" $id false}} checked{{end}}> {{.Client}}: {{.Name}}</label>
+  {{end}}</fieldset>{{end}}
+  {{range .Data.Fields}}{{template "attribute" args $ "invite" .}}{{end}}
+  <button type="submit">{{.M "console.invite.submit"}}</button>
+</form>
+</section>
+<section>
+<h2>{{.M "console.invite.waiting"}}</h2>
+<form method="get" action="{{.URL "invitations"}}" class="filter">
+  <div><label for="status">{{.M "platform.status"}}</label><select id="status" name="status"><option value="">{{.M "platform.all"}}</option>{{range (args "pending" "expired")}}<option value="{{.}}"{{if eq . $.Data.Status}} selected{{end}}>{{$.M (print "console.status." .)}}</option>{{end}}</select></div>
+  <button type="submit" class="secondary">{{.M "platform.filter"}}</button>
+</form>
+{{if .Data.Rows}}<ul class="devices">
+{{range .Data.Rows}}  <li>
+    <span class="device">{{.Identifier.Value}} · {{template "status" args $ .Status}}</span>
+    <span class="device-meta">{{$.M (print "console.policy.option." .OnboardingMethod)}}{{if .Sent}} · {{$.M "console.invite.sent"}} {{.Sent}}{{end}} · {{$.M "console.invite.expires"}} {{.Expires}}{{range .Roles}} · {{.Name}}{{end}}</span>
+    <form method="post" action="{{$.URL "invitations" .Id "resend"}}">{{template "csrf" $}}<button type="submit" class="secondary" aria-label="{{$.M "console.invite.resend"}} {{.Identifier.Value}}">{{$.M "console.invite.resend"}}</button></form>
+    <form method="post" action="{{$.URL "invitations" .Id "cancel"}}">{{template "csrf" $}}<button type="submit" class="danger" aria-label="{{$.M "console.invite.cancel"}} {{.Identifier.Value}}">{{$.M "console.invite.cancel"}}</button></form>
+  </li>
+{{end}}</ul>{{else if not .Error.Text}}<p>{{.M "platform.none"}}</p>{{end}}
+{{template "next" .}}
+</section>
+{{end}}

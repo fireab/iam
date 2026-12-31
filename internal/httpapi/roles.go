@@ -13,13 +13,12 @@ import (
 
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/httpapi/apigen"
-	"github.com/fireab/iam/internal/oidcprovider"
 )
 
 // inDefined is inTenant with a Client whose Roles and Permissions the Tenant
 // defines, locked for a change. A Platform Client's are the Platform's.
-func (s *Server) inDefined(ctx context.Context, cli string, fn func(pgx.Tx, oidcprovider.ServiceCaller, clients.Client) error) error {
-	return s.inUsable(ctx, cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
+func (s *Server) inDefined(ctx context.Context, cli string, fn func(pgx.Tx, Caller, clients.Client) error) error {
+	return s.inUsable(ctx, cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
 		if c.IsPlatform() {
 			return errNotOwner
 		}
@@ -32,12 +31,12 @@ func (s *Server) inDefined(ctx context.Context, cli string, fn func(pgx.Tx, oidc
 }
 
 // inRole is inDefined with one of the Client's Roles.
-func (s *Server) inRole(ctx context.Context, cli, rol string, fn func(pgx.Tx, oidcprovider.ServiceCaller, clients.Client, clients.Role) error) error {
+func (s *Server) inRole(ctx context.Context, cli, rol string, fn func(pgx.Tx, Caller, clients.Client, clients.Role) error) error {
 	id, err := pathID("rol_", rol)
 	if err != nil {
 		return err
 	}
-	return s.inDefined(ctx, cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
+	return s.inDefined(ctx, cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
 		r, err := clients.GetRole(ctx, tx, by.TenantID, c, id)
 		if err != nil {
 			return clientError(err)
@@ -47,12 +46,12 @@ func (s *Server) inRole(ctx context.Context, cli, rol string, fn func(pgx.Tx, oi
 }
 
 // inPermission is inDefined with one of the Client's Permissions.
-func (s *Server) inPermission(ctx context.Context, cli, prm string, fn func(pgx.Tx, oidcprovider.ServiceCaller, clients.Client, clients.Permission) error) error {
+func (s *Server) inPermission(ctx context.Context, cli, prm string, fn func(pgx.Tx, Caller, clients.Client, clients.Permission) error) error {
 	id, err := pathID("prm_", prm)
 	if err != nil {
 		return err
 	}
-	return s.inDefined(ctx, cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
+	return s.inDefined(ctx, cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
 		p, err := clients.GetPermission(ctx, tx, by.TenantID, c, id)
 		if err != nil {
 			return clientError(err)
@@ -68,7 +67,7 @@ func (s *Server) ListRoles(ctx context.Context, r apigen.ListRolesRequestObject)
 		return nil, err
 	}
 	var rows []clients.Role
-	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
+	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
 		var err error
 		rows, err = clients.ListRoles(ctx, tx, by.TenantID, c, after, int32(limit)+1) // #nosec G115 -- at most maxLimit
 		return err
@@ -89,8 +88,8 @@ func (s *Server) CreateRole(ctx context.Context, r apigen.CreateRoleRequestObjec
 	set(&in.Description, r.Body.Description)
 	set(&in.Permissions, r.Body.Permissions)
 	var out apigen.Role
-	if err := s.inDefined(ctx, r.Cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
-		made, err := clients.DefineRole(ctx, tx, c, in, clientActor(by.ID))
+	if err := s.inDefined(ctx, r.Cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
+		made, err := clients.DefineRole(ctx, tx, c, in, by.Actor)
 		out = role(made)
 		return clientError(err)
 	}); err != nil {
@@ -108,7 +107,7 @@ func (s *Server) GetRole(ctx context.Context, r apigen.GetRoleRequestObject) (ap
 		return nil, err
 	}
 	var out apigen.Role
-	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
+	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
 		found, err := clients.GetRole(ctx, tx, by.TenantID, c, id)
 		out = role(found)
 		return clientError(err)
@@ -125,11 +124,11 @@ func (s *Server) UpdateRole(ctx context.Context, r apigen.UpdateRoleRequestObjec
 		return nil, errNothingToChange
 	}
 	var out apigen.Role
-	if err := s.inRole(ctx, r.Cli, r.Rol, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client, have clients.Role) error {
+	if err := s.inRole(ctx, r.Cli, r.Rol, func(tx pgx.Tx, by Caller, c clients.Client, have clients.Role) error {
 		if err := checkTag(r.Params.IfMatch, etag(have.Version)); err != nil {
 			return err
 		}
-		if err := clients.UpdateRole(ctx, tx, c, have, ch, clientActor(by.ID)); err != nil {
+		if err := clients.UpdateRole(ctx, tx, c, have, ch, by.Actor); err != nil {
 			return clientError(err)
 		}
 		now, err := clients.GetRole(ctx, tx, by.TenantID, c, have.ID)
@@ -143,8 +142,8 @@ func (s *Server) UpdateRole(ctx context.Context, r apigen.UpdateRoleRequestObjec
 
 // DeleteRole removes a Role and takes it from every Member.
 func (s *Server) DeleteRole(ctx context.Context, r apigen.DeleteRoleRequestObject) (apigen.DeleteRoleResponseObject, error) {
-	if err := s.inRole(ctx, r.Cli, r.Rol, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client, have clients.Role) error {
-		return clients.DeleteRole(ctx, tx, c, have, clientActor(by.ID))
+	if err := s.inRole(ctx, r.Cli, r.Rol, func(tx pgx.Tx, by Caller, c clients.Client, have clients.Role) error {
+		return clients.DeleteRole(ctx, tx, c, have, by.Actor)
 	}); err != nil {
 		return nil, err
 	}
@@ -158,7 +157,7 @@ func (s *Server) ListPermissions(ctx context.Context, r apigen.ListPermissionsRe
 		return nil, err
 	}
 	var rows []clients.Permission
-	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
+	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
 		var err error
 		rows, err = clients.ListPermissions(ctx, tx, by.TenantID, c, after, int32(limit)+1) // #nosec G115 -- at most maxLimit
 		return err
@@ -178,8 +177,8 @@ func (s *Server) CreatePermission(ctx context.Context, r apigen.CreatePermission
 	description := ""
 	set(&description, r.Body.Description)
 	var out apigen.Permission
-	if err := s.inDefined(ctx, r.Cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
-		made, err := clients.DeclarePermission(ctx, tx, c, r.Body.Name, description, clientActor(by.ID))
+	if err := s.inDefined(ctx, r.Cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
+		made, err := clients.DeclarePermission(ctx, tx, c, r.Body.Name, description, by.Actor)
 		out = permission(made)
 		return clientError(err)
 	}); err != nil {
@@ -197,7 +196,7 @@ func (s *Server) GetPermission(ctx context.Context, r apigen.GetPermissionReques
 		return nil, err
 	}
 	var out apigen.Permission
-	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
+	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
 		found, err := clients.GetPermission(ctx, tx, by.TenantID, c, id)
 		out = permission(found)
 		return clientError(err)
@@ -214,11 +213,11 @@ func (s *Server) UpdatePermission(ctx context.Context, r apigen.UpdatePermission
 		return nil, invalid(fieldError("/description", "required", "Is required"))
 	}
 	var out apigen.Permission
-	if err := s.inPermission(ctx, r.Cli, r.Prm, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client, have clients.Permission) error {
+	if err := s.inPermission(ctx, r.Cli, r.Prm, func(tx pgx.Tx, by Caller, c clients.Client, have clients.Permission) error {
 		if err := checkTag(r.Params.IfMatch, etag(have.Version)); err != nil {
 			return err
 		}
-		if err := clients.DescribePermission(ctx, tx, c, have, *description, clientActor(by.ID)); err != nil {
+		if err := clients.DescribePermission(ctx, tx, c, have, *description, by.Actor); err != nil {
 			return clientError(err)
 		}
 		now, err := clients.GetPermission(ctx, tx, by.TenantID, c, have.ID)
@@ -232,8 +231,8 @@ func (s *Server) UpdatePermission(ctx context.Context, r apigen.UpdatePermission
 
 // DeletePermission removes a Permission and takes it from every Role.
 func (s *Server) DeletePermission(ctx context.Context, r apigen.DeletePermissionRequestObject) (apigen.DeletePermissionResponseObject, error) {
-	if err := s.inPermission(ctx, r.Cli, r.Prm, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client, have clients.Permission) error {
-		return clients.DeletePermission(ctx, tx, c, have, clientActor(by.ID))
+	if err := s.inPermission(ctx, r.Cli, r.Prm, func(tx pgx.Tx, by Caller, c clients.Client, have clients.Permission) error {
+		return clients.DeletePermission(ctx, tx, c, have, by.Actor)
 	}); err != nil {
 		return nil, err
 	}
@@ -259,7 +258,7 @@ func permission(p clients.Permission) apigen.Permission {
 // GetClaimMappings returns the Claim Mapping the Tenant set for a Client.
 func (s *Server) GetClaimMappings(ctx context.Context, r apigen.GetClaimMappingsRequestObject) (apigen.GetClaimMappingsResponseObject, error) {
 	var out apigen.ClaimMappings
-	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
+	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
 		ms, err := clients.TenantClaimMappings(ctx, tx, by.TenantID, c.ID)
 		if err != nil {
 			return err
@@ -295,7 +294,7 @@ func (s *Server) ReplaceClaimMappings(ctx context.Context, r apigen.ReplaceClaim
 		want[i] = w
 	}
 	var out apigen.ClaimMappings
-	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
+	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
 		have, err := clients.LockClaimMappings(ctx, tx, by.TenantID, c)
 		if err != nil {
 			return clientError(err)
@@ -307,7 +306,7 @@ func (s *Server) ReplaceClaimMappings(ctx context.Context, r apigen.ReplaceClaim
 		if err := checkTag(r.Params.IfMatch, before.Etag); err != nil {
 			return err
 		}
-		if err := clients.ReplaceClaimMappings(ctx, tx, by.TenantID, c, have, want, clientActor(by.ID)); err != nil {
+		if err := clients.ReplaceClaimMappings(ctx, tx, by.TenantID, c, have, want, by.Actor); err != nil {
 			return mappingError(err)
 		}
 		now, err := clients.TenantClaimMappings(ctx, tx, by.TenantID, c.ID)

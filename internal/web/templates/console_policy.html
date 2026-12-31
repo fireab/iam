@@ -1,0 +1,20 @@
+{{define "content"}}
+{{if .Data.Client}}<p class="who">{{.Data.Client.Name}}</p>
+<p>{{.M "console.policy.client_intro"}}</p>{{else}}<p>{{.M "console.policy.intro"}}</p>{{end}}
+{{if .Data.Updated}}<p class="hint">{{.M "console.policy.updated"}} {{.Data.Updated}}</p>{{end}}
+{{if .Locked}}{{template "locked" .}}{{end}}
+<form method="post" action="{{.Here}}">{{template "form" args . "policy"}}{{template "etag" .Data.Etag}}
+{{if .Locked}}<fieldset disabled>{{end}}
+{{range .Data.Groups}}<fieldset><legend>{{$.M (print "console.policy.group." .Name)}}</legend>
+{{range .Fields}}{{$f := .}}{{$label := $.M (print "console.policy." .Path)}}
+  {{if eq .Kind "set"}}<fieldset><legend>{{$label}}</legend>{{range .Options}}<label class="check"><input type="checkbox" name="{{$f.Path}}" value="{{.}}"{{if $.Has "policy" $f.Path . ($.In $f.Values .)}} checked{{end}}> {{$.M (print "console.policy.option." .)}}</label>{{end}}{{template "default" args $ .}}</fieldset>
+  {{else}}<label for="{{.Path}}">{{$label}}</label>
+  {{if eq .Kind "choice"}}<select id="{{.Path}}" name="{{.Path}}"><option value="">{{$.M "console.policy.not_set"}}</option>{{range .Options}}<option value="{{.}}"{{if $.Has "policy" $f.Path . (eq . $f.Value)}} selected{{end}}>{{$.M (print "console.policy.option." .)}}</option>{{end}}</select>
+  {{else}}<input id="{{.Path}}" name="{{.Path}}" type="text" value="{{$.Val "policy" .Path .Value}}" spellcheck="false"{{if eq .Kind "number"}} inputmode="numeric"{{end}}{{if eq .Kind "duration"}} placeholder="30m, 12h"{{end}}>{{end}}
+  {{template "default" args $ .}}{{end}}
+{{end}}</fieldset>
+{{end}}
+{{if .Locked}}</fieldset>{{else}}<button type="submit">{{.M "account.save"}}</button>{{end}}
+</form>
+{{end}}
+{{define "default"}}{{$p := index . 0}}{{$f := index . 1}}{{if not $p.Data.Client}}<p class="hint">{{$p.M "console.policy.default"}} {{if not $f.Default}}{{$p.M "console.policy.no_limit"}}{{else if $f.Options}}{{range $i, $o := $f.DefaultOptions}}{{if $i}}, {{end}}{{$p.M (print "console.policy.option." $o)}}{{end}}{{else}}{{$f.Default}}{{end}}</p>{{end}}{{end}}

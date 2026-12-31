@@ -139,7 +139,7 @@ WHERE tenant_id = @tenant_id AND account_id = ANY (@accounts::uuid[]) AND status
 -- name: ListOwnMemberships :many
 -- What the account portal shows: the Account's active Memberships and those
 -- waiting for an answer, in Tenants that are active. Account scope.
-SELECT m.id, m.status, m.attributes, m.version, m.created_at, t.id AS tenant_id, t.slug, t.name,
+SELECT m.id, m.status, m.attributes, m.tenant_admin, m.version, m.created_at, t.id AS tenant_id, t.slug, t.name,
        (SELECT i.id FROM invitations i
         WHERE i.tenant_id = m.tenant_id AND i.membership_id = m.id AND i.status = 'pending' AND i.expires_at > now()
         ORDER BY i.created_at DESC LIMIT 1) AS invitation_id,
@@ -210,3 +210,14 @@ UPDATE tenants SET slug = @slug, name = @name, version = version + 1, updated_at
 
 -- name: ListTenantAdmins :many
 SELECT account_id FROM memberships WHERE tenant_id = @tenant_id AND tenant_admin AND status = 'active' ORDER BY account_id;
+
+-- name: LockTenantAdmins :many
+-- As ListTenantAdmins, and none of them changes until the transaction ends.
+SELECT account_id FROM memberships WHERE tenant_id = @tenant_id AND tenant_admin AND status = 'active' ORDER BY account_id FOR UPDATE;
+
+-- name: SetTenantAdmin :exec
+UPDATE memberships SET tenant_admin = @tenant_admin, version = version + 1, updated_at = now() WHERE id = @id AND tenant_id = @tenant_id;
+
+-- name: SignOutMember :exec
+-- The Member's sessions must authenticate again to enter the Tenant console.
+UPDATE memberships SET signed_out_at = now() WHERE id = @id AND tenant_id = @tenant_id;

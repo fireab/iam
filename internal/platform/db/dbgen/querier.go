@@ -434,6 +434,8 @@ type Querier interface {
 	LockSessionLimit(ctx context.Context, lockKey string) error
 	LockSuspendedTenant(ctx context.Context, id uuid.UUID) (Tenant, error)
 	LockTenant(ctx context.Context, id uuid.UUID) (Tenant, error)
+	// As ListTenantAdmins, and none of them changes until the transaction ends.
+	LockTenantAdmins(ctx context.Context, tenantID uuid.UUID) ([]uuid.UUID, error)
 	// For any change of a Client or of what it defines (Roles, Permissions): one
 	// at a time. Members keep signing in meanwhile (their Grants only need the
 	// row to stay).
@@ -553,6 +555,9 @@ type Querier interface {
 	// Records the session's factors (Step-up, docs/06 section 4). auth_time is the
 	// primary authentication's and stays. A use: the idle window starts over.
 	SetSessionFactors(ctx context.Context, arg SetSessionFactorsParams) (IamSession, error)
+	SetTenantAdmin(ctx context.Context, arg SetTenantAdminParams) error
+	// The Member's sessions must authenticate again to enter the Tenant console.
+	SignOutMember(ctx context.Context, arg SignOutMemberParams) error
 	// No row when the Tenant is not active.
 	SuspendTenant(ctx context.Context, arg SuspendTenantParams) (Tenant, error)
 	TouchGrant(ctx context.Context, id uuid.UUID) error

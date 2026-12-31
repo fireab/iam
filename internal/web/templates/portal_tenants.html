@@ -5,6 +5,7 @@
 {{range .Data}}  <li>
     <span class="device">{{.Tenant.Name}}</span>
     <span class="device-meta">{{$.M (print "account.tenants." .Status)}}{{range .Roles}} · {{.Name}}{{end}}</span>
+    {{if and .Active .TenantAdmin}}<p><a href="/console/t/{{.Tenant.Slug}}">{{$.M "account.tenants.manage"}}</a></p>{{end}}
     {{if .Invited}}<form method="post" action="/account/tenants/answer">{{template "csrf" $}}<input type="hidden" name="id" value="{{.InvitationID}}">
       <button type="submit" name="decision" value="accept" aria-label="{{$.T.invite_accept}} {{.Tenant.Name}}">{{$.T.invite_accept}}</button>
       <button type="submit" name="decision" value="decline" class="secondary" aria-label="{{$.T.invite_decline}} {{.Tenant.Name}}">{{$.T.invite_decline}}</button></form>

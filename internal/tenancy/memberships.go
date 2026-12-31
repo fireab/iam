@@ -55,9 +55,15 @@ type Membership struct {
 	AddedVia  AddedVia
 	// Attributes are the Tenant Attribute values.
 	Attributes Attributes
-	Version    int64 // grows with every change of status, Attributes or Roles
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// TenantAdmin: the Member runs the Tenant in the Tenant console.
+	TenantAdmin bool
+	Version     int64 // grows with every change of status, Attributes or Roles
+	// SignedOutAt is when the Member was last signed out of the Tenant (F10) or
+	// suspended, or zero. Grants end by themselves; it is for the Tenant
+	// console, which has none.
+	SignedOutAt time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // NewMembership describes a Membership to create.
@@ -71,7 +77,7 @@ type NewMembership struct {
 	// one must be there, whatever adds the Membership.
 	Attributes Attributes
 	// TenantAdmin makes the Member a Tenant Admin. Only the Platform console
-	// sets it.
+	// sets it here; SetTenantAdmin does later.
 	TenantAdmin bool
 }
 
@@ -194,7 +200,7 @@ func membershipFromRow(r dbgen.Membership) (Membership, error) {
 	}
 	return Membership{
 		ID: r.ID, TenantID: r.TenantID, AccountID: r.AccountID, Status: r.Status,
-		AddedVia: AddedVia(r.AddedVia), Attributes: attributes, Version: r.Version,
+		AddedVia: AddedVia(r.AddedVia), Attributes: attributes, TenantAdmin: r.TenantAdmin, Version: r.Version, SignedOutAt: r.SignedOutAt.Time,
 		CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
 	}, nil
 }

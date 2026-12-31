@@ -59,7 +59,12 @@ var portalFuncs = template.FuncMap{"args": func(values ...any) []any { return va
 var portalDone = []string{"profile", "identifier_added", "identifier_removed", "primary", "username", "password", "totp", "factor_removed",
 	"passkey", "sms", "session", "accepted", "declined", "left", "consent", "confirmed", "kept", "signed_out"}
 
+// portalURL is the page of a section. A page of the Tenant console, which signs
+// in here too, is its own.
 func portalURL(section string) string {
+	if tenantConsolePattern.MatchString(section) {
+		return section
+	}
 	if section == sectionProfile {
 		return portalPath
 	}
@@ -346,10 +351,11 @@ func portalError(err error) string {
 	return ""
 }
 
-// nextSection is the section a form or link asks to go on to. Anything else is
-// the first one, so that it never leads off the portal.
+// nextSection is the section, or page of the Tenant console, a form or link
+// asks to go on to. Anything else is the first section, so that it never leads
+// off them.
 func nextSection(r *http.Request) string {
-	if s := r.FormValue("next"); slices.Contains(portalNav, s) || s == sectionDelete {
+	if s := r.FormValue("next"); slices.Contains(portalNav, s) || s == sectionDelete || tenantConsolePattern.MatchString(s) {
 		return s
 	}
 	return sectionProfile

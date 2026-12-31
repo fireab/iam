@@ -13,12 +13,11 @@ import (
 
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/httpapi/apigen"
-	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/policy"
 )
 
 // inTenant runs fn in the caller's Tenant with the caller.
-func (s *Server) inTenant(ctx context.Context, fn func(pgx.Tx, oidcprovider.ServiceCaller) error) error {
+func (s *Server) inTenant(ctx context.Context, fn func(pgx.Tx, Caller) error) error {
 	c, err := caller(ctx)
 	if err != nil {
 		return err
@@ -28,12 +27,12 @@ func (s *Server) inTenant(ctx context.Context, fn func(pgx.Tx, oidcprovider.Serv
 
 // inUsable is inTenant with a Client the Tenant uses: its own, or a
 // Platform Client it has enabled.
-func (s *Server) inUsable(ctx context.Context, cli string, fn func(pgx.Tx, oidcprovider.ServiceCaller, clients.Client) error) error {
+func (s *Server) inUsable(ctx context.Context, cli string, fn func(pgx.Tx, Caller, clients.Client) error) error {
 	id, err := pathID("cli_", cli)
 	if err != nil {
 		return err
 	}
-	return s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	return s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		c, err := clients.GetUsable(ctx, tx, by.TenantID, id)
 		if errors.Is(err, clients.ErrNotFound) {
 			return ErrNotFound
@@ -48,7 +47,7 @@ func (s *Server) inUsable(ctx context.Context, cli string, fn func(pgx.Tx, oidcp
 // GetTenantPolicy returns the Tenant Policy as saved.
 func (s *Server) GetTenantPolicy(ctx context.Context, _ apigen.GetTenantPolicyRequestObject) (apigen.GetTenantPolicyResponseObject, error) {
 	var out apigen.TenantPolicy
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		st, err := policy.GetTenant(ctx, tx, by.TenantID)
 		if err != nil {
 			return err
@@ -69,7 +68,7 @@ func (s *Server) ReplaceTenantPolicy(ctx context.Context, r apigen.ReplaceTenant
 		return nil, err
 	}
 	var out apigen.TenantPolicySaved
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		before, err := policy.LockTenant(ctx, tx, by.TenantID)
 		if err != nil {
 			return err
@@ -77,7 +76,7 @@ func (s *Server) ReplaceTenantPolicy(ctx context.Context, r apigen.ReplaceTenant
 		if err := checkTag(r.Params.IfMatch, etag(int64(before.Version))); err != nil {
 			return err
 		}
-		if _, err := policy.SetTenant(ctx, tx, clientActor(by.ID), by.TenantID, p); err != nil {
+		if _, err := policy.SetTenant(ctx, tx, by.Actor, by.TenantID, p); err != nil {
 			return policyError(err)
 		}
 		after, err := policy.GetTenant(ctx, tx, by.TenantID)
@@ -96,7 +95,7 @@ func (s *Server) ReplaceTenantPolicy(ctx context.Context, r apigen.ReplaceTenant
 // GetClientPolicy returns a Client's Policy in the caller's Tenant as saved.
 func (s *Server) GetClientPolicy(ctx context.Context, r apigen.GetClientPolicyRequestObject) (apigen.GetClientPolicyResponseObject, error) {
 	var out apigen.ClientPolicy
-	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
+	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
 		st, err := policy.GetClient(ctx, tx, by.TenantID, c.ID)
 		if err != nil {
 			return err
@@ -117,7 +116,7 @@ func (s *Server) ReplaceClientPolicy(ctx context.Context, r apigen.ReplaceClient
 		return nil, err
 	}
 	var out apigen.ClientPolicySaved
-	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
+	if err := s.inUsable(ctx, r.Cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
 		if !c.IsPlatform() { // so that it is not deleted meanwhile
 			if _, err := clients.LockOwn(ctx, tx, by.TenantID, c.ID); err != nil {
 				return clientError(err)
@@ -130,7 +129,7 @@ func (s *Server) ReplaceClientPolicy(ctx context.Context, r apigen.ReplaceClient
 		if err := checkTag(r.Params.IfMatch, etag(int64(before.Version))); err != nil {
 			return err
 		}
-		if _, err := policy.SetClient(ctx, tx, clientActor(by.ID), c.ClientID, &by.TenantID, p); err != nil {
+		if _, err := policy.SetClient(ctx, tx, by.Actor, c.ClientID, &by.TenantID, p); err != nil {
 			return policyError(err)
 		}
 		after, err := policy.GetClient(ctx, tx, by.TenantID, c.ID)

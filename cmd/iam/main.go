@@ -193,19 +193,20 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 			MinPassword: resets.AccountMinLength, PhoneRegion: cfg.Notify.PhoneRegion, Admins: admins,
 			Attempts: account.Attempts{Limiter: limiter, Policy: loginLimits.Failures, Subjects: idKey},
 		})
+		operations := &httpapi.Server{Onboarding: people, Pool: infra.pool, Webhooks: webhooks.New(infra.keyring, cfg.Env == config.EnvDev), Account: accounts, Admin: admins}
 		login, err := web.NewLogin(web.LoginConfig{
 			Requests: provider, Pool: infra.pool, Passwords: passwords,
 			Sessions: sessions, MFA: factors,
 			Passkeys: passkeys, Issuer: issuer, CSRFKey: csrfKey,
 			Limits: loginLimits, Contact: codes, Recovery: resets, PhoneRegion: cfg.Notify.PhoneRegion,
-			Invitations: people, Accounts: accounts, Admin: admins,
+			Invitations: people, Accounts: accounts, Admin: admins, API: operations,
 		})
 		if err != nil {
 			return err
 		}
 		deps.OIDC = provider.Handler()
 		deps.Login = login.Handler()
-		if deps.API, err = newAPI(issuer, cfg.Env == config.EnvDev, provider, infra, people, login, accounts, admins,
+		if deps.API, err = newAPI(issuer, provider, infra, operations, login,
 			httpapi.Limits{Limiter: limiter, PerClient: rule(rl.APIClient), PerAccount: rule(rl.APIAccount)}); err != nil {
 			return err
 		}
@@ -215,14 +216,14 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 
 // newAPI builds the Management API: the operations of api/openapi.yaml whose
 // x-status is implemented.
-func newAPI(issuer string, dev bool, provider *oidcprovider.Provider, in infra, people *onboarding.Service, login *web.Login, accounts *account.Service, admins *platformadmin.Service, limits httpapi.Limits) (http.Handler, error) {
+func newAPI(issuer string, provider *oidcprovider.Provider, in infra, operations *httpapi.Server, login *web.Login, limits httpapi.Limits) (http.Handler, error) {
 	ops, err := httpapi.ContractOperations()
 	if err != nil {
 		return nil, err
 	}
 	return httpapi.NewHandler(httpapi.Config{
 		Issuer: issuer, Verify: provider.VerifyServiceToken, Operations: ops,
-		Server:      &httpapi.Server{Onboarding: people, Pool: in.pool, Webhooks: webhooks.New(in.keyring, dev), Account: accounts, Admin: admins},
+		Server:      operations,
 		Idempotency: httpapi.NewIdempotency(in.pool, in.keyring),
 		Session:     login.RequestSession, CSRF: login.CheckAPICSRF, Limits: limits,
 		Platform: login.PlatformSession, PlatformCSRF: login.CheckPlatformCSRF,

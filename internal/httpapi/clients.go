@@ -13,7 +13,6 @@ import (
 
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/httpapi/apigen"
-	"github.com/fireab/iam/internal/oidcprovider"
 )
 
 // ListClients lists the Clients the caller's Tenant owns.
@@ -30,7 +29,7 @@ func (s *Server) ListClients(ctx context.Context, r apigen.ListClientsRequestObj
 		}
 	}
 	var rows []clients.Client
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		var err error
 		rows, err = clients.ListOwn(ctx, tx, by.TenantID, typ, after, int32(limit)+1) // #nosec G115 -- at most maxLimit
 		return err
@@ -70,9 +69,9 @@ func (s *Server) CreateClient(ctx context.Context, r apigen.CreateClientRequestO
 	}
 	set(&in.Keys, keys)
 	var out apigen.ClientCreated
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		in.OwnerTenantID = &by.TenantID
-		c, secret, err := clients.Create(ctx, tx, in, clientActor(by.ID))
+		c, secret, err := clients.Create(ctx, tx, in, by.Actor)
 		if err != nil {
 			return clientError(err)
 		}
@@ -100,7 +99,7 @@ func (s *Server) GetClient(ctx context.Context, r apigen.GetClientRequestObject)
 		return nil, err
 	}
 	var out apigen.Client
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		c, err := clients.GetOwn(ctx, tx, by.TenantID, id)
 		if err != nil {
 			return clientError(err)
@@ -114,12 +113,12 @@ func (s *Server) GetClient(ctx context.Context, r apigen.GetClientRequestObject)
 }
 
 // inOwn is inTenant with a Client the Tenant owns, locked for a change.
-func (s *Server) inOwn(ctx context.Context, cli string, fn func(pgx.Tx, oidcprovider.ServiceCaller, clients.Client) error) error {
+func (s *Server) inOwn(ctx context.Context, cli string, fn func(pgx.Tx, Caller, clients.Client) error) error {
 	id, err := pathID("cli_", cli)
 	if err != nil {
 		return err
 	}
-	return s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	return s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		c, err := clients.LockOwn(ctx, tx, by.TenantID, id)
 		if err != nil {
 			return clientError(err)
@@ -147,7 +146,7 @@ func (s *Server) UpdateClient(ctx context.Context, r apigen.UpdateClientRequestO
 		return nil, errNothingToChange
 	}
 	var out apigen.Client
-	if err := s.inOwn(ctx, r.Cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
+	if err := s.inOwn(ctx, r.Cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
 		if err := checkTag(r.Params.IfMatch, etag(c.Version)); err != nil {
 			return err
 		}
@@ -159,7 +158,7 @@ func (s *Server) UpdateClient(ctx context.Context, r apigen.UpdateClientRequestO
 		if ch.Service != nil && !b.Service.OnboardingMethods.IsSpecified() && c.Service != nil {
 			ch.Service.OnboardingMethods = c.Service.OnboardingMethods // left out is not null, which means all
 		}
-		c, err := clients.Update(ctx, tx, c, ch, clientActor(by.ID))
+		c, err := clients.Update(ctx, tx, c, ch, by.Actor)
 		if err != nil {
 			return clientError(err)
 		}
@@ -178,8 +177,8 @@ func (s *Server) UpdateClient(ctx context.Context, r apigen.UpdateClientRequestO
 
 // DeleteClient removes a Client the Tenant owns with all it has.
 func (s *Server) DeleteClient(ctx context.Context, r apigen.DeleteClientRequestObject) (apigen.DeleteClientResponseObject, error) {
-	if err := s.inOwn(ctx, r.Cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
-		return clients.Delete(ctx, tx, c, clientActor(by.ID))
+	if err := s.inOwn(ctx, r.Cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
+		return clients.Delete(ctx, tx, c, by.Actor)
 	}); err != nil {
 		return nil, err
 	}
@@ -189,12 +188,12 @@ func (s *Server) DeleteClient(ctx context.Context, r apigen.DeleteClientRequestO
 // ResetClientSecret gives a Client a new secret, shown in this answer only.
 func (s *Server) ResetClientSecret(ctx context.Context, r apigen.ResetClientSecretRequestObject) (apigen.ResetClientSecretResponseObject, error) {
 	var out apigen.ResetClientSecret200JSONResponse
-	if err := s.inOwn(ctx, r.Cli, func(tx pgx.Tx, by oidcprovider.ServiceCaller, c clients.Client) error {
+	if err := s.inOwn(ctx, r.Cli, func(tx pgx.Tx, by Caller, c clients.Client) error {
 		if err := noStronger(by, c); err != nil {
 			return err
 		}
 		var err error
-		out.Secret, err = clients.ResetSecret(ctx, tx, c, clientActor(by.ID))
+		out.Secret, err = clients.ResetSecret(ctx, tx, c, by.Actor)
 		return clientError(err)
 	}); err != nil {
 		return nil, err
@@ -204,7 +203,7 @@ func (s *Server) ResetClientSecret(ctx context.Context, r apigen.ResetClientSecr
 
 // noStronger refuses a Service Client that may do what the caller's token
 // may not: with its Credentials the caller could act beyond its own scopes.
-func noStronger(by oidcprovider.ServiceCaller, c clients.Client) error {
+func noStronger(by Caller, c clients.Client) error {
 	if c.Service == nil {
 		return nil
 	}
@@ -374,7 +373,7 @@ func (s *Server) ListEnabledPlatformClients(ctx context.Context, r apigen.ListEn
 		return nil, err
 	}
 	var rows []clients.PlatformClientState
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		var err error
 		rows, err = clients.ListPlatformClients(ctx, tx, by.TenantID, after, int32(limit)+1) // #nosec G115 -- at most maxLimit
 		return err
@@ -400,7 +399,7 @@ func (s *Server) SetPlatformClientEnablement(ctx context.Context, r apigen.SetPl
 		return nil, invalid(fieldError("/enabled", "required", "Is required"))
 	}
 	var out apigen.PlatformClient
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		c, st, err := clients.LockEnablement(ctx, tx, by.TenantID, id)
 		if err != nil {
 			return clientError(err)
@@ -408,7 +407,7 @@ func (s *Server) SetPlatformClientEnablement(ctx context.Context, r apigen.SetPl
 		if err := checkTag(r.Params.IfMatch, etag(st.Version)); err != nil {
 			return err
 		}
-		if err := clients.SetEnablement(ctx, tx, by.TenantID, c, r.Body.Enabled, clientActor(by.ID)); err != nil {
+		if err := clients.SetEnablement(ctx, tx, by.TenantID, c, r.Body.Enabled, by.Actor); err != nil {
 			return err
 		}
 		_, st, err = clients.LockEnablement(ctx, tx, by.TenantID, id)

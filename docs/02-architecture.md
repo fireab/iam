@@ -99,6 +99,7 @@ flowchart LR
 
   OIDCH --> SES & TOK & CL & POL & ID & TEN
   UIH --> ID & TEN & SES & POL & CL & ACC & PLA
+  UIH -- Tenant console, in-process --> APIH
   APIH --> ID & TEN & CL & POL & SES & AUD
   APIH --> ONB & BRA & EVT & ACC & PLA
   ACC --> ID & TEN & SES & AUD & NOT

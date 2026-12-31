@@ -1,0 +1,55 @@
+{{define "layout"}}<!doctype html>
+<html lang="{{.T.lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>{{.Title}}{{if .Tenant.Slug}} · {{.Tenant.Name}}{{end}}</title>
+<link rel="stylesheet" href="/login/static/login.css">
+</head>
+<body class="portal console">
+<header>
+  <p class="who">{{if .Tenant.Slug}}<strong>{{.Tenant.Name}}</strong> · {{end}}{{.M "console.title"}}<br><span class="hint">{{.Name}} · <a href="/account">{{.M "account.title"}}</a>{{if .Tenant.Slug}} · <a href="/console">{{.M "console.switch"}}</a>{{end}}</span></p>
+  <form method="post" action="/account/sign-out">{{template "csrf" .}}<button type="submit" class="secondary">{{.M "account.sign_out"}}</button></form>
+</header>
+{{if .Section}}<nav aria-label="{{.M "console.title"}}">
+{{range .Nav}}  <a href="{{$.URL .}}"{{if eq . $.Section}} aria-current="page"{{end}}>{{$.M (print "console.nav." .)}}</a>
+{{end}}</nav>
+{{end}}<main class="card">
+<h1>{{.Title}}</h1>
+{{if .Done}}<p class="done" role="status">{{.Done}}</p>{{end}}
+{{if .Error.Text}}<div class="error" role="alert"><p>{{.Error.Text}}</p>
+{{if .Error.Fields}}<ul>{{range .Error.Fields}}<li>{{.}}</li>{{end}}</ul>{{end}}</div>{{end}}
+{{template "content" .}}
+</main>
+</body>
+</html>{{end}}
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
+{{define "form"}}{{template "csrf" (index . 0)}}<input type="hidden" name="form" value="{{index . 1}}">{{end}}
+{{define "etag"}}<input type="hidden" name="etag" value="{{.}}">{{end}}
+{{define "locked"}}<div class="locked"><p>{{.M "account.locked"}}</p>
+<p><a class="button" href="/account/confirm?next={{.Here}}">{{.M "account.locked.confirm"}}</a></p></div>{{end}}
+{{define "status"}}<span class="status {{index . 1}}">{{(index . 0).M (print "console.status." (index . 1))}}</span>{{end}}
+{{define "next"}}{{if .Data.Next}}<p class="alt"><a href="{{.Data.Next}}">{{.M "platform.next"}}</a></p>{{end}}{{end}}
+{{define "attribute"}}{{$p := index . 0}}{{$form := index . 1}}{{$f := index . 2}}{{$name := print "attr." $f.Key}}{{$id := print $form "-" $name}}{{$now := $p.Val $form $name $f.Value}}
+  <label for="{{$id}}">{{$f.Key}}{{if $f.Required}} *{{end}}</label>
+  {{if eq $f.Type "bool"}}<select id="{{$id}}" name="{{$name}}"><option value=""></option><option value="true"{{if eq $now "true"}} selected{{end}}>{{$p.M "platform.yes"}}</option><option value="false"{{if eq $now "false"}} selected{{end}}>{{$p.M "platform.no"}}</option></select>
+  {{else if eq $f.Type "enum"}}<select id="{{$id}}" name="{{$name}}"><option value=""></option>{{range $f.Choices}}<option{{if eq . $now}} selected{{end}}>{{.}}</option>{{end}}</select>
+  {{else}}<input id="{{$id}}" name="{{$name}}" type="{{if eq $f.Type "date"}}date{{else}}text{{end}}"{{if eq $f.Type "number"}} inputmode="decimal"{{end}} value="{{$now}}">{{end}}{{end}}
+{{define "app_fields"}}{{$p := index . 0}}{{$form := index . 1}}{{$c := index . 2}}
+  <label for="{{$form}}-redirect_uris">{{$p.M "platform.client.redirect_uris"}}</label>
+  <textarea id="{{$form}}-redirect_uris" name="redirect_uris" rows="3" spellcheck="false">{{if $c}}{{$p.Val $form "redirect_uris" ($p.Lines $c.RedirectUris)}}{{else}}{{$p.Val $form "redirect_uris" ""}}{{end}}</textarea>
+  <label for="{{$form}}-logout_uris">{{$p.M "platform.client.logout_uris"}}</label>
+  <textarea id="{{$form}}-logout_uris" name="post_logout_redirect_uris" rows="2" spellcheck="false">{{if $c}}{{$p.Val $form "post_logout_redirect_uris" ($p.Lines $c.PostLogoutRedirectUris)}}{{else}}{{$p.Val $form "post_logout_redirect_uris" ""}}{{end}}</textarea>
+  <label for="{{$form}}-scopes">{{$p.M "platform.client.scopes"}}</label>
+  <input id="{{$form}}-scopes" name="scopes" type="text" spellcheck="false" value="{{if $c}}{{$p.Val $form "scopes" ($p.Words $c.AllowedScopes)}}{{else}}{{$p.Val $form "scopes" "openid profile email"}}{{end}}">
+  <label for="{{$form}}-backchannel">{{$p.M "platform.client.backchannel"}}</label>
+  <input id="{{$form}}-backchannel" name="backchannel_logout_uri" type="text" spellcheck="false" value="{{if $c}}{{$p.Val $form "backchannel_logout_uri" $c.Backchannel}}{{else}}{{$p.Val $form "backchannel_logout_uri" ""}}{{end}}">
+  <label class="check"><input type="checkbox" name="introspection" value="1"{{if $c}}{{if $p.Has $form "introspection" "1" $c.IntrospectionEnabled}} checked{{end}}{{else if $p.Has $form "introspection" "1" false}} checked{{end}}> {{$p.M "platform.client.introspection"}}</label>{{end}}
+{{define "service_fields"}}{{$p := index . 0}}{{$form := index . 1}}{{$c := index . 2}}{{$d := $p.Data}}
+  <fieldset><legend>{{$p.M "console.client.api_scopes"}}</legend>
+  {{range $d.Scopes}}<label class="check"><input type="checkbox" name="api_scopes" value="{{.}}"{{if $c}}{{if $p.Has $form "api_scopes" . ($p.In $c.APIScopes .)}} checked{{end}}{{else if $p.Has $form "api_scopes" . false}} checked{{end}}> <code>{{.}}</code></label>
+  {{end}}</fieldset>
+  <fieldset><legend>{{$p.M "console.client.methods"}}</legend>
+  {{range $d.Methods}}<label class="check"><input type="checkbox" name="methods" value="{{.}}"{{if $c}}{{if $p.Has $form "methods" . ($p.In $c.Onboarding .)}} checked{{end}}{{else if $p.Has $form "methods" . false}} checked{{end}}> {{$p.M (print "console.policy.option." .)}}</label>
+  {{end}}<p class="hint">{{$p.M "console.client.methods_hint"}}</p></fieldset>{{end}}

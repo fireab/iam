@@ -749,6 +749,7 @@ type Membership struct {
 	UpdatedAt   pgtype.Timestamptz
 	Version     int64
 	TenantAdmin bool
+	SignedOutAt pgtype.Timestamptz
 }
 
 type MembershipRole struct {
