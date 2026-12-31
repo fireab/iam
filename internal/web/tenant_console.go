@@ -287,7 +287,7 @@ func badText(s string) bool { return strings.ContainsRune(s, 0) || !utf8.ValidSt
 // postedTenantConsole is tenantConsole for a form.
 func (l *Login) postedTenantConsole(w http.ResponseWriter, r *http.Request, limit int64) (tenantConsoleView, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	if err := r.ParseMultipartForm(limit); err != nil && !errors.Is(err, http.ErrNotMultipart) { // all of it stays in memory
+	if err := r.ParseMultipartForm(limit); err != nil && !errors.Is(err, http.ErrNotMultipart) { // #nosec G120 -- bounded above; all of it stays in memory
 		var tooLarge *http.MaxBytesError
 		if limit != logoForm || !errors.As(err, &tooLarge) {
 			l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "login.error.forbidden")
