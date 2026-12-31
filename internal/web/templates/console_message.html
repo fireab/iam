@@ -1,6 +1,6 @@
-{{define "content"}}{{$url := .URL "branding" "messages" .Data.Kind .Data.Channel .Data.Locale}}
+{{define "content"}}{{$url := .URL "branding" "messages" (print .Data.Key.Kind) (print .Data.Key.Channel) .Data.Key.Locale}}
 <p><a href="{{.URL "branding"}}">{{.M "console.nav.branding"}}</a></p>
-<p class="who">{{.M (print "console.message.kind." .Data.Kind)}} · {{.M (print "console.message.channel." .Data.Channel)}} · {{.M (print "console.message.locale." .Data.Locale)}}</p>
+<p class="who">{{.M (print "console.message.kind." .Data.Key.Kind)}} · {{.M (print "console.message.channel." .Data.Key.Channel)}} · {{.M (print "console.message.locale." .Data.Key.Locale)}}</p>
 <p>{{if .Data.Own}}{{.M "console.message.own"}} <span class="hint">{{.Data.Updated}}</span>{{else}}{{.M "console.message.default"}}{{end}}</p>
 {{with .Data.Preview}}<section>
 <h2>{{$.M "console.message.preview"}}</h2>
@@ -11,10 +11,10 @@
 {{if .Locked}}{{template "locked" .}}{{end}}
 <form method="post" action="{{$url}}">{{template "form" args . "message"}}{{template "etag" (.Val "message" "etag" .Data.Etag)}}
 {{if .Locked}}<fieldset disabled>{{end}}
-  {{if eq .Data.Channel "email"}}<label for="subject">{{.M "console.message.subject"}}</label>
+  {{if eq (print .Data.Key.Channel) "email"}}<label for="subject">{{.M "console.message.subject"}}</label>
   <input id="subject" name="subject" type="text" maxlength="200" value="{{.Val "message" "subject" .Data.Subject}}" required>{{end}}
   <label for="body">{{.M "console.message.body"}}</label>
-  <textarea id="body" name="body" rows="12" maxlength="10000" lang="{{.Data.Locale}}" required>
+  <textarea id="body" name="body" rows="12" maxlength="10000" lang="{{.Data.Key.Locale}}" required>
 {{.Val "message" "body" .Data.Body}}</textarea>
   <p class="hint">{{.M "console.message.placeholders"}} {{range .Data.Placeholders}}<code>{{print "{{." . "}}"}}</code> {{end}}</p>
 {{if .Locked}}</fieldset>{{else}}<button type="submit">{{.M "account.save"}}</button>

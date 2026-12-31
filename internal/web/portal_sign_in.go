@@ -63,7 +63,7 @@ func (l *Login) portalSignInSubmit(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case answered:
 	case c.deleting:
-		l.offerKeep(w, r, v.lc, c.account, "")
+		l.offerKeep(w, r, v.lc, c.account, "", nil)
 	case !c.ok:
 		l.portalSignInForm(v, typed, "login.error.credentials")
 	default:
@@ -137,8 +137,9 @@ func keepCSRF(ticket string) string { return "portal:keep:" + ticket }
 
 // offerKeep shows the owner of an Account that is being deleted, who just
 // entered its password, the way back (docs/04 F15). Nobody is signed in: that
-// comes after. authRequest is the sign-in request to go on with, if any.
-func (l *Login) offerKeep(w http.ResponseWriter, r *http.Request, lc *i18n.Localizer, accountID uuid.UUID, authRequest string) {
+// comes after. authRequest is the sign-in request to go on with, if any, and b
+// the look of its page.
+func (l *Login) offerKeep(w http.ResponseWriter, r *http.Request, lc *i18n.Localizer, accountID uuid.UUID, authRequest string, b *brand) {
 	ticket, err := l.cfg.Accounts.OfferKeep(r.Context(), accountID)
 	if err != nil {
 		l.serverError(w, r, lc, "offer to keep account", err)
@@ -146,7 +147,7 @@ func (l *Login) offerKeep(w http.ResponseWriter, r *http.Request, lc *i18n.Local
 	}
 	v := portalView{w: w, r: r, lc: lc}
 	p := l.page(v, "account.keep.title", "")
-	p.Card, p.AuthRequest, p.Data = true, authRequest, keepData{Ticket: ticket}
+	p.Brand, p.Card, p.AuthRequest, p.Data = b, true, authRequest, keepData{Ticket: ticket}
 	p.CSRF = l.csrfToken(l.csrfCookieValue(w, r), keepCSRF(ticket))
 	l.show(v, "portal_keep", p)
 }

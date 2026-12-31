@@ -21,6 +21,7 @@ import (
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/notify"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
+	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/session"
 )
 
@@ -64,6 +65,7 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 	if err != nil {
 		return err
 	}
+	inItsWords := d.TenantID != nil && slices.Contains(branding.TemplateKinds, notify.NoticeKind(p.Notice))
 	data := notify.NoticeData{Reason: p.Reason, Tenant: p.TenantName}
 	if d.TenantID != nil {
 		t, err := dbgen.New(tx).GetTenant(ctx, *d.TenantID)
@@ -71,6 +73,13 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 			return fmt.Errorf("notice: get tenant: %w", err)
 		}
 		data.Tenant = t.Name
+		if inItsWords {
+			st, err := policy.GetTenant(ctx, tx, t.ID)
+			if err != nil {
+				return fmt.Errorf("notice: %w", err)
+			}
+			data.Tenant = st.Policy.ShownName(t.Name)
+		}
 	}
 
 	to := contact.To{AccountID: acc.ID}
@@ -89,8 +98,8 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 		slog.WarnContext(ctx, "security notice not sent: no verified address", "account_id", acc.ID, "notice", p.Notice)
 		return nil
 	}
-	if d.TenantID != nil && slices.Contains(branding.TemplateKinds, notify.NoticeKind(p.Notice)) {
-		c.TenantID = *d.TenantID // in its words
+	if inItsWords {
+		c.About = *d.TenantID
 	}
 	if to.Kind == identity.KindPhone {
 		c.TenantID = p.PayerID

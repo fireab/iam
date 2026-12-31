@@ -116,9 +116,9 @@ func (l *Login) tenantConsoleRoutes(mux *http.ServeMux) {
 
 	// form adds a form. show is the page it is on; do returns where to go after
 	// it, or "" if it has answered. A sensitive one needs a recent sign-in.
-	form := func(path string, sensitive bool, show tenantShow, do func(tenantConsoleView) (string, error)) {
+	formOf := func(limit int64, path string, sensitive bool, show tenantShow, do func(tenantConsoleView) (string, error)) {
 		mux.HandleFunc("POST "+tenantConsolePrefix+"{tenant}"+path, func(w http.ResponseWriter, r *http.Request) {
-			v, ok := l.postedTenantConsole(w, r)
+			v, ok := l.postedTenantConsole(w, r, limit)
 			if !ok {
 				return
 			}
@@ -134,6 +134,9 @@ func (l *Login) tenantConsoleRoutes(mux *http.ServeMux) {
 				seeOther(w, r, l.origin+next)
 			}
 		})
+	}
+	form := func(path string, sensitive bool, show tenantShow, do func(tenantConsoleView) (string, error)) {
+		formOf(64<<10, path, sensitive, show, do)
 	}
 	// Status and remove ask for one too if the Member is a Tenant Admin.
 	form("/members/{id}/status", false, l.showMember, l.memberStatus)
@@ -169,8 +172,8 @@ func (l *Login) tenantConsoleRoutes(mux *http.ServeMux) {
 	form("/clients/{id}/policy", true, l.showClientPolicy, l.clientPolicySave)
 	form("/policy", true, l.showTenantPolicy, l.tenantPolicySave)
 	// What Members see and read: a changed message can lead them elsewhere.
-	form("/branding", true, l.showBranding, l.brandingSave)
-	form("/branding/messages/{kind}/{channel}/{locale}", true, l.showMessage, l.messageSave)
+	formOf(logoForm, "/branding", true, l.showBranding, l.brandingSave)
+	formOf(messageForm, "/branding/messages/{kind}/{channel}/{locale}", true, l.showMessage, l.messageSave)
 	form("/branding/messages/{kind}/{channel}/{locale}/test", false, l.showMessage, l.messageTest)
 	form("/webhooks", true, l.showWebhooks, l.webhookCreate)
 	form("/webhooks/{id}", true, l.showWebhook, l.webhookUpdate)
@@ -282,13 +285,9 @@ func (l *Login) tenantConsole(w http.ResponseWriter, r *http.Request) (tenantCon
 func badText(s string) bool { return strings.ContainsRune(s, 0) || !utf8.ValidString(s) }
 
 // postedTenantConsole is tenantConsole for a form.
-func (l *Login) postedTenantConsole(w http.ResponseWriter, r *http.Request) (tenantConsoleView, bool) {
-	limit, parse := int64(64<<10), r.ParseForm
-	if r.PathValue("tenant") != "" && strings.HasSuffix(r.URL.Path, "/"+tenantBranding) { // with a logo, kept in memory
-		limit, parse = logoForm, func() error { return r.ParseMultipartForm(logoForm) } // #nosec G120 -- the body is bounded below, before it runs
-	}
+func (l *Login) postedTenantConsole(w http.ResponseWriter, r *http.Request, limit int64) (tenantConsoleView, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	if err := parse(); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+	if err := r.ParseMultipartForm(limit); err != nil && !errors.Is(err, http.ErrNotMultipart) { // all of it stays in memory
 		var tooLarge *http.MaxBytesError
 		if limit != logoForm || !errors.As(err, &tooLarge) {
 			l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "login.error.forbidden")

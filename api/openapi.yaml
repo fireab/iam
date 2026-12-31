@@ -6622,7 +6622,7 @@ components:
       name: kind
       in: path
       required: true
-      description: 'The message: `code`, `reset`, `invitation` or `notice.<security notice>`.'
+      description: 'A message about one Tenant: `code`, `invitation`, or `notice.` with `membership.assigned`, `membership.suspended`, `membership.removed`, `tenant_access_revoked`, `tenant_admin_granted` or `tenant_admin_revoked`. The platform words all others.'
       schema:
         type: string
         pattern: ^[a-z][a-z0-9_.]{0,63}$

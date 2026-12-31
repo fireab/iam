@@ -64,7 +64,7 @@ func brandFrom(t tenancy.Tenant, p policy.Policy) brand {
 		return out
 	}
 	if b.LogoAssetID != nil {
-		out.Logo = logoPrefix + t.ID.String() + "/" + *b.LogoAssetID
+		out.Logo = logoURL(t.ID, *b.LogoAssetID)
 	}
 	button, accent := b.PrimaryColor, b.AccentColor
 	if button == nil {
@@ -77,6 +77,10 @@ func brandFrom(t tenancy.Tenant, p policy.Policy) brand {
 		out.Style = strings.ToLower(stylePrefix + (*accent)[1:] + "-" + (*button)[1:] + ".css")
 	}
 	return out
+}
+
+func logoURL(tenantID uuid.UUID, asset string) string {
+	return logoPrefix + tenantID.String() + "/" + asset
 }
 
 // logo serves an image of a Tenant. Anyone who has its random ID may see it:

@@ -153,7 +153,8 @@ type portalPage struct {
 	lc          *i18n.Localizer
 	T           map[string]string // for the shared passkey form
 	Title       string
-	Card        bool // a small page without the menu
+	Brand       *brand // of a Tenant Client's login that leads here
+	Card        bool   // a small page without the menu
 	Section     string
 	Name        string
 	CSRF        string

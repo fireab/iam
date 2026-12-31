@@ -487,7 +487,7 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case answered:
 	case c.deleting:
-		l.offerKeep(w, r, v.lc, c.account, v.ar.ID)
+		l.offerKeep(w, r, v.lc, c.account, v.ar.ID, l.brandOf(r.Context(), v.ar.TenantID))
 	case !c.ok:
 		l.passwordForm(v, c.value, "login.error.credentials")
 	default:

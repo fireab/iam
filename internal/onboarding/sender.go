@@ -60,7 +60,7 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 		return err
 	}
 	to := contact.To{AccountID: inv.AccountID, Kind: identity.KindEmail, Value: inv.Identifier}
-	from := contact.Origin{TenantID: inv.TenantID, Locale: inv.Locale, By: audit.Actor{Type: audit.ActorSystem}}
+	from := contact.Origin{TenantID: inv.TenantID, About: inv.TenantID, Locale: inv.Locale, By: audit.Actor{Type: audit.ActorSystem}}
 	pol, err := s.policies.Tenant(ctx, inv.TenantID)
 	if err != nil {
 		return fmt.Errorf("onboarding: %w", err)

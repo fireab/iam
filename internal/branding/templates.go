@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -42,6 +43,9 @@ type Template struct {
 
 // GetTemplate returns the Tenant's own text, or the platform's.
 func GetTemplate(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, key TemplateKey) (Template, error) {
+	if !slices.Contains(TemplateKinds, key.Kind) {
+		return Template{}, ErrTemplateNotFound
+	}
 	platform, ok := notify.DefaultIn(key.Kind, key.Channel, key.Locale)
 	if !ok {
 		return Template{}, ErrTemplateNotFound
@@ -105,10 +109,9 @@ func SetTemplate(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, key Templat
 	return Template{key, m, r.Version, r.UpdatedAt.Time}, nil
 }
 
-// TemplateKinds are the messages about one Tenant, for which its own texts are
-// used. The others are about the Account, or go to Tenant Admins on behalf of
-// the platform. A password reset code uses them only as an SMS the Tenant
-// pays for.
+// TemplateKinds are the messages about one Tenant, which it can have texts of
+// its own for. The others are about the Account, or go to Tenant Admins on
+// behalf of the platform, and always have the platform's.
 var TemplateKinds = []notify.Kind{notify.KindCode, notify.KindInvitation,
 	notify.NoticeKind(session.NoticeMembershipAssigned), notify.NoticeKind(session.NoticeMembershipSuspended), notify.NoticeKind(session.NoticeMembershipRemoved),
 	notify.NoticeKind(session.NoticeTenantAccessRevoked), notify.NoticeKind(session.NoticeTenantAdminGranted), notify.NoticeKind(session.NoticeTenantAdminRevoked)}

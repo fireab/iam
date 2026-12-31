@@ -90,7 +90,7 @@ func (w world) phone() To {
 }
 
 func (w world) in(budget int) Origin {
-	return Origin{TenantID: w.tenant, SMS: &policy.SMS{AllowedCountries: []string{"ET"}, DailyBudget: &budget},
+	return Origin{TenantID: w.tenant, About: w.tenant, SMS: &policy.SMS{AllowedCountries: []string{"ET"}, DailyBudget: &budget},
 		Locale: "en", RemoteIP: uuid.NewString(), By: audit.Actor{Type: audit.ActorAccount, ID: &w.account}}
 }
 
@@ -287,6 +287,12 @@ func TestTenantTemplates(t *testing.T) {
 	// A locale the platform has no text for: the Tenant's English.
 	if got := send("fr"); !strings.HasPrefix(got, "Acme code ") {
 		t.Errorf("fr = %q", got)
+	}
+	// Whoever only pays for an SMS has no say in its text.
+	c := w.in(100)
+	c.About = uuid.Nil
+	if err := w.Send(ctx, w.phone(), c); err != nil || !strings.Contains(w.gw.last.Text, "is your verification code") {
+		t.Errorf("not about the Tenant = %q %v", w.gw.last.Text, err)
 	}
 	set("en", "{{.Code}}"+strings.Repeat("x", 400))
 	if got := send("en"); !strings.Contains(got, "is your verification code") {

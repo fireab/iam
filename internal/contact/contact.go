@@ -113,10 +113,13 @@ func (t To) subject() string { return t.Value + "|" + t.AccountID.String() }
 // Policy: the one being entered, or outside a sign-in one of the Account's
 // (Payer). Email needs none.
 type Origin struct {
-	TenantID uuid.UUID
+	TenantID uuid.UUID   // pays for an SMS
 	SMS      *policy.SMS // the Tenant's effective sms settings
 	Locale   string
 	RemoteIP string // the rate limit's subject (ratelimit.PeerIP); empty in the worker
+	// About is the Tenant the message is about, whose own text is used if it
+	// has one; uuid.Nil: the platform's. It may not be the one that pays.
+	About uuid.UUID
 	// SignedOut: whoever asks has not entered a password (see admit).
 	SignedOut bool
 	// Test: a Tenant Admin tries a text out. It says so, and does not use up
@@ -361,10 +364,10 @@ func (s *Service) text(ctx context.Context, c Origin, kind notify.Kind, ch notif
 	for _, locale := range notify.Locales(c.Locale) {
 		var own notify.Message
 		err := branding.ErrTemplateNotFound
-		if c.TenantID != uuid.Nil {
-			err = s.pool.InTenantTx(ctx, c.TenantID, func(tx pgx.Tx) error {
+		if c.About != uuid.Nil {
+			err = s.pool.InTenantTx(ctx, c.About, func(tx pgx.Tx) error {
 				var err error
-				own, err = branding.OwnMessage(ctx, tx, c.TenantID, branding.TemplateKey{Kind: kind, Channel: ch, Locale: locale})
+				own, err = branding.OwnMessage(ctx, tx, c.About, branding.TemplateKey{Kind: kind, Channel: ch, Locale: locale})
 				return err
 			})
 		}
@@ -376,7 +379,7 @@ func (s *Service) text(ctx context.Context, c Origin, kind notify.Kind, ch notif
 			if err == nil {
 				return subject, body, nil
 			}
-			slog.WarnContext(ctx, "tenant message template skipped", "tenant_id", c.TenantID, "channel", ch, "locale", locale, "err", err)
+			slog.WarnContext(ctx, "tenant message template skipped", "tenant_id", c.About, "channel", ch, "locale", locale, "err", err)
 		} else if !errors.Is(err, branding.ErrTemplateNotFound) {
 			return "", "", fmt.Errorf("contact: message template: %w", err)
 		}

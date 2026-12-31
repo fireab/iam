@@ -176,6 +176,9 @@ func TestStepUpF2(t *testing.T) {
 	// The right one confirms it and shows the recovery codes once.
 	r = b.post(t, "/login/stepup/enroll", id, csrf, url.Values{"enrollment": {enrollment}, "code": {totpAt(t, secret, 0)}})
 	codes := codeItemRe.FindAllStringSubmatch(r.body, -1)
+	if !strings.Contains(r.body, `<p class="brand"><span>Beta</span>`) {
+		t.Errorf("the recovery codes have no branding:\n%s", r.body)
+	}
 	if r.status != http.StatusOK || len(codes) != 10 {
 		t.Fatalf("after enrollment = %d with %d recovery codes:\n%s", r.status, len(codes), r.body)
 	}

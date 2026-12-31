@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -260,7 +261,10 @@ func (p *Provider) LoginRequest(ctx context.Context, id string) (LoginRequest, e
 		Prompt: ar.Prompt, MaxAge: ar.MaxAge, HintSubject: ar.HintSubject}
 	// Only the look of the page depends on it: completing the login checks
 	// the Client again.
-	if c, err := p.storage.registry.Get(ctx, ar.ClientID); err == nil && c.OwnerTenantID != nil {
+	c, err := p.storage.registry.Get(ctx, ar.ClientID)
+	if err != nil {
+		slog.WarnContext(ctx, "login request: the client's tenant", "client_id", ar.ClientID, "err", err)
+	} else if c.OwnerTenantID != nil {
 		out.TenantID = *c.OwnerTenantID
 	}
 	return out, nil

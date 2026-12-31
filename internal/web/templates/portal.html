@@ -6,7 +6,8 @@
 <meta name="referrer" content="same-origin">
 <title>{{.Title}}</title>
 <link rel="stylesheet" href="/login/static/login.css">
-{{if .Passkey}}<script src="/login/static/passkey.js" defer></script>
+{{if .Brand}}{{if .Brand.Style}}<link rel="stylesheet" href="{{.Brand.Style}}">
+{{end}}{{end}}{{if .Passkey}}<script src="/login/static/passkey.js" defer></script>
 {{end}}</head>
 <body{{if not .Card}} class="portal"{{end}}>
 {{if not .Card}}<header>
@@ -17,7 +18,8 @@
 {{range .Nav}}  <a href="{{$.URL .}}"{{if eq . $.Section}} aria-current="page"{{end}}>{{$.M (print "account.nav." .)}}</a>
 {{end}}</nav>
 {{end}}<main class="card">
-<h1>{{.Title}}</h1>
+{{with .Brand}}<p class="brand">{{if .Logo}}<img class="logo" src="{{.Logo}}" alt="">{{end}}<span>{{.Name}}</span></p>
+{{end}}<h1>{{.Title}}</h1>
 {{if .Done}}<p class="done" role="status">{{.Done}}</p>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 {{if .Locked}}<div class="locked"><p>{{.M "account.locked"}}</p>

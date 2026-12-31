@@ -13,7 +13,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/web"
 )
 
@@ -154,6 +156,19 @@ func TestTemplatePreviewAndTest(t *testing.T) {
 		t.Errorf("a preview saved %d texts", n)
 	}
 
+	// Kinds whose text is always the platform's.
+	for _, k := range []string{"reset", "notice.password_reset", "notice.tenant.suspended"} {
+		a.want(t, 404, "not_found", "GET", "/templates/"+k+"/sms/en", "")
+		a.want(t, 404, "not_found", "PUT", "/templates/"+k+"/sms/en", `{"body":"x"}`, "If-Match", `"0"`)
+	}
+	// Too long only with the Tenant's own long name.
+	policyTag := a.want(t, 200, "", "GET", "/branding", "").etag
+	policyTag = a.want(t, 200, "", "PUT", "/branding", `{"display_name":"`+strings.Repeat("n", 100)+`"}`, "If-Match", policyTag).etag
+	long := `{"body":"{{.Tenant}}{{.URL}}` + strings.Repeat("x", 200) + `"}`
+	a.want(t, 422, "template_invalid", "POST", sms+"/preview", long)
+	a.want(t, 422, "template_invalid", "PUT", sms, long, "If-Match", `"0"`)
+	a.want(t, 200, "", "PUT", "/branding", `{"display_name":"Acme"}`, "If-Match", policyTag)
+
 	member := e.memberID(t, e.tenantID, e.acct.ID)
 	body := `{"member_id":"` + member + `"}`
 	a.refused(t, "validation_failed", "/member_id", "POST", mail+"/test", body) // only a Member
@@ -167,6 +182,9 @@ func TestTemplatePreviewAndTest(t *testing.T) {
 	if len(e.sentEmails()) != 0 || e.audited(t, e.tenantID, "template.tested") != 0 {
 		t.Fatal("a refused test was sent")
 	}
+	e.exec(t, `UPDATE account_identifiers SET verified_at = NULL WHERE account_id = $1`, e.acct.ID)
+	a.want(t, 409, "cannot_send", "POST", mail+"/test", body)
+	e.exec(t, `UPDATE account_identifiers SET verified_at = now() WHERE account_id = $1`, e.acct.ID)
 	a.want(t, 200, "", "PUT", mail, `{"subject":"Join {{.Tenant}}","body":"Ours {{.URL}}"}`, "If-Match", `"0"`)
 	a.want(t, 204, "", "POST", mail+"/test", body)
 	sent := e.sentEmails()
@@ -236,6 +254,9 @@ func TestTenantConsoleBranding(t *testing.T) {
 		}
 	}
 	images := e.count(t, `SELECT count(*) FROM assets`)
+	if r := b.sendLook(t, b.etag(t, "/branding"), pngOf(t, 8, 8, false), "primary_color", "#FFD400"); r.status != 422 || e.count(t, `SELECT count(*) FROM assets`) != images {
+		t.Errorf("a logo with a bad colour = %d, or it was kept", r.status)
+	}
 	if r := b.sendLook(t, first, pngOf(t, 8, 8, false), "display_name", "Late"); r.status != 422 || e.count(t, `SELECT count(*) FROM assets`) != images {
 		t.Errorf("an old page = %d", r.status)
 	}
@@ -259,6 +280,9 @@ func TestTenantConsoleBranding(t *testing.T) {
 	}
 	if r = b.change(t, msg, "form", "message", "etag", tag, "subject", "Hi", "body", "no link"); r.status != 422 || !strings.Contains(r.body, "This text cannot be sent") || !strings.Contains(r.body, "no link") {
 		t.Errorf("bad text = %d\n%s", r.status, r.body)
+	}
+	if r = b.change(t, msg, "form", "message", "etag", tag, "subject", "ሀ", "body", "{{.URL}}"+strings.Repeat("ሀ", 9900), "preview", "1"); r.status != 200 {
+		t.Errorf("a long Amharic text = %d", r.status)
 	}
 	b.goes(t, b.change(t, msg, "etag", tag, "subject", "Hi", "body", "Ours {{.URL}}"), tenantHome+msg+"?done=saved", "This is your own text")
 	before := len(e.sentEmails())
@@ -289,5 +313,46 @@ func TestTenantConsoleBranding(t *testing.T) {
 	}
 	if r := b.do(t, "GET", page, nil, nil); !strings.Contains(r.body, "<fieldset disabled>") {
 		t.Error("the page is not locked")
+	}
+}
+
+// TestNoticesInTheTenantsWords: a notice about a Membership is in the words of
+// its Tenant, by email and SMS, and no other is.
+func TestNoticesInTheTenantsWords(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	a := e.configAPI(t, e.tenantID)
+	a.want(t, 200, "", "PUT", "/policy", `{"branding":{"display_name":"Acme"},"sms":{"allowed_countries":["ET"],"daily_budget":10}}`, "If-Match", a.want(t, 200, "", "GET", "/policy", "").etag)
+	a.want(t, 200, "", "PUT", "/templates/notice.membership.suspended/email/en", `{"subject":"Ours","body":"{{.Tenant}}"}`, "If-Match", `"0"`)
+	a.want(t, 200, "", "PUT", "/templates/notice.membership.suspended/sms/en", `{"body":"Ours {{.Tenant}}"}`, "If-Match", `"0"`)
+	// As if saved before such kinds were refused.
+	for _, ch := range []string{"email", "sms"} {
+		e.exec(t, `INSERT INTO notification_templates (id, tenant_id, kind, channel, locale, subject, body) VALUES ($1, $2, 'notice.account_disabled', $3, 'en', CASE WHEN $3 = 'email' THEN 'Ours' END, 'Ours')`, uuid.New(), e.tenantID, ch)
+	}
+	tell := func(tenant *uuid.UUID, notice string) {
+		t.Helper()
+		if err := e.d.Pool.InPlatformTx(t.Context(), func(tx pgx.Tx) error {
+			return session.PublishNotice(t.Context(), tx, tenant, e.acct.ID, notice, "", nil)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tell(&e.tenantID, session.NoticeMembershipSuspended)
+	tell(nil, session.NoticeAccountDisabled)
+	e.notices(t)
+	if sent := strings.Join(e.sentEmails(), "|"); !strings.Contains(sent, "\nOurs\nAcme") || strings.Count(sent, "Ours") != 1 {
+		t.Errorf("emails %q", sent)
+	}
+	e.exec(t, `DELETE FROM account_identifiers WHERE account_id = $1`, e.acct.ID)
+	e.addPhone(t, e.acct.ID, userPhone)
+	tell(&e.tenantID, session.NoticeMembershipSuspended)
+	tell(nil, session.NoticeAccountDisabled) // the Tenant pays for it
+	e.notices(t)
+	if len(e.out.sms) != 2 {
+		t.Fatalf("%d SMS", len(e.out.sms))
+	}
+	for i, ours := range []bool{true, false} {
+		if text := e.out.sms[i].Text; strings.HasPrefix(text, "Ours") != ours {
+			t.Errorf("SMS %d: %q", i, text)
+		}
 	}
 }

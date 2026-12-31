@@ -48,12 +48,7 @@ func (s *Server) ReplaceBranding(ctx context.Context, r apigen.ReplaceBrandingRe
 			return err
 		}
 		p := st.Policy
-		p.Branding = nil
-		if *r.Body != (apigen.BrandingUpdate{}) {
-			p.Branding = &policy.Branding{
-				DisplayName: r.Body.DisplayName, LogoAssetID: r.Body.LogoAssetId, PrimaryColor: r.Body.PrimaryColor, AccentColor: r.Body.AccentColor, DefaultLocale: r.Body.DefaultLocale,
-			}
-		}
+		p.Branding = brandingSection(*r.Body)
 		if _, err := policy.SetTenant(ctx, tx, by.Actor, by.TenantID, p); err != nil {
 			return brandingError(err)
 		}
@@ -76,6 +71,22 @@ func brandingOf(st policy.Stored) apigen.Branding {
 
 // brandingError words the faults of the branding section with pointers into
 // this body. Any other fault is the rest of the Tenant Policy's.
+func brandingSection(b apigen.BrandingUpdate) *policy.Branding {
+	if b == (apigen.BrandingUpdate{}) {
+		return nil
+	}
+	return &policy.Branding{DisplayName: b.DisplayName, LogoAssetID: b.LogoAssetId, PrimaryColor: b.PrimaryColor, AccentColor: b.AccentColor, DefaultLocale: b.DefaultLocale}
+}
+
+// CheckBranding refuses what ReplaceBranding would, but for a logo that is
+// not there: to be asked before a new one is uploaded.
+func CheckBranding(b apigen.BrandingUpdate) error {
+	if err := policy.ValidateTenant(policy.Policy{Branding: brandingSection(b)}); err != nil {
+		return brandingError(err)
+	}
+	return nil
+}
+
 func brandingError(err error) error {
 	err = policyError(err)
 	var e *Error
@@ -175,6 +186,9 @@ func (s *Server) ReplaceTemplate(ctx context.Context, r apigen.ReplaceTemplateRe
 		if err := checkTag(r.Params.IfMatch, etag(t.Version)); err != nil {
 			return err
 		}
+		if _, _, err := fillIn(ctx, tx, by.TenantID, key, m); err != nil {
+			return templateError(err)
+		}
 		t, err = branding.SetTemplate(ctx, tx, by.TenantID, key, m, t.Version, by.Actor)
 		out = template(t)
 		return templateError(err)
@@ -196,14 +210,8 @@ func (s *Server) PreviewTemplate(ctx context.Context, r apigen.PreviewTemplateRe
 		if _, err := branding.GetTemplate(ctx, tx, by.TenantID, key); err != nil {
 			return templateError(err)
 		}
-		if err := m.Validate(key.Kind, key.Channel); err != nil {
-			return templateError(err)
-		}
-		_, name, err := tenantLook(ctx, tx, by.TenantID)
-		if err != nil {
-			return err
-		}
-		subject, body, err = m.Render(notify.Sample(key.Kind, name))
+		var err error
+		subject, body, err = fillIn(ctx, tx, by.TenantID, key, m)
 		return templateError(err)
 	}); err != nil {
 		return nil, err
@@ -215,8 +223,25 @@ func (s *Server) PreviewTemplate(ctx context.Context, r apigen.PreviewTemplateRe
 	return apigen.PreviewTemplate200JSONResponse(out), nil
 }
 
-// tenantLook is the Tenant's Policy, over the platform's, and its shown name.
-func tenantLook(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (policy.Policy, string, error) {
+// fillIn is the text as it would be sent, with made-up data and the Tenant's
+// shown name, or why it cannot be.
+func fillIn(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, key branding.TemplateKey, m notify.Message) (subject, body string, err error) {
+	if err := m.Validate(key.Kind, key.Channel); err != nil {
+		return "", "", err
+	}
+	_, name, err := policyAndName(ctx, tx, tenantID)
+	if err != nil {
+		return "", "", err
+	}
+	subject, body, err = m.Render(notify.Sample(key.Kind, name))
+	if err == nil && key.Channel == notify.ChannelSMS {
+		err = notify.CheckSMS(body) // the name may be longer than the sample's
+	}
+	return subject, body, err
+}
+
+// policyAndName is the Tenant's Policy, over the platform's, and its shown name.
+func policyAndName(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (policy.Policy, string, error) {
 	st, err := policy.GetTenant(ctx, tx, tenantID)
 	if err != nil {
 		return policy.Policy{}, "", err
@@ -255,18 +280,22 @@ func (s *Server) TestTemplate(ctx context.Context, r apigen.TestTemplateRequestO
 		if err != nil {
 			return err
 		}
-		to.AccountID, to.Value = m.AccountID, m.Email
-		if to.Kind == identity.KindPhone {
-			to.Value = m.Phone
-		}
-		if to.Value == "" {
-			return &Error{Status: http.StatusConflict, Code: "cannot_send", Title: "The Tenant Admin has no address for this channel"}
-		}
-		p, name, err := tenantLook(ctx, tx, by.TenantID)
+		idents, err := identity.ListIdentifiers(ctx, tx, m.AccountID)
 		if err != nil {
 			return err
 		}
-		from = contact.Origin{TenantID: by.TenantID, SMS: p.SMS, Locale: key.Locale, Test: true, By: by.Actor}
+		to.AccountID = m.AccountID
+		if i, ok := identity.Preferred(idents, to.Kind); ok && i.Verified() {
+			to.Value = i.Value
+		}
+		if to.Value == "" {
+			return &Error{Status: http.StatusConflict, Code: "cannot_send", Title: "The Tenant Admin has no verified address for this channel"}
+		}
+		p, name, err := policyAndName(ctx, tx, by.TenantID)
+		if err != nil {
+			return err
+		}
+		from = contact.Origin{TenantID: by.TenantID, About: by.TenantID, SMS: p.SMS, Locale: key.Locale, Test: true, By: by.Actor}
 		data = notify.Sample(key.Kind, name)
 		return branding.RecordTest(ctx, tx, by.TenantID, t, m.AccountID, by.Actor)
 	}); err != nil {
