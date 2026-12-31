@@ -8,7 +8,7 @@ Run it alone with the dev stack up:
 make test-isolation
 ```
 
-It also runs in every `make test-integration`, and in CI as its own step in the `test` job.
+It also runs in every `make test-integration`, and in CI as its own step in the `test (exit criteria)` job.
 
 ## The layers
 
