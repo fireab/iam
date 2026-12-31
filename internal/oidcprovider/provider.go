@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
@@ -235,6 +237,10 @@ type LoginRequest struct {
 	// HintSubject is the sub of the request's id_token_hint, if any: only
 	// that Account's session may answer it.
 	HintSubject string
+	// TenantID is the only Tenant the request can end in, that of a Tenant
+	// Client; else uuid.Nil. A tenant parameter does not count: a page that
+	// showed its Tenant would tell anyone which Tenants exist.
+	TenantID uuid.UUID
 }
 
 // PromptNone reports whether the request forbids any interaction.
@@ -251,8 +257,17 @@ func (p *Provider) LoginRequest(ctx context.Context, id string) (LoginRequest, e
 	if err = pendingOnly(ar, err); err != nil {
 		return LoginRequest{}, err
 	}
-	return LoginRequest{ID: ar.ID, ClientID: ar.ClientID, LoginHint: ar.LoginHint, UILocales: ar.UILocales,
-		Prompt: ar.Prompt, MaxAge: ar.MaxAge, HintSubject: ar.HintSubject}, nil
+	out := LoginRequest{ID: ar.ID, ClientID: ar.ClientID, LoginHint: ar.LoginHint, UILocales: ar.UILocales,
+		Prompt: ar.Prompt, MaxAge: ar.MaxAge, HintSubject: ar.HintSubject}
+	// Only the look of the page depends on it: completing the login checks
+	// the Client again.
+	c, err := p.storage.registry.Get(ctx, ar.ClientID)
+	if err != nil {
+		slog.WarnContext(ctx, "login request: the client's tenant", "client_id", ar.ClientID, "err", err)
+	} else if c.OwnerTenantID != nil {
+		out.TenantID = *c.OwnerTenantID
+	}
+	return out, nil
 }
 
 // LoginRequired ends a prompt=none request that no IAM Session can answer

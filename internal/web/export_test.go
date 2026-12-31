@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/fireab/iam/internal/branding"
 )
 
 // PlatformCSRF is APICSRF for the /platform endpoints and the console's session.
@@ -44,7 +46,13 @@ func MissingTenantConsoleTexts() []string {
 	add("claims.source.", "attribute", "profile", "roles", "permissions", "static")
 	add("error.", "not_found", "validation_failed", "invalid_request", "precondition_failed", "own_membership", "already_member", "onboarding_method_not_allowed",
 		"password_refused", "role_not_assignable", "resend_limit_reached", "invalid_state", "already_exists", "in_use", "not_owner", "claim_reserved", "policy_invalid",
-		"policy_looser", "policy_conflict", "url_not_allowed", "limit_reached", "keys")
+		"policy_looser", "policy_conflict", "url_not_allowed", "limit_reached", "keys", "logo", "template_invalid", "cannot_send", "rate_limited")
+	for _, k := range branding.TemplateKinds {
+		add("message.kind.", string(k))
+	}
+	add("message.channel.", "email", "sms")
+	add("message.locale.", locales...)
+	add("branding.", "primary_color", "accent_color")
 	for _, d := range faultDetails {
 		add("detail.", d.name)
 	}

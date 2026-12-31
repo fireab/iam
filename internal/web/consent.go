@@ -60,7 +60,7 @@ func (l *Login) consentPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t := translate(v.lc)
-	p := page{Title: t["consent_title"], T: t, AuthRequest: c.ID,
+	p := page{Title: t["consent_title"], T: t, Brand: l.brandOf(r.Context(), c.TenantID), AuthRequest: c.ID,
 		Intro: msg(v.lc, "login.consent.intro", map[string]string{"Client": c.Client, "Tenant": c.Tenant}),
 		CSRF:  l.csrfToken(l.csrfCookieValue(w, r), c.ID)}
 	for _, s := range c.Scopes {

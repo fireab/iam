@@ -951,6 +951,78 @@ func (e ReplaceTemplateParamsLocale) Valid() bool {
 	}
 }
 
+// Defines values for PreviewTemplateParamsChannel.
+const (
+	PreviewTemplateParamsChannelEmail PreviewTemplateParamsChannel = "email"
+	PreviewTemplateParamsChannelSms   PreviewTemplateParamsChannel = "sms"
+)
+
+// Valid indicates whether the value is a known member of the PreviewTemplateParamsChannel enum.
+func (e PreviewTemplateParamsChannel) Valid() bool {
+	switch e {
+	case PreviewTemplateParamsChannelEmail:
+		return true
+	case PreviewTemplateParamsChannelSms:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PreviewTemplateParamsLocale.
+const (
+	PreviewTemplateParamsLocaleAm PreviewTemplateParamsLocale = "am"
+	PreviewTemplateParamsLocaleEn PreviewTemplateParamsLocale = "en"
+)
+
+// Valid indicates whether the value is a known member of the PreviewTemplateParamsLocale enum.
+func (e PreviewTemplateParamsLocale) Valid() bool {
+	switch e {
+	case PreviewTemplateParamsLocaleAm:
+		return true
+	case PreviewTemplateParamsLocaleEn:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TestTemplateParamsChannel.
+const (
+	TestTemplateParamsChannelEmail TestTemplateParamsChannel = "email"
+	TestTemplateParamsChannelSms   TestTemplateParamsChannel = "sms"
+)
+
+// Valid indicates whether the value is a known member of the TestTemplateParamsChannel enum.
+func (e TestTemplateParamsChannel) Valid() bool {
+	switch e {
+	case TestTemplateParamsChannelEmail:
+		return true
+	case TestTemplateParamsChannelSms:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TestTemplateParamsLocale.
+const (
+	TestTemplateParamsLocaleAm TestTemplateParamsLocale = "am"
+	TestTemplateParamsLocaleEn TestTemplateParamsLocale = "en"
+)
+
+// Valid indicates whether the value is a known member of the TestTemplateParamsLocale enum.
+func (e TestTemplateParamsLocale) Valid() bool {
+	switch e {
+	case TestTemplateParamsLocaleAm:
+		return true
+	case TestTemplateParamsLocaleEn:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListWebhookDeliveriesParamsStatus.
 const (
 	ListWebhookDeliveriesParamsStatusDelivered ListWebhookDeliveriesParamsStatus = "delivered"
@@ -1281,6 +1353,8 @@ type Branding struct {
 
 // BrandingUpdate The whole branding. A member left out is cleared.
 type BrandingUpdate struct {
+	// AccentColor Of links. Its contrast with white must be at least 4.5:1. `primary_color` if it is left out.
+	AccentColor   *string `json:"accent_color,omitempty"`
 	DefaultLocale *string `json:"default_locale,omitempty"`
 
 	// DisplayName Shown instead of the Tenant's name.
@@ -1289,8 +1363,10 @@ type BrandingUpdate struct {
 	// LogoAssetId An uploaded image.
 	//
 	// Examples: ast_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c0c
-	LogoAssetId  *AssetId `json:"logo_asset_id,omitempty"`
-	PrimaryColor *string  `json:"primary_color,omitempty"`
+	LogoAssetId *AssetId `json:"logo_asset_id,omitempty"`
+
+	// PrimaryColor Of buttons. Its contrast with white must be at least 4.5:1.
+	PrimaryColor *string `json:"primary_color,omitempty"`
 }
 
 // ClaimMapping defines model for ClaimMapping.
@@ -2428,6 +2504,7 @@ type PolicyChange struct {
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `cannot_send` | A test message cannot be sent on this channel, or to this Tenant Admin |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
@@ -2712,6 +2789,21 @@ type TemplateChannel string
 
 // TemplateLocale defines model for Template.Locale.
 type TemplateLocale string
+
+// TemplatePreview A message as it would be sent.
+type TemplatePreview struct {
+	// Body The text, filled in.
+	Body string `json:"body"`
+
+	// Subject For `email` only.
+	Subject nullable.Nullable[string] `json:"subject"`
+}
+
+// TemplateTest defines model for TemplateTest.
+type TemplateTest struct {
+	// MemberId The Tenant Admin to send it to.
+	MemberId string `json:"member_id"`
+}
 
 // TemplateUpdate defines model for TemplateUpdate.
 type TemplateUpdate struct {
@@ -3254,6 +3346,7 @@ type WebhookIdPath = WebhookId
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `cannot_send` | A test message cannot be sent on this channel, or to this Tenant Admin |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
@@ -3304,6 +3397,7 @@ type BadRequest = Problem
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `cannot_send` | A test message cannot be sent on this channel, or to this Tenant Admin |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
@@ -3354,6 +3448,7 @@ type Busy = Problem
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `cannot_send` | A test message cannot be sent on this channel, or to this Tenant Admin |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
@@ -3404,6 +3499,7 @@ type Conflict = Problem
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `cannot_send` | A test message cannot be sent on this channel, or to this Tenant Admin |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
@@ -3454,6 +3550,7 @@ type Forbidden = Problem
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `cannot_send` | A test message cannot be sent on this channel, or to this Tenant Admin |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
@@ -3504,6 +3601,7 @@ type InternalError = Problem
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `cannot_send` | A test message cannot be sent on this channel, or to this Tenant Admin |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
@@ -3554,6 +3652,7 @@ type NotFound = Problem
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `cannot_send` | A test message cannot be sent on this channel, or to this Tenant Admin |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
@@ -3604,6 +3703,7 @@ type PayloadTooLarge = Problem
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `cannot_send` | A test message cannot be sent on this channel, or to this Tenant Admin |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
@@ -3654,6 +3754,7 @@ type PreconditionFailed = Problem
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `cannot_send` | A test message cannot be sent on this channel, or to this Tenant Admin |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
@@ -3704,6 +3805,7 @@ type TooManyRequests = Problem
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `cannot_send` | A test message cannot be sent on this channel, or to this Tenant Admin |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
@@ -3754,6 +3856,7 @@ type Unauthorized = Problem
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `cannot_send` | A test message cannot be sent on this channel, or to this Tenant Admin |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
@@ -3804,6 +3907,7 @@ type UnprocessableContent = Problem
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+// | 409 | `cannot_send` | A test message cannot be sent on this channel, or to this Tenant Admin |
 // | 409 | `idempotency_in_progress` | The first request with this key is still running |
 // | 409 | `already_exists` | The name is taken |
 // | 409 | `already_member` | The person already has a Membership in the Tenant |
@@ -4957,6 +5061,52 @@ type ReplaceTemplateParamsChannel string
 // ReplaceTemplateParamsLocale defines parameters for ReplaceTemplate.
 type ReplaceTemplateParamsLocale string
 
+// PreviewTemplateParams defines parameters for PreviewTemplate.
+type PreviewTemplateParams struct {
+	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
+	// again when it retries. The same key with the same request answers the first
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
+	//
+	// - Missing: `400 idempotency_key_missing`.
+	// - The first request is still running: `409 idempotency_in_progress`.
+	// - Used before with another request: `422 idempotency_key_reused`.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// PreviewTemplateParamsChannel defines parameters for PreviewTemplate.
+type PreviewTemplateParamsChannel string
+
+// PreviewTemplateParamsLocale defines parameters for PreviewTemplate.
+type PreviewTemplateParamsLocale string
+
+// TestTemplateParams defines parameters for TestTemplate.
+type TestTemplateParams struct {
+	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
+	// again when it retries. The same key with the same request answers the first
+	// response again without doing anything twice. The one exception: if the IAM
+	// crashes between making a change and storing its answer, a retry more than a
+	// minute later runs again, so check the resource after a lost answer that a
+	// retry did not return. It belongs to the caller and is
+	// kept for 24 hours. An answer that shows a secret once is kept encrypted, so
+	// a retry gets it too.
+	//
+	// - Missing: `400 idempotency_key_missing`.
+	// - The first request is still running: `409 idempotency_in_progress`.
+	// - Used before with another request: `422 idempotency_key_reused`.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// TestTemplateParamsChannel defines parameters for TestTemplate.
+type TestTemplateParamsChannel string
+
+// TestTemplateParamsLocale defines parameters for TestTemplate.
+type TestTemplateParamsLocale string
+
 // CreateUserParams defines parameters for CreateUser.
 type CreateUserParams struct {
 	// IdempotencyKey A value the caller makes once per intended change, such as a UUID, and sends
@@ -5169,6 +5319,12 @@ type ReplaceTenantPolicyJSONRequestBody = TenantPolicyDocument
 
 // ReplaceTemplateJSONRequestBody defines body for ReplaceTemplate for application/json ContentType.
 type ReplaceTemplateJSONRequestBody = TemplateUpdate
+
+// PreviewTemplateJSONRequestBody defines body for PreviewTemplate for application/json ContentType.
+type PreviewTemplateJSONRequestBody = TemplateUpdate
+
+// TestTemplateJSONRequestBody defines body for TestTemplate for application/json ContentType.
+type TestTemplateJSONRequestBody = TemplateTest
 
 // CreateUserJSONRequestBody defines body for CreateUser for application/json ContentType.
 type CreateUserJSONRequestBody = UserCreate
@@ -5582,6 +5738,12 @@ type ServerInterface interface {
 	// ReplaceTemplate Replace a message template
 	// (PUT /api/v1/templates/{kind}/{channel}/{locale})
 	ReplaceTemplate(w http.ResponseWriter, r *http.Request, kind TemplateKind, channel ReplaceTemplateParamsChannel, locale ReplaceTemplateParamsLocale, params ReplaceTemplateParams)
+	// PreviewTemplate Preview a message template
+	// (POST /api/v1/templates/{kind}/{channel}/{locale}/preview)
+	PreviewTemplate(w http.ResponseWriter, r *http.Request, kind TemplateKind, channel PreviewTemplateParamsChannel, locale PreviewTemplateParamsLocale, params PreviewTemplateParams)
+	// TestTemplate Send a test message
+	// (POST /api/v1/templates/{kind}/{channel}/{locale}/test)
+	TestTemplate(w http.ResponseWriter, r *http.Request, kind TemplateKind, channel TestTemplateParamsChannel, locale TestTemplateParamsLocale, params TestTemplateParams)
 	// CreateUser Create or invite a Member
 	// (POST /api/v1/users)
 	CreateUser(w http.ResponseWriter, r *http.Request, params CreateUserParams)
@@ -6223,6 +6385,18 @@ func (_ Unimplemented) GetTemplate(w http.ResponseWriter, r *http.Request, kind 
 // ReplaceTemplate Replace a message template
 // (PUT /api/v1/templates/{kind}/{channel}/{locale})
 func (_ Unimplemented) ReplaceTemplate(w http.ResponseWriter, r *http.Request, kind TemplateKind, channel ReplaceTemplateParamsChannel, locale ReplaceTemplateParamsLocale, params ReplaceTemplateParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PreviewTemplate Preview a message template
+// (POST /api/v1/templates/{kind}/{channel}/{locale}/preview)
+func (_ Unimplemented) PreviewTemplate(w http.ResponseWriter, r *http.Request, kind TemplateKind, channel PreviewTemplateParamsChannel, locale PreviewTemplateParamsLocale, params PreviewTemplateParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// TestTemplate Send a test message
+// (POST /api/v1/templates/{kind}/{channel}/{locale}/test)
+func (_ Unimplemented) TestTemplate(w http.ResponseWriter, r *http.Request, kind TemplateKind, channel TestTemplateParamsChannel, locale TestTemplateParamsLocale, params TestTemplateParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -11405,6 +11579,150 @@ func (siw *ServerInterfaceWrapper) ReplaceTemplate(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// PreviewTemplate operation middleware
+func (siw *ServerInterfaceWrapper) PreviewTemplate(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "kind" -------------
+	var kind TemplateKind
+
+	err = runtime.BindStyledParameterWithOptions("simple", "kind", chi.URLParam(r, "kind"), &kind, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "channel" -------------
+	var channel PreviewTemplateParamsChannel
+
+	err = runtime.BindStyledParameterWithOptions("simple", "channel", chi.URLParam(r, "channel"), &channel, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "channel", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "locale" -------------
+	var locale PreviewTemplateParamsLocale
+
+	err = runtime.BindStyledParameterWithOptions("simple", "locale", chi.URLParam(r, "locale"), &locale, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "locale", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PreviewTemplateParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PreviewTemplate(w, r, kind, channel, locale, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// TestTemplate operation middleware
+func (siw *ServerInterfaceWrapper) TestTemplate(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "kind" -------------
+	var kind TemplateKind
+
+	err = runtime.BindStyledParameterWithOptions("simple", "kind", chi.URLParam(r, "kind"), &kind, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "channel" -------------
+	var channel TestTemplateParamsChannel
+
+	err = runtime.BindStyledParameterWithOptions("simple", "channel", chi.URLParam(r, "channel"), &channel, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "channel", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "locale" -------------
+	var locale TestTemplateParamsLocale
+
+	err = runtime.BindStyledParameterWithOptions("simple", "locale", chi.URLParam(r, "locale"), &locale, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "locale", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params TestTemplateParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TestTemplate(w, r, kind, channel, locale, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // CreateUser operation middleware
 func (siw *ServerInterfaceWrapper) CreateUser(w http.ResponseWriter, r *http.Request) {
 
@@ -12242,6 +12560,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Put(options.BaseURL+"/api/v1/templates/{kind}/{channel}/{locale}", wrapper.ReplaceTemplate)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/templates/{kind}/{channel}/{locale}/preview", wrapper.PreviewTemplate)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/templates/{kind}/{channel}/{locale}/test", wrapper.TestTemplate)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/v1/users", wrapper.CreateUser)
@@ -28962,6 +29286,376 @@ func (response ReplaceTemplate500ApplicationProblemPlusJSONResponse) VisitReplac
 	return err
 }
 
+type PreviewTemplateRequestObject struct {
+	Kind    TemplateKind                 `json:"kind"`
+	Channel PreviewTemplateParamsChannel `json:"channel"`
+	Locale  PreviewTemplateParamsLocale  `json:"locale"`
+	Params  PreviewTemplateParams
+	Body    *PreviewTemplateJSONRequestBody
+}
+
+type PreviewTemplateResponseObject interface {
+	VisitPreviewTemplateResponse(w http.ResponseWriter) error
+}
+
+type PreviewTemplate200JSONResponse TemplatePreview
+
+func (response PreviewTemplate200JSONResponse) VisitPreviewTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewTemplate400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewTemplate400ApplicationProblemPlusJSONResponse) VisitPreviewTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewTemplate401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewTemplate401ApplicationProblemPlusJSONResponse) VisitPreviewTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.WWWAuthenticate != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "WWW-Authenticate", *response.Headers.WWWAuthenticate, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header WWW-Authenticate: %w", err)
+			}
+			w.Header().Set("WWW-Authenticate", v)
+		}
+	}
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewTemplate403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewTemplate403ApplicationProblemPlusJSONResponse) VisitPreviewTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewTemplate404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewTemplate404ApplicationProblemPlusJSONResponse) VisitPreviewTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewTemplate409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewTemplate409ApplicationProblemPlusJSONResponse) VisitPreviewTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewTemplate415ApplicationProblemPlusJSONResponse struct {
+	UnsupportedMediaTypeApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewTemplate415ApplicationProblemPlusJSONResponse) VisitPreviewTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnsupportedMediaTypeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewTemplate422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableContentApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewTemplate422ApplicationProblemPlusJSONResponse) VisitPreviewTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnprocessableContentApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewTemplate429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewTemplate429ApplicationProblemPlusJSONResponse) VisitPreviewTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", *response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Retry-After: %w", err)
+			}
+			w.Header().Set("Retry-After", v)
+		}
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewTemplate500ApplicationProblemPlusJSONResponse struct {
+	InternalErrorApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewTemplate500ApplicationProblemPlusJSONResponse) VisitPreviewTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalErrorApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestTemplateRequestObject struct {
+	Kind    TemplateKind              `json:"kind"`
+	Channel TestTemplateParamsChannel `json:"channel"`
+	Locale  TestTemplateParamsLocale  `json:"locale"`
+	Params  TestTemplateParams
+	Body    *TestTemplateJSONRequestBody
+}
+
+type TestTemplateResponseObject interface {
+	VisitTestTemplateResponse(w http.ResponseWriter) error
+}
+
+type TestTemplate204Response struct {
+}
+
+func (response TestTemplate204Response) VisitTestTemplateResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type TestTemplate400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response TestTemplate400ApplicationProblemPlusJSONResponse) VisitTestTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestTemplate401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response TestTemplate401ApplicationProblemPlusJSONResponse) VisitTestTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.WWWAuthenticate != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "WWW-Authenticate", *response.Headers.WWWAuthenticate, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header WWW-Authenticate: %w", err)
+			}
+			w.Header().Set("WWW-Authenticate", v)
+		}
+	}
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestTemplate403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response TestTemplate403ApplicationProblemPlusJSONResponse) VisitTestTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestTemplate404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response TestTemplate404ApplicationProblemPlusJSONResponse) VisitTestTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestTemplate409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response TestTemplate409ApplicationProblemPlusJSONResponse) VisitTestTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestTemplate415ApplicationProblemPlusJSONResponse struct {
+	UnsupportedMediaTypeApplicationProblemPlusJSONResponse
+}
+
+func (response TestTemplate415ApplicationProblemPlusJSONResponse) VisitTestTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnsupportedMediaTypeApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(415)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestTemplate422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableContentApplicationProblemPlusJSONResponse
+}
+
+func (response TestTemplate422ApplicationProblemPlusJSONResponse) VisitTestTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnprocessableContentApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestTemplate429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response TestTemplate429ApplicationProblemPlusJSONResponse) VisitTestTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", *response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Retry-After: %w", err)
+			}
+			w.Header().Set("Retry-After", v)
+		}
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestTemplate500ApplicationProblemPlusJSONResponse struct {
+	InternalErrorApplicationProblemPlusJSONResponse
+}
+
+func (response TestTemplate500ApplicationProblemPlusJSONResponse) VisitTestTemplateResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalErrorApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateUserRequestObject struct {
 	Params CreateUserParams
 	Body   *CreateUserJSONRequestBody
@@ -30761,6 +31455,12 @@ type StrictServerInterface interface {
 	// ReplaceTemplate Replace a message template
 	// (PUT /api/v1/templates/{kind}/{channel}/{locale})
 	ReplaceTemplate(ctx context.Context, request ReplaceTemplateRequestObject) (ReplaceTemplateResponseObject, error)
+	// PreviewTemplate Preview a message template
+	// (POST /api/v1/templates/{kind}/{channel}/{locale}/preview)
+	PreviewTemplate(ctx context.Context, request PreviewTemplateRequestObject) (PreviewTemplateResponseObject, error)
+	// TestTemplate Send a test message
+	// (POST /api/v1/templates/{kind}/{channel}/{locale}/test)
+	TestTemplate(ctx context.Context, request TestTemplateRequestObject) (TestTemplateResponseObject, error)
 	// CreateUser Create or invite a Member
 	// (POST /api/v1/users)
 	CreateUser(ctx context.Context, request CreateUserRequestObject) (CreateUserResponseObject, error)
@@ -33741,6 +34441,78 @@ func (sh *strictHandler) ReplaceTemplate(w http.ResponseWriter, r *http.Request,
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ReplaceTemplateResponseObject); ok {
 		if err := validResponse.VisitReplaceTemplateResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PreviewTemplate operation middleware
+func (sh *strictHandler) PreviewTemplate(w http.ResponseWriter, r *http.Request, kind TemplateKind, channel PreviewTemplateParamsChannel, locale PreviewTemplateParamsLocale, params PreviewTemplateParams) {
+	var request PreviewTemplateRequestObject
+
+	request.Kind = kind
+	request.Channel = channel
+	request.Locale = locale
+	request.Params = params
+
+	var body PreviewTemplateJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PreviewTemplate(ctx, request.(PreviewTemplateRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PreviewTemplate")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PreviewTemplateResponseObject); ok {
+		if err := validResponse.VisitPreviewTemplateResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// TestTemplate operation middleware
+func (sh *strictHandler) TestTemplate(w http.ResponseWriter, r *http.Request, kind TemplateKind, channel TestTemplateParamsChannel, locale TestTemplateParamsLocale, params TestTemplateParams) {
+	var request TestTemplateRequestObject
+
+	request.Kind = kind
+	request.Channel = channel
+	request.Locale = locale
+	request.Params = params
+
+	var body TestTemplateJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.TestTemplate(ctx, request.(TestTemplateRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "TestTemplate")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(TestTemplateResponseObject); ok {
+		if err := validResponse.VisitTestTemplateResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -1,0 +1,32 @@
+{{define "content"}}
+<p>{{.M "console.branding.intro"}}</p>
+<section>
+<h2>{{.M "console.branding.look"}}</h2>
+{{if .Data.Logo}}<p><img class="logo" src="{{.Data.Logo}}" alt="{{.M "console.branding.logo"}}"></p>{{end}}
+{{if .Locked}}{{template "locked" .}}{{end}}
+<form method="post" action="{{.URL "branding"}}" enctype="multipart/form-data">{{template "form" args . "branding"}}{{template "etag" (.Val "branding" "etag" .Data.Etag)}}
+{{if .Locked}}<fieldset disabled>{{end}}
+  <label for="display_name">{{.M "console.branding.name"}}</label>
+  <input id="display_name" name="display_name" type="text" maxlength="100" value="{{.Val "branding" "display_name" .Data.Name}}" placeholder="{{.Tenant.Name}}">
+  <label for="logo">{{.M "console.branding.logo"}}</label>
+  <input id="logo" name="logo" type="file" accept="image/png,image/jpeg">
+  <p class="hint">{{.M "console.branding.logo_hint"}}</p>
+  {{if .Data.Logo}}<label class="check"><input type="checkbox" name="remove_logo" value="1"> {{.M "console.branding.remove_logo"}}</label>{{end}}
+  {{template "color" args . "primary_color" .Data.Primary}}
+  {{template "color" args . "accent_color" .Data.Accent}}
+  <p class="hint">{{.M "console.branding.color_hint"}}</p>
+{{if .Locked}}</fieldset>{{else}}<button type="submit">{{.M "account.save"}}</button>{{end}}
+</form>
+</section>
+<section>
+<h2>{{.M "console.branding.messages"}}</h2>
+<p>{{.M "console.branding.messages_intro"}}</p>
+<table>
+<thead><tr><th scope="col">{{.M "console.branding.message"}}</th>{{range .Data.Channels}}<th scope="col">{{$.M (print "console.message.channel." .)}}</th>{{end}}</tr></thead>
+<tbody>
+{{range .Data.Kinds}}{{$kind := print .}}<tr><td>{{$.M (print "console.message.kind." $kind)}}</td>{{range $.Data.Channels}}{{$channel := print .}}<td>{{range $i, $l := $.Data.Locales}}{{if $i}} · {{end}}<a href="{{$.URL "branding" "messages" $kind $channel $l}}">{{$.M (print "console.message.locale." $l)}}</a>{{end}}</td>{{end}}</tr>
+{{end}}</tbody></table>
+</section>
+{{end}}
+{{define "color"}}{{$p := index . 0}}{{$f := index . 1}}{{$now := index . 2}}<label for="{{$f}}">{{$p.M (print "console.branding." $f)}}{{if $now}} <svg class="swatch" viewBox="0 0 10 10" aria-hidden="true"><rect width="10" height="10" fill="{{$now}}"/></svg>{{end}}</label>
+  <input id="{{$f}}" name="{{$f}}" type="text" value="{{$p.Val "branding" $f $now}}" placeholder="#1F6FEB" maxlength="7" spellcheck="false">{{end}}

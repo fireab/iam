@@ -31,6 +31,9 @@ func newBundle() (*i18n.Bundle, error) {
 	return b, nil
 }
 
+// locales are the languages of the pages and the messages.
+var locales = []string{"en", "am"}
+
 // localizer picks the language: the Client's ui_locales first, then the
 // browser's Accept-Language, then English. The Account's own locale is not
 // used on the sign-in pages: before the password is checked, switching

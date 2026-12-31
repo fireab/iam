@@ -209,7 +209,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		MinPassword: resets.AccountMinLength, PhoneRegion: "ET", Admins: admins,
 	})
 	people := onboarding.New(d.Pool, passwords, codes.Sends)
-	operations := &httpapi.Server{Onboarding: people, Pool: d.Pool, Webhooks: webhooks.New(keyring, true), Account: accounts, Admin: admins}
+	operations := &httpapi.Server{Onboarding: people, Pool: d.Pool, Webhooks: webhooks.New(keyring, true), Account: accounts, Admin: admins, Contact: codes}
 	login, err := web.NewLogin(web.LoginConfig{
 		Requests: provider, Pool: d.Pool, Passwords: passwords, Recovery: resets, Sessions: sessions,
 		MFA: factors, Passkeys: passkeys, Invitations: people, Accounts: accounts, Admin: admins, API: operations,

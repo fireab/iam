@@ -3287,6 +3287,138 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/v1/templates/{kind}/{channel}/{locale}/preview:
+    post:
+      tags: [Branding]
+      operationId: previewTemplate
+      summary: Preview a message template
+      description: |
+        Fills the text in the body in with made-up data and the Tenant's shown
+        name. Nothing is saved or sent.
+
+        `tenant_id` comes from the token only. Nothing of another Tenant is read or
+        changed.
+
+        Errors of its own:
+
+        - `422 template_invalid`: as for saving it.
+      x-status: implemented
+      x-ticket: 123ru7v3chf
+      security:
+        - managementToken: ['branding:manage']
+      parameters:
+        - $ref: '#/components/parameters/TemplateKind'
+        - $ref: '#/components/parameters/TemplateChannel'
+        - $ref: '#/components/parameters/TemplateLocale'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TemplateUpdate'
+            examples:
+              example:
+                $ref: '#/components/examples/TemplateUpdate'
+      responses:
+        '200':
+          description: Filled in.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TemplatePreview'
+              examples:
+                example:
+                  $ref: '#/components/examples/TemplatePreview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/templates/{kind}/{channel}/{locale}/test:
+    post:
+      tags: [Branding]
+      operationId: testTemplate
+      summary: Send a test message
+      description: |
+        Sends the saved text, or the platform's if the Tenant has none of its own,
+        filled in with made-up data, to a Tenant Admin. It starts with `[Test]`. An SMS
+        counts in the Tenant's daily budget.
+
+        `tenant_id` comes from the token only. A Member of another Tenant is refused like
+        one that does not exist.
+
+        Errors of its own:
+
+        - `409 cannot_send`: the IAM does not send on this channel, the Tenant Admin has no address for it, or the Tenant Policy (`sms`) does not allow it.
+        - `422 validation_failed`: `member_id` is not an active Tenant Admin of the Tenant.
+        - `429 rate_limited`: too many test messages to this Tenant Admin.
+      x-status: implemented
+      x-ticket: 123ru7v3chf
+      security:
+        - managementToken: ['branding:manage']
+      parameters:
+        - $ref: '#/components/parameters/TemplateKind'
+        - $ref: '#/components/parameters/TemplateChannel'
+        - $ref: '#/components/parameters/TemplateLocale'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TemplateTest'
+            examples:
+              example:
+                $ref: '#/components/examples/TemplateTest'
+      responses:
+        '204':
+          description: Sent.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /api/v1/platform/tenants:
     get:
       tags: ['Platform: Tenants']
@@ -6490,7 +6622,7 @@ components:
       name: kind
       in: path
       required: true
-      description: 'The message: `code`, `reset`, `invitation` or `notice.<security notice>`.'
+      description: 'A message about one Tenant: `code`, `invitation`, or `notice.` with `membership.assigned`, `membership.suspended`, `membership.removed`, `tenant_access_revoked`, `tenant_admin_granted` or `tenant_admin_revoked`. The platform words all others.'
       schema:
         type: string
         pattern: ^[a-z][a-z0-9_.]{0,63}$
@@ -7035,6 +7167,7 @@ components:
         | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
         | 403 | `not_owner` | The Platform defines this, not the Tenant |
         | 404 | `not_found` | No such resource, or it belongs to another Tenant |
+        | 409 | `cannot_send` | A test message cannot be sent on this channel, or to this Tenant Admin |
         | 409 | `idempotency_in_progress` | The first request with this key is still running |
         | 409 | `already_exists` | The name is taken |
         | 409 | `already_member` | The person already has a Membership in the Tenant |
@@ -7587,6 +7720,9 @@ components:
               type: string
               pattern: ^ast_[A-Za-z0-9_-]{1,60}$
             primary_color:
+              type: string
+              pattern: ^#[0-9A-Fa-f]{6}$
+            accent_color:
               type: string
               pattern: ^#[0-9A-Fa-f]{6}$
             default_locale:
@@ -8661,6 +8797,11 @@ components:
         primary_color:
           type: string
           pattern: ^#[0-9A-Fa-f]{6}$
+          description: Of buttons. Its contrast with white must be at least 4.5:1.
+        accent_color:
+          type: string
+          pattern: ^#[0-9A-Fa-f]{6}$
+          description: Of links. Its contrast with white must be at least 4.5:1. `primary_color` if it is left out.
         default_locale:
           type: string
           pattern: ^[a-z]{2,3}(-[A-Z]{2})?$
@@ -8707,6 +8848,26 @@ components:
             Plain text. Only `{{.Name}}` placeholders the kind of message has; a message
             with a code must have `{{.Code}}` and an Invitation `{{.URL}}`. At most 320
             characters for `sms`, with the placeholders filled in.
+    TemplatePreview:
+      type: object
+      description: A message as it would be sent.
+      required: [subject, body]
+      properties:
+        subject:
+          type: [string, 'null']
+          description: For `email` only.
+        body:
+          type: string
+          description: The text, filled in.
+    TemplateTest:
+      type: object
+      required: [member_id]
+      additionalProperties: false
+      properties:
+        member_id:
+          type: string
+          pattern: ^mem_[0-9a-f-]{36}$
+          description: The Tenant Admin to send it to.
     Template:
       type: object
       description: The text of one message.
@@ -9925,6 +10086,7 @@ components:
         display_name: Acme
         logo_asset_id: ast_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c0c
         primary_color: '#0A7D32'
+        accent_color: '#1F5FA8'
         default_locale: am
     Branding:
       value:
@@ -9932,6 +10094,7 @@ components:
           display_name: Acme
           logo_asset_id: ast_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c0c
           primary_color: '#0A7D32'
+          accent_color: '#1F5FA8'
           default_locale: am
         etag: '"7"'
     Asset:
@@ -9944,6 +10107,13 @@ components:
       value:
         subject: Your code
         body: Your code is {{.Code}}.
+    TemplatePreview:
+      value:
+        subject: Your code
+        body: Your code is 123456.
+    TemplateTest:
+      value:
+        member_id: mem_0192f0c1-7a3e-7c5b-9d42-5f1e8a6b3c0c
     Template:
       value:
         kind: code

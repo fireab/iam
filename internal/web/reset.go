@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/nicksnyder/go-i18n/v2/i18n"
 
 	"github.com/fireab/iam/internal/audit"
@@ -29,12 +30,13 @@ const (
 
 // resetView is one reset page being shown.
 type resetView struct {
-	w    http.ResponseWriter
-	r    *http.Request
-	id   string // the sign-in request, if any
-	live bool   // it can still be continued
-	hint string // its login_hint
-	lc   *i18n.Localizer
+	w      http.ResponseWriter
+	r      *http.Request
+	id     string    // the sign-in request, if any
+	live   bool      // it can still be continued
+	hint   string    // its login_hint
+	tenant uuid.UUID // its Tenant, if that is certain
+	lc     *i18n.Localizer
 }
 
 // resetView loads the sign-in request id if there is one.
@@ -50,7 +52,7 @@ func (l *Login) resetView(w http.ResponseWriter, r *http.Request, id string) (re
 	ar, err := l.cfg.Requests.LoginRequest(r.Context(), id)
 	switch {
 	case err == nil:
-		v.live, v.hint, v.lc = true, ar.LoginHint, l.localizer(r, ar.UILocales)
+		v.live, v.hint, v.tenant, v.lc = true, ar.LoginHint, ar.TenantID, l.localizer(r, ar.UILocales)
 	case !errors.Is(err, oidcprovider.ErrLoginRequestNotFound):
 		l.serverError(w, r, v.lc, "load sign-in request", err)
 		return v, false
@@ -74,7 +76,7 @@ func (v resetView) actor() audit.Actor {
 // "done"), with an error message (errID) after a failed attempt.
 func (l *Login) showReset(v resetView, step, errID string, fill func(*page)) {
 	t := translate(v.lc)
-	p := page{Title: t["reset_title"], T: t, AuthRequest: v.id, Step: step,
+	p := page{Title: t["reset_title"], T: t, Brand: l.brandOf(v.r.Context(), v.tenant), AuthRequest: v.id, Step: step,
 		CSRF: l.csrfToken(l.csrfCookieValue(v.w, v.r), v.id)}
 	if v.live {
 		p.ContinueURL = LoginPath + "?authRequest=" + url.QueryEscape(v.id)

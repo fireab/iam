@@ -132,7 +132,7 @@ func (l *Login) stepUpSendCode(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	err := l.cfg.Contact.Send(ctx, to, contact.Origin{
-		TenantID: v.st.TenantID, SMS: v.st.SMS, Locale: msg(v.lc, "lang", nil),
+		TenantID: v.st.TenantID, About: v.st.TenantID, SMS: v.st.SMS, Locale: msg(v.lc, "lang", nil),
 		RemoteIP: ratelimit.PeerIP(r), By: v.actor(),
 	})
 	var limited *contact.LimitedError

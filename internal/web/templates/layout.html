@@ -6,11 +6,13 @@
 <meta name="referrer" content="same-origin">
 <title>{{.Title}}</title>
 <link rel="stylesheet" href="/login/static/login.css">
-{{if .Passkey}}<script src="/login/static/passkey.js" defer></script>
+{{if .Brand}}{{if .Brand.Style}}<link rel="stylesheet" href="{{.Brand.Style}}">
+{{end}}{{end}}{{if .Passkey}}<script src="/login/static/passkey.js" defer></script>
 {{end}}</head>
 <body>
 <main class="card">
-{{template "content" .}}
+{{with .Brand}}<p class="brand">{{if .Logo}}<img class="logo" src="{{.Logo}}" alt="">{{end}}<span>{{.Name}}</span></p>
+{{end}}{{template "content" .}}
 </main>
 </body>
 </html>{{end}}

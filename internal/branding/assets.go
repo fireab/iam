@@ -35,6 +35,9 @@ var (
 	ErrTooManyPixels = fmt.Errorf("branding: the image is wider or higher than %d pixels", MaxSide)
 )
 
+// ErrAssetNotFound means that the Tenant has no such image.
+var ErrAssetNotFound = errors.New("branding: no such image")
+
 const assetPrefix = "ast_"
 
 // Asset is an uploaded image.
@@ -126,11 +129,32 @@ func Upload(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, contentType stri
 	return a, nil
 }
 
-// AssetExists reports whether ref (ast_...) is an image of the Tenant.
-func AssetExists(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, ref string) (bool, error) {
+func parseRef(ref string) (uuid.UUID, bool) {
 	raw, ok := strings.CutPrefix(ref, assetPrefix)
 	id, err := uuid.Parse(raw)
-	if !ok || err != nil || id.String() != raw {
+	return id, ok && err == nil && id.String() == raw
+}
+
+// Image returns the image ref (ast_...) of the Tenant, or ErrAssetNotFound.
+func Image(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, ref string) (contentType string, raw []byte, err error) {
+	id, ok := parseRef(ref)
+	if !ok {
+		return "", nil, ErrAssetNotFound
+	}
+	a, err := dbgen.New(tx).GetAsset(ctx, dbgen.GetAssetParams{ID: id, TenantID: tenantID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, ErrAssetNotFound
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("branding: get asset: %w", err)
+	}
+	return a.ContentType, a.Bytes, nil
+}
+
+// AssetExists reports whether ref (ast_...) is an image of the Tenant.
+func AssetExists(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, ref string) (bool, error) {
+	id, ok := parseRef(ref)
+	if !ok {
 		return false, nil
 	}
 	found, err := dbgen.New(tx).AssetExists(ctx, dbgen.AssetExistsParams{ID: id, TenantID: tenantID})

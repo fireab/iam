@@ -416,6 +416,9 @@ func TestPortalDeleteAndKeep(t *testing.T) {
 
 	id := b.start(t, nil)
 	page = b.submitPassword(t, id, b.toPassword(t, id, userEmail), userEmail, userPassword)
+	if !strings.Contains(page.body, `<p class="brand"><span>Login</span>`) {
+		t.Errorf("in a Tenant Client's sign-in the page has no branding:\n%s", page.body)
+	}
 	client := url.Values{"csrf": {csrfOf(t, page.body)}, "ticket": {match(t, ticket, page.body)}, "authRequest": {id}}
 	b.goes(t, b.do(t, "POST", "/account/keep", client, nil), "/login?authRequest="+url.QueryEscape(id), `name="identifier"`)
 	if e.auditedOwn(t, "account.deletion_cancelled") != 1 {

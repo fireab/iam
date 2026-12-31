@@ -693,7 +693,7 @@ CREATE TABLE assets (                    -- tenant logos: 00031, internal/brandi
   content_type text NOT NULL CHECK (content_type IN ('image/png','image/jpeg')),
   bytes       bytea NOT NULL,           -- 1–262144 (CHECK), re-encoded server-side (no SVG)
   created_at  timestamptz NOT NULL DEFAULT now()
-);
+);                                       -- served to anyone who has both IDs: the login pages show them (docs/08 §4)
 
 CREATE TABLE idempotency_keys (           -- docs/07 §1
   caller       text NOT NULL,             -- client:<uuid> (later: account:<uuid>, consoles and /me)

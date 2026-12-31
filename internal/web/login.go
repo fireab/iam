@@ -238,6 +238,8 @@ func (l *Login) Handler() http.Handler {
 	if l.cfg.Admin != nil {
 		l.consoleRoutes(mux)
 	}
+	mux.HandleFunc("GET "+logoPrefix+"{tenant}/{asset}", l.logo)
+	mux.HandleFunc("GET "+stylePrefix+"{file}", l.brandStyle)
 	mux.Handle("GET "+staticPrefix, l.static)
 	return mux
 }
@@ -245,6 +247,7 @@ func (l *Login) Handler() http.Handler {
 // page is the data of a page template.
 type page struct {
 	Title       string
+	Brand       *brand // of the Tenant, once that is certain
 	T           map[string]string
 	AuthRequest string
 	CSRF        string
@@ -373,7 +376,7 @@ func (l *Login) identifierPage(w http.ResponseWriter, r *http.Request) {
 
 func (l *Login) identifierForm(v view, typed, errID string) {
 	t := translate(v.lc)
-	p := page{Title: t["title"], T: t, AuthRequest: v.ar.ID, Email: typed,
+	p := page{Title: t["title"], T: t, Brand: l.brandOf(v.r.Context(), v.ar.TenantID), AuthRequest: v.ar.ID, Email: typed,
 		Passkey: &passkeyForm{Action: passkeyLoginPath, Options: passkeyLoginOptionsPath, Button: t["passkey_login"]},
 		CSRF:    l.csrfToken(l.csrfCookieValue(v.w, v.r), v.ar.ID)}
 	status := http.StatusOK
@@ -401,7 +404,7 @@ func (l *Login) identifierSubmit(w http.ResponseWriter, r *http.Request) {
 
 func (l *Login) passwordForm(v view, identifier, errID string) {
 	t := translate(v.lc)
-	p := page{Title: t["title"], T: t, AuthRequest: v.ar.ID, Email: identifier,
+	p := page{Title: t["title"], T: t, Brand: l.brandOf(v.r.Context(), v.ar.TenantID), AuthRequest: v.ar.ID, Email: identifier,
 		SigningInAs: msg(v.lc, "login.signing_in_as", map[string]string{"Identifier": identifier}),
 		CSRF:        l.csrfToken(l.csrfCookieValue(v.w, v.r), v.ar.ID)}
 	p.CanReset = l.cfg.Recovery.Available()
@@ -484,7 +487,7 @@ func (l *Login) passwordSubmit(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case answered:
 	case c.deleting:
-		l.offerKeep(w, r, v.lc, c.account, v.ar.ID)
+		l.offerKeep(w, r, v.lc, c.account, v.ar.ID, l.brandOf(r.Context(), v.ar.TenantID))
 	case !c.ok:
 		l.passwordForm(v, c.value, "login.error.credentials")
 	default:

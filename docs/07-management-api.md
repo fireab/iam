@@ -48,8 +48,9 @@ The spec has the exact schemas, errors and examples; this page has the rules beh
 | `GET /platform-clients`, `PUT /platform-clients/{cli}/enablement` | `clients:manage` | Enable or disable a Platform Client for this Tenant |
 | `GET/POST/PATCH/DELETE /webhooks`, `POST /webhooks/{whk}/test`, `POST /webhooks/deliveries/{id}/replay` | `webhooks:manage` | Webhooks |
 | `GET /audit-events`, `GET /audit-events:export?format=csv|json` | `audit:read` | The Tenant's audit log (Q23) |
-| `GET/PUT /branding`, `POST /assets` | `branding:manage` | Logo, colours, name |
+| `GET/PUT /branding`, `POST /assets` | `branding:manage` | Logo, two colours, name |
 | `GET/PUT /templates/{kind}/{channel}/{locale}` | `branding:manage` | Email/SMS templates |
+| `POST /templates/{kind}/{channel}/{locale}/preview`, `/test` | `branding:manage` | Fill a text in with made-up data; send the saved one to a Tenant Admin |
 
 Members (built in 123ru7v3k7f):
 
@@ -66,8 +67,10 @@ Tenant configuration (built in 123ru7v3k7g):
 - **Clients.** `/clients/{cli}` itself is for the Tenant's own Clients; a Platform Client is `404` there. Its Claim Mapping, Client Policy, Roles and Permissions can be read, and the first two set, while the Tenant has it enabled. `type`, `auth_method`, `development` and `client_id` never change. `enabled: false` and DELETE revoke the Client's Grants. A deleted Client gets no back-channel logout, as nothing is left to say where to send it.
 - **No gain of rights.** `clients:manage` would otherwise be every scope: its holder could make a Service Client with more, or take one over. So a token cannot create a Service Client with a scope it lacks, or an Onboarding Method its own Client may not use, nor change the `service` settings or keys, or reset the secret, of one that has such. It can disable or delete it. The refusal is `403 insufficient_scope`.
 - **Deleting a Role or a Client** takes its Roles from every Member, whose versions grow. There is one event, `role.deleted` or `client.deleted`, not a `role.unassigned` for each Member. Deleting a Permission takes it from every Role, and removes the Claim Mappings that need it as a scope.
-- **Assets** are PNG or JPEG, at most 256 KB as sent and as stored, and at most 2048 pixels on each side. The IAM decodes the image and encodes it again, so metadata and anything hidden behind the image are gone. WebP is left out for now: Go's standard library cannot read it. Nothing serves an asset yet; the login page will (M6).
+- **Assets** are PNG or JPEG, at most 256 KB as sent and as stored, and at most 2048 pixels on each side. The IAM decodes the image and encodes it again, so metadata and anything hidden behind the image are gone. WebP is left out for now: Go's standard library cannot read it. The login pages show the logo ([08](08-security.md) §4).
 - **Message templates** are plain text with the placeholders of that message, and must have its code or link. A kind, channel or locale the IAM does not send is `404`.
+- **Which texts are used** (123ru7v3chf). A Tenant's own text replaces the platform's, for its channel and locale only, in messages about that Tenant: sign-in codes, Invitations, and the notices about a Membership or a Tenant Admin. Notices about the Account itself, or sent to Tenant Admins on the platform's behalf, keep the platform's words. So does every message about the Account whose SMS a Tenant only pays for, such as a password reset code. Their kinds are `404` here. `{{.Tenant}}` is the branding's display name, if there is one.
+- **Trying a text out.** A preview saves and sends nothing. A test goes only to an active Tenant Admin of the Tenant (`member_id`), so that it cannot be used to send messages to others. It starts with `[Test]`, holds made-up data, has a limit of its own, and an SMS counts in the Tenant's budget. It is audited as `template.tested` before it is sent.
 
 What can be changed with PATCH also has `GET .../{id}`, with its `ETag`. Besides the table: `POST /clients/{cli}:reset-secret` (new secret, shown once; the earlier one stops at once) and `GET /webhooks/{whk}/deliveries` (the delivery log, which gives the ID to replay).
 

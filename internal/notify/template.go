@@ -5,6 +5,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"text/template"
@@ -114,7 +115,7 @@ func (m Message) Validate(kind Kind, ch Channel) error {
 			return fmt.Errorf("%w: control characters are not allowed", ErrBadTemplate)
 		}
 	}
-	_, body, err := m.Render(sample(kind))
+	_, body, err := m.Render(Sample(kind, ""))
 	if err != nil {
 		return err
 	}
@@ -127,14 +128,28 @@ func (m Message) Validate(kind Kind, ch Channel) error {
 	return nil
 }
 
-func sample(kind Kind) any {
+// Placeholders are the names a text for kind can use, as {{.Name}}.
+func Placeholders(kind Kind) []string {
+	var out []string
+	for f := range reflect.TypeOf(Sample(kind, "")).Fields() {
+		out = append(out, f.Name)
+	}
+	return out
+}
+
+// Sample is made-up data to try a text for kind out with. tenant is the name
+// of the Tenant, or "" for a made-up one.
+func Sample(kind Kind, tenant string) any {
+	if tenant == "" {
+		tenant = "Example Farmers Union"
+	}
 	switch kind {
 	case KindCode, KindReset:
 		return CodeData{Code: "123456", Minutes: 10}
 	case KindInvitation:
-		return InvitationData{Tenant: "Example Farmers Union", URL: "https://iam.example.com/invite?token=" + strings.Repeat("x", 43), Expires: "2030-01-31 09:00 UTC"}
+		return InvitationData{Tenant: tenant, URL: "https://iam.example.com/invite?token=" + strings.Repeat("x", 43), Expires: "2030-01-31 09:00 UTC"}
 	default:
-		return NoticeData{Reason: "An example reason", Tenant: "Example Farmers Union"}
+		return NoticeData{Reason: "An example reason", Tenant: tenant}
 	}
 }
 

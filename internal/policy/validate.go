@@ -192,7 +192,8 @@ func checkValues(p Policy, errs *fieldList) {
 			errs.add("branding.display_name", "must be 1 to %d characters", maxDisplayName)
 		}
 		checkPattern(errs, "branding.logo_asset_id", b.LogoAssetID, assetPattern, "an asset ID (ast_...)")
-		checkPattern(errs, "branding.primary_color", b.PrimaryColor, colorPattern, "a color like #1F7A4D")
+		checkColor(errs, "branding.primary_color", b.PrimaryColor)
+		checkColor(errs, "branding.accent_color", b.AccentColor)
 		checkPattern(errs, "branding.default_locale", b.DefaultLocale, localePattern, "a language tag like am or en-US")
 	}
 }

@@ -130,6 +130,7 @@ type Querier interface {
 	// Not one of the Platform console.
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash []byte) (IamSession, error)
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
+	GetAsset(ctx context.Context, arg GetAssetParams) (GetAssetRow, error)
 	// A Role as seen from the Tenant: its own Clients' Roles and the Platform
 	// Clients' (RLS shows no others in tenant scope).
 	GetAssignableRole(ctx context.Context, arg GetAssignableRoleParams) (GetAssignableRoleRow, error)

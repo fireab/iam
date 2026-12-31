@@ -37,6 +37,7 @@ type ConsentRequest struct {
 	UILocales []string
 	Client    string // its name
 	Tenant    string // the Active Tenant's name
+	TenantID  uuid.UUID
 	Scopes    []ConsentScope
 	// Next is set when nothing is asked any more: the callback, or the
 	// Client with access_denied when the Tenant is no longer eligible.
@@ -109,7 +110,7 @@ func (p *Provider) Consent(ctx context.Context, id string, sessionID uuid.UUID, 
 	if err != nil {
 		return ConsentRequest{}, err
 	}
-	out := ConsentRequest{ID: w.ar.ID, UILocales: w.ar.UILocales, Client: w.client.Name}
+	out := ConsentRequest{ID: w.ar.ID, UILocales: w.ar.UILocales, Client: w.client.Name, TenantID: w.key.TenantID}
 	actor.Type, actor.ID = audit.ActorAccount, &w.key.AccountID
 	denied := false
 	err = p.storage.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
