@@ -114,5 +114,5 @@ WHERE id = @id AND attempt = @attempt AND queued_at = @queued_at AND status = 'p
 -- so the two cannot deadlock.
 DELETE FROM webhook_deliveries WHERE id IN (
   SELECT id FROM webhook_deliveries
-  WHERE status <> 'pending' AND queued_at < now() - make_interval(secs => @older_than_seconds::float8)
+  WHERE status <> 'pending' AND queued_at <= @before::timestamptz
   FOR UPDATE SKIP LOCKED);

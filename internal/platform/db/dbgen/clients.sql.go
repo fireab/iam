@@ -698,12 +698,12 @@ func (q *Queries) LockTenantClient(ctx context.Context, arg LockTenantClientPara
 }
 
 const purgeUsedClientAssertions = `-- name: PurgeUsedClientAssertions :execrows
-DELETE FROM used_client_assertions WHERE expires_at < now() - interval '5 minutes'
+DELETE FROM used_client_assertions WHERE expires_at <= $1::timestamptz
 `
 
-// The margin covers clock differences between app servers and the database.
-func (q *Queries) PurgeUsedClientAssertions(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, purgeUsedClientAssertions)
+// The caller leaves a margin for clock differences.
+func (q *Queries) PurgeUsedClientAssertions(ctx context.Context, before pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeUsedClientAssertions, before)
 	if err != nil {
 		return 0, err
 	}

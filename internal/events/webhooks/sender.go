@@ -332,14 +332,12 @@ func envelope(r dbgen.ListClaimedDeliveriesRow) ([]byte, error) {
 // retention of the delivery log (docs/05 §5).
 const retention = 30 * 24 * time.Hour
 
-// Purge deletes the deliveries that ended and are older than the retention.
-func Purge(ctx context.Context, tx pgx.Tx) error {
-	n, err := dbgen.New(tx).PurgeWebhookDeliveries(ctx, retention.Seconds())
+// Purge deletes the deliveries that ended and whose retention is over at now,
+// and returns how many.
+func Purge(ctx context.Context, tx pgx.Tx, now time.Time) (int64, error) {
+	n, err := dbgen.New(tx).PurgeWebhookDeliveries(ctx, pgtype.Timestamptz{Time: now.Add(-retention), Valid: true})
 	if err != nil {
-		return fmt.Errorf("webhooks: purge: %w", err)
+		return 0, fmt.Errorf("webhooks: purge: %w", err)
 	}
-	if n > 0 {
-		slog.InfoContext(ctx, "purged webhook deliveries", "count", n)
-	}
-	return nil
+	return n, nil
 }

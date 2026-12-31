@@ -44,6 +44,18 @@ func (q *Queries) CancelAccountDeletion(ctx context.Context, arg CancelAccountDe
 	return result.RowsAffected(), nil
 }
 
+const clearOrphanWarnings = `-- name: ClearOrphanWarnings :exec
+UPDATE accounts a SET orphan_warned_at = NULL
+WHERE a.orphan_warned_at IS NOT NULL
+  AND (a.last_login_at > a.orphan_warned_at OR EXISTS (SELECT 1 FROM memberships m WHERE m.account_id = a.id))
+`
+
+// It has a Membership again, or signed in since: the next warning starts over.
+func (q *Queries) ClearOrphanWarnings(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearOrphanWarnings)
+	return err
+}
+
 const clearPrimaryIdentifier = `-- name: ClearPrimaryIdentifier :exec
 UPDATE account_identifiers
 SET is_primary = false
@@ -80,7 +92,7 @@ func (q *Queries) DeleteIdentifier(ctx context.Context, arg DeleteIdentifierPara
 const disableAccount = `-- name: DisableAccount :one
 UPDATE accounts SET status = 'disabled', disabled_reason = $1, updated_at = now()
 WHERE id = $2 AND status <> 'disabled'
-RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version
+RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version, orphan_warned_at
 `
 
 type DisableAccountParams struct {
@@ -106,12 +118,13 @@ func (q *Queries) DisableAccount(ctx context.Context, arg DisableAccountParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Version,
+		&i.OrphanWarnedAt,
 	)
 	return i, err
 }
 
 const getAccount = `-- name: GetAccount :one
-SELECT id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version FROM accounts WHERE id = $1
+SELECT id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version, orphan_warned_at FROM accounts WHERE id = $1
 `
 
 func (q *Queries) GetAccount(ctx context.Context, id uuid.UUID) (Account, error) {
@@ -131,6 +144,7 @@ func (q *Queries) GetAccount(ctx context.Context, id uuid.UUID) (Account, error)
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Version,
+		&i.OrphanWarnedAt,
 	)
 	return i, err
 }
@@ -178,23 +192,10 @@ func (q *Queries) GetIdentifierByValue(ctx context.Context, arg GetIdentifierByV
 	return i, err
 }
 
-const holdAccountStatus = `-- name: HoldAccountStatus :one
-SELECT status FROM accounts WHERE id = $1 FOR SHARE
-`
-
-// The status stays as it is until the transaction ends. Lock order: the
-// Account, then its Credentials, then its IAM Sessions.
-func (q *Queries) HoldAccountStatus(ctx context.Context, id uuid.UUID) (AccountStatus, error) {
-	row := q.db.QueryRow(ctx, holdAccountStatus, id)
-	var status AccountStatus
-	err := row.Scan(&status)
-	return status, err
-}
-
 const insertAccount = `-- name: InsertAccount :one
 INSERT INTO accounts (id, status, display_name, given_name, family_name, picture_url, locale)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version
+RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version, orphan_warned_at
 `
 
 type InsertAccountParams struct {
@@ -232,6 +233,7 @@ func (q *Queries) InsertAccount(ctx context.Context, arg InsertAccountParams) (A
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Version,
+		&i.OrphanWarnedAt,
 	)
 	return i, err
 }
@@ -331,16 +333,149 @@ func (q *Queries) ListAccountIdentifiers(ctx context.Context, accountID uuid.UUI
 	return items, nil
 }
 
+const listDeletionsDue = `-- name: ListDeletionsDue :many
+SELECT id FROM accounts
+WHERE status = 'pending_deletion' AND deletion_requested_at <= $1::timestamptz
+ORDER BY deletion_requested_at LIMIT $2
+`
+
+type ListDeletionsDueParams struct {
+	Before pgtype.Timestamptz
+	Batch  int32
+}
+
+func (q *Queries) ListDeletionsDue(ctx context.Context, arg ListDeletionsDueParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listDeletionsDue, arg.Before, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOrphansDue = `-- name: ListOrphansDue :many
+SELECT a.id FROM accounts a
+WHERE a.status IN ('active', 'pending') AND a.orphan_warned_at <= $1::timestamptz
+  AND coalesce(a.last_login_at, a.created_at) <= $2::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.account_id = a.id)
+ORDER BY a.id LIMIT $3
+`
+
+type ListOrphansDueParams struct {
+	WarnedBefore pgtype.Timestamptz
+	Before       pgtype.Timestamptz
+	Batch        int32
+}
+
+func (q *Queries) ListOrphansDue(ctx context.Context, arg ListOrphansDueParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listOrphansDue, arg.WarnedBefore, arg.Before, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOrphansToWarn = `-- name: ListOrphansToWarn :many
+SELECT a.id FROM accounts a
+WHERE a.status IN ('active', 'pending') AND a.orphan_warned_at IS NULL
+  AND coalesce(a.last_login_at, a.created_at) <= $1::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.account_id = a.id)
+ORDER BY a.id LIMIT $2
+`
+
+type ListOrphansToWarnParams struct {
+	Before pgtype.Timestamptz
+	Batch  int32
+}
+
+// Orphaned Accounts (docs/04 F15): no Membership, and no login since before.
+// A disabled one stays until a Platform Admin decides.
+func (q *Queries) ListOrphansToWarn(ctx context.Context, arg ListOrphansToWarnParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listOrphansToWarn, arg.Before, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockAccount = `-- name: LockAccount :one
+SELECT id FROM accounts WHERE id = $1 FOR UPDATE
+`
+
+// Nobody adds a Membership to it or signs in until the transaction ends.
+func (q *Queries) LockAccount(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockAccount, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const lockAccountStatus = `-- name: LockAccountStatus :one
 SELECT status FROM accounts WHERE id = $1 FOR NO KEY UPDATE
 `
 
-// As HoldAccountStatus, one transaction at a time.
+// The status stays as it is until the transaction ends. Lock order: the
+// Account, then its Credentials, then its IAM Sessions.
 func (q *Queries) LockAccountStatus(ctx context.Context, id uuid.UUID) (AccountStatus, error) {
 	row := q.db.QueryRow(ctx, lockAccountStatus, id)
 	var status AccountStatus
 	err := row.Scan(&status)
 	return status, err
+}
+
+const lockDeletionDue = `-- name: LockDeletionDue :one
+SELECT id FROM accounts
+WHERE id = $1 AND status = 'pending_deletion' AND deletion_requested_at <= $2::timestamptz
+FOR UPDATE
+`
+
+type LockDeletionDueParams struct {
+	ID     uuid.UUID
+	Before pgtype.Timestamptz
+}
+
+// No row when the deletion was cancelled meanwhile. Nobody adds a Membership
+// to it or cancels until the transaction ends.
+func (q *Queries) LockDeletionDue(ctx context.Context, arg LockDeletionDueParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockDeletionDue, arg.ID, arg.Before)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const markIdentifierVerified = `-- name: MarkIdentifierVerified :one
@@ -367,10 +502,84 @@ func (q *Queries) MarkIdentifierVerified(ctx context.Context, id uuid.UUID) (Acc
 	return i, err
 }
 
+const markOrphanWarned = `-- name: MarkOrphanWarned :execrows
+UPDATE accounts a SET orphan_warned_at = $1::timestamptz
+WHERE a.id = $2 AND a.status IN ('active', 'pending') AND a.orphan_warned_at IS NULL
+  AND coalesce(a.last_login_at, a.created_at) <= $3::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.account_id = a.id)
+`
+
+type MarkOrphanWarnedParams struct {
+	Now    pgtype.Timestamptz
+	ID     uuid.UUID
+	Before pgtype.Timestamptz
+}
+
+func (q *Queries) MarkOrphanWarned(ctx context.Context, arg MarkOrphanWarnedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markOrphanWarned, arg.Now, arg.ID, arg.Before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const purgeDeletedAccount = `-- name: PurgeDeletedAccount :execrows
+DELETE FROM accounts
+WHERE id = $1 AND status = 'pending_deletion' AND deletion_requested_at <= $2::timestamptz
+`
+
+type PurgeDeletedAccountParams struct {
+	ID     uuid.UUID
+	Before pgtype.Timestamptz
+}
+
+// Everything that belongs to the Account goes with it.
+func (q *Queries) PurgeDeletedAccount(ctx context.Context, arg PurgeDeletedAccountParams) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeDeletedAccount, arg.ID, arg.Before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const purgeOrphanedAccount = `-- name: PurgeOrphanedAccount :execrows
+DELETE FROM accounts a
+WHERE a.id = $1 AND a.status IN ('active', 'pending') AND a.orphan_warned_at <= $2::timestamptz
+  AND coalesce(a.last_login_at, a.created_at) <= $3::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.account_id = a.id)
+`
+
+type PurgeOrphanedAccountParams struct {
+	ID           uuid.UUID
+	WarnedBefore pgtype.Timestamptz
+	Before       pgtype.Timestamptz
+}
+
+func (q *Queries) PurgeOrphanedAccount(ctx context.Context, arg PurgeOrphanedAccountParams) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeOrphanedAccount, arg.ID, arg.WarnedBefore, arg.Before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const recordLogin = `-- name: RecordLogin :execrows
+UPDATE accounts SET last_login_at = now() WHERE id = $1 AND status = 'active'
+`
+
+// No row when the Account is not active.
+func (q *Queries) RecordLogin(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, recordLogin, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const requestAccountDeletion = `-- name: RequestAccountDeletion :one
 UPDATE accounts SET status = 'pending_deletion', deletion_requested_at = now(), updated_at = now()
 WHERE id = $1 AND status = 'active'
-RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version
+RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version, orphan_warned_at
 `
 
 // No row when the Account is not active.
@@ -391,6 +600,7 @@ func (q *Queries) RequestAccountDeletion(ctx context.Context, id uuid.UUID) (Acc
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Version,
+		&i.OrphanWarnedAt,
 	)
 	return i, err
 }
@@ -420,7 +630,7 @@ UPDATE accounts
 SET display_name = $1, given_name = $2, family_name = $3,
     picture_url = $4, locale = $5, version = version + 1, updated_at = now()
 WHERE id = $6 AND version = $7
-RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version
+RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version, orphan_warned_at
 `
 
 type UpdateProfileParams struct {
@@ -459,6 +669,7 @@ func (q *Queries) UpdateProfile(ctx context.Context, arg UpdateProfileParams) (A
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Version,
+		&i.OrphanWarnedAt,
 	)
 	return i, err
 }

@@ -48,6 +48,18 @@ func (q *Queries) GetStoredTemplate(ctx context.Context, arg GetStoredTemplatePa
 	return i, err
 }
 
+const purgeSMSUsage = `-- name: PurgeSMSUsage :execrows
+DELETE FROM sms_usage WHERE day < $1::date
+`
+
+func (q *Queries) PurgeSMSUsage(ctx context.Context, before pgtype.Date) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeSMSUsage, before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const reserveSMS = `-- name: ReserveSMS :one
 INSERT INTO sms_usage (tenant_id, day, sent) VALUES ($1, (now() AT TIME ZONE 'utc')::date, 1)
 ON CONFLICT (tenant_id, day) DO UPDATE SET sent = sms_usage.sent + 1

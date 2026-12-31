@@ -142,7 +142,7 @@ func (q *Queries) GetRefreshTokenForUpdate(ctx context.Context, tokenHash []byte
 const getTenantRevocation = `-- name: GetTenantRevocation :one
 SELECT max(revoked_at)::timestamptz AS revoked_at FROM grants
 WHERE session_id = $1 AND tenant_id = $2 AND status = 'revoked'
-  AND revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
+  AND revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled', 'tenant_suspended')
 `
 
 type GetTenantRevocationParams struct {
@@ -379,6 +379,32 @@ UPDATE refresh_tokens SET used_at = now() WHERE id = $1
 func (q *Queries) MarkRefreshTokenUsed(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, markRefreshTokenUsed, id)
 	return err
+}
+
+const purgeGrants = `-- name: PurgeGrants :execrows
+DELETE FROM grants WHERE least(revoked_at, expires_at) <= $1::timestamptz
+`
+
+func (q *Queries) PurgeGrants(ctx context.Context, before pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeGrants, before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const purgeRefreshTokens = `-- name: PurgeRefreshTokens :execrows
+DELETE FROM refresh_tokens
+WHERE least(used_at, revoked_at, idle_expires_at, expires_at) <= $1::timestamptz
+`
+
+// Retention (docs/05 §5): used, revoked or expired before the given time.
+func (q *Queries) PurgeRefreshTokens(ctx context.Context, before pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeRefreshTokens, before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const revokeAccountClientGrants = `-- name: RevokeAccountClientGrants :many
@@ -687,12 +713,59 @@ func (q *Queries) RevokeTenantClientGrants(ctx context.Context, arg RevokeTenant
 	return items, nil
 }
 
+const revokeTenantGrants = `-- name: RevokeTenantGrants :many
+UPDATE grants g SET status = 'revoked', revoked_at = now(), revoked_reason = $1
+FROM clients c
+WHERE c.id = g.client_id AND g.tenant_id = $2 AND g.status = 'active'
+RETURNING g.id, g.account_id, g.session_id, g.client_id, c.client_id AS client_ref
+`
+
+type RevokeTenantGrantsParams struct {
+	Reason   pgtype.Text
+	TenantID uuid.UUID
+}
+
+type RevokeTenantGrantsRow struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+	SessionID uuid.UUID
+	ClientID  uuid.UUID
+	ClientRef string
+}
+
+// Every active Grant in one Tenant: it is being suspended (F15).
+func (q *Queries) RevokeTenantGrants(ctx context.Context, arg RevokeTenantGrantsParams) ([]RevokeTenantGrantsRow, error) {
+	rows, err := q.db.Query(ctx, revokeTenantGrants, arg.Reason, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RevokeTenantGrantsRow{}
+	for rows.Next() {
+		var i RevokeTenantGrantsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AccountID,
+			&i.SessionID,
+			&i.ClientID,
+			&i.ClientRef,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const revokedInTenantSinceAuth = `-- name: RevokedInTenantSinceAuth :one
 SELECT EXISTS (
   SELECT 1 FROM grants g
   JOIN iam_sessions s ON s.id = g.session_id
   WHERE g.session_id = $1 AND g.tenant_id = $2 AND g.status = 'revoked'
-    AND g.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
+    AND g.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled', 'tenant_suspended')
     AND g.revoked_at >= s.auth_time)
 `
 
@@ -727,7 +800,7 @@ SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, last_used_at = n
     renewed_at = CASE WHEN grants.status = 'active' THEN grants.renewed_at ELSE $8::timestamptz END,
     status = 'active', revoked_at = NULL, revoked_reason = NULL
 WHERE grants.status = 'active' OR grants.revoked_reason IN ('revoked_by_client', 'session_limit', 'consent_withdrawn')
-   OR (grants.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
+   OR (grants.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled', 'tenant_suspended')
        AND (SELECT auth_time FROM iam_sessions s WHERE s.id = grants.session_id) > grants.revoked_at)
 RETURNING id, session_id, account_id, client_id, tenant_id, scopes, status, expires_at, revoked_at, revoked_reason, last_used_at, created_at, renewed_at
 `
@@ -749,7 +822,7 @@ type UpsertGrantParams struct {
 // withdrew its Consent: the user signed in to that Client again, and the
 // limit and the Consent were checked for this new Grant.
 // A Grant revoked in its Tenant (an admin, the Membership suspended or
-// removed, the Client disabled: F10) is renewed only once the session has
+// removed, the Client disabled, the Tenant suspended: F10) is renewed only once the session has
 // authenticated again since (Step-up rule 1 asks for it). Grants revoked
 // for any other reason (logout, refresh token reuse) are never revived (no
 // row comes back). The caller also checks the session is still active.

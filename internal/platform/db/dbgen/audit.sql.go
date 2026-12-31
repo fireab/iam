@@ -13,11 +13,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const dropAuditPartitions = `-- name: DropAuditPartitions :one
+SELECT audit_drop_partitions($1::int) AS dropped
+`
+
+func (q *Queries) DropAuditPartitions(ctx context.Context, keepMonths int32) (int32, error) {
+	row := q.db.QueryRow(ctx, dropAuditPartitions, keepMonths)
+	var dropped int32
+	err := row.Scan(&dropped)
+	return dropped, err
+}
+
 const getAuditChainHead = `-- name: GetAuditChainHead :one
-SELECT seq, hash
-FROM audit_events
-WHERE chain_key = $1
-ORDER BY seq DESC
+SELECT h.seq, h.hash FROM (
+  (SELECT e.seq, e.hash FROM audit_events e WHERE e.chain_key = $1 ORDER BY e.seq DESC LIMIT 1)
+  UNION ALL
+  SELECT k.seq, k.hash FROM audit_chain_checkpoints k WHERE k.chain_key = $1
+) h
+ORDER BY h.seq DESC
 LIMIT 1
 `
 
@@ -26,9 +39,26 @@ type GetAuditChainHeadRow struct {
 	Hash []byte
 }
 
+// The last event, or where the chain continues if retention dropped it.
 func (q *Queries) GetAuditChainHead(ctx context.Context, chainKey string) (GetAuditChainHeadRow, error) {
 	row := q.db.QueryRow(ctx, getAuditChainHead, chainKey)
 	var i GetAuditChainHeadRow
+	err := row.Scan(&i.Seq, &i.Hash)
+	return i, err
+}
+
+const getAuditCheckpoint = `-- name: GetAuditCheckpoint :one
+SELECT seq, hash FROM audit_chain_checkpoints WHERE chain_key = $1
+`
+
+type GetAuditCheckpointRow struct {
+	Seq  int64
+	Hash []byte
+}
+
+func (q *Queries) GetAuditCheckpoint(ctx context.Context, chainKey string) (GetAuditCheckpointRow, error) {
+	row := q.db.QueryRow(ctx, getAuditCheckpoint, chainKey)
+	var i GetAuditCheckpointRow
 	err := row.Scan(&i.Seq, &i.Hash)
 	return i, err
 }
@@ -37,11 +67,11 @@ const insertAuditEvent = `-- name: InsertAuditEvent :exec
 INSERT INTO audit_events (
   id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
   target_type, target_id, subject_account_id, result, reason, ip, user_agent,
-  details, prev_hash, hash
+  details, prev_hash, hash, hash_version, origin_salt, origin_hash, reason_salt, reason_hash
 ) VALUES (
   $1, $2, $3, $4, $5, $6, $7, $8,
   $9, $10, $11, $12, $13, $14, $15,
-  $16, $17, $18
+  $16, $17, $18, $19, $20, $21, $22, $23
 )
 `
 
@@ -64,6 +94,11 @@ type InsertAuditEventParams struct {
 	Details          []byte
 	PrevHash         []byte
 	Hash             []byte
+	HashVersion      int16
+	OriginSalt       []byte
+	OriginHash       []byte
+	ReasonSalt       []byte
+	ReasonHash       []byte
 }
 
 func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventParams) error {
@@ -86,6 +121,11 @@ func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventPara
 		arg.Details,
 		arg.PrevHash,
 		arg.Hash,
+		arg.HashVersion,
+		arg.OriginSalt,
+		arg.OriginHash,
+		arg.ReasonSalt,
+		arg.ReasonHash,
 	)
 	return err
 }
@@ -93,7 +133,7 @@ func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventPara
 const listAccountActivity = `-- name: ListAccountActivity :many
 SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
        target_type, target_id, subject_account_id, result, reason, ip, user_agent,
-       details, prev_hash, hash
+       details, prev_hash, hash, hash_version, origin_salt, origin_hash, reason_salt, reason_hash
 FROM audit_events
 WHERE subject_account_id = $1 AND action = ANY ($2::text[])
   AND (occurred_at, id) < ($3, $4::uuid)
@@ -145,6 +185,11 @@ func (q *Queries) ListAccountActivity(ctx context.Context, arg ListAccountActivi
 			&i.Details,
 			&i.PrevHash,
 			&i.Hash,
+			&i.HashVersion,
+			&i.OriginSalt,
+			&i.OriginHash,
+			&i.ReasonSalt,
+			&i.ReasonHash,
 		); err != nil {
 			return nil, err
 		}
@@ -159,7 +204,7 @@ func (q *Queries) ListAccountActivity(ctx context.Context, arg ListAccountActivi
 const listAuditChain = `-- name: ListAuditChain :many
 SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
        target_type, target_id, subject_account_id, result, reason, ip, user_agent,
-       details, prev_hash, hash
+       details, prev_hash, hash, hash_version, origin_salt, origin_hash, reason_salt, reason_hash
 FROM audit_events
 WHERE chain_key = $1 AND seq > $2
 ORDER BY seq
@@ -201,6 +246,11 @@ func (q *Queries) ListAuditChain(ctx context.Context, arg ListAuditChainParams) 
 			&i.Details,
 			&i.PrevHash,
 			&i.Hash,
+			&i.HashVersion,
+			&i.OriginSalt,
+			&i.OriginHash,
+			&i.ReasonSalt,
+			&i.ReasonHash,
 		); err != nil {
 			return nil, err
 		}
@@ -215,7 +265,7 @@ func (q *Queries) ListAuditChain(ctx context.Context, arg ListAuditChainParams) 
 const listAuditEventsAbout = `-- name: ListAuditEventsAbout :many
 SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
        target_type, target_id, subject_account_id, result, reason, ip, user_agent,
-       details, prev_hash, hash
+       details, prev_hash, hash, hash_version, origin_salt, origin_hash, reason_salt, reason_hash
 FROM audit_events
 WHERE tenant_id = $1 AND action = $2 AND subject_account_id = ANY ($3::uuid[])
 `
@@ -255,6 +305,11 @@ func (q *Queries) ListAuditEventsAbout(ctx context.Context, arg ListAuditEventsA
 			&i.Details,
 			&i.PrevHash,
 			&i.Hash,
+			&i.HashVersion,
+			&i.OriginSalt,
+			&i.OriginHash,
+			&i.ReasonSalt,
+			&i.ReasonHash,
 		); err != nil {
 			return nil, err
 		}
@@ -269,7 +324,7 @@ func (q *Queries) ListAuditEventsAbout(ctx context.Context, arg ListAuditEventsA
 const listTenantAuditEvents = `-- name: ListTenantAuditEvents :many
 SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
        target_type, target_id, subject_account_id, result, reason, ip, user_agent,
-       details, prev_hash, hash
+       details, prev_hash, hash, hash_version, origin_salt, origin_hash, reason_salt, reason_hash
 FROM audit_events
 WHERE chain_key = $1 AND tenant_id = $2 AND seq < $3
   AND occurred_at >= $4 AND occurred_at < $5
@@ -355,6 +410,11 @@ func (q *Queries) ListTenantAuditEvents(ctx context.Context, arg ListTenantAudit
 			&i.Details,
 			&i.PrevHash,
 			&i.Hash,
+			&i.HashVersion,
+			&i.OriginSalt,
+			&i.OriginHash,
+			&i.ReasonSalt,
+			&i.ReasonHash,
 		); err != nil {
 			return nil, err
 		}
@@ -380,4 +440,15 @@ type LockAuditChainParams struct {
 func (q *Queries) LockAuditChain(ctx context.Context, arg LockAuditChainParams) error {
 	_, err := q.db.Exec(ctx, lockAuditChain, arg.Namespace, arg.ChainKey)
 	return err
+}
+
+const scrubAuditAccount = `-- name: ScrubAuditAccount :one
+SELECT audit_scrub_account($1::uuid) AS changes
+`
+
+func (q *Queries) ScrubAuditAccount(ctx context.Context, accountID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, scrubAuditAccount, accountID)
+	var changes int64
+	err := row.Scan(&changes)
+	return changes, err
 }

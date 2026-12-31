@@ -21,6 +21,12 @@ const (
 	LockJobIdempotency     int32 = 5
 	LockJobInvitations     int32 = 6
 	LockJobWebhookPurge    int32 = 7
+	LockJobAuditRetention  int32 = 8
+	LockJobSessionPurge    int32 = 9
+	LockJobSMSUsagePurge   int32 = 10
+	LockJobAccountPurge    int32 = 11
+	LockJobOrphans         int32 = 12
+	LockJobTenantPurge     int32 = 13
 
 	// LockNamespaceAudit is the namespace of per-chain audit locks; the
 	// second key is hashtext(chain_key), so chains get their own space.

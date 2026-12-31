@@ -53,6 +53,7 @@ const (
 	NoticePasskeyAdded        = "passkey_added"
 	NoticeIdentifierAdded     = "identifier_added"
 	NoticeDeletionRequested   = "deletion_requested"
+	NoticeOrphanWarning       = "orphan_warning"
 	NoticeSessionRevoked      = "session_revoked"
 	NoticeAccountDisabled     = "account_disabled"
 	NoticeTenantAccessRevoked = "tenant_access_revoked"
@@ -62,7 +63,7 @@ const (
 
 // Notices lists every notice.
 var Notices = []string{
-	NoticePasswordReset, NoticeMFAReset, NoticePasskeyAdded, NoticeIdentifierAdded, NoticeDeletionRequested,
+	NoticePasswordReset, NoticeMFAReset, NoticePasskeyAdded, NoticeIdentifierAdded, NoticeDeletionRequested, NoticeOrphanWarning,
 	NoticeSessionRevoked, NoticeAccountDisabled,
 	NoticeTenantAccessRevoked, NoticeMembershipSuspended, NoticeMembershipRemoved,
 }
@@ -99,6 +100,25 @@ func RevokeAccountGrantsInTenant(ctx context.Context, tx pgx.Tx, tenantID, accou
 	for i, g := range rows {
 		revoked[i] = grantRevoked{
 			tenantID: tenantID, grantID: g.ID, accountID: accountID, sessionID: g.SessionID, clientRowID: g.ClientID, clientRef: g.ClientRef, reason: reason,
+		}
+	}
+	return len(rows), finishRevoke(ctx, tx, revoked)
+}
+
+// RevokeTenantGrants is RevokeAccountGrantsInTenant for every Account: the
+// Tenant is being suspended (F15).
+func RevokeTenantGrants(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (int, error) {
+	rows, err := dbgen.New(tx).RevokeTenantGrants(ctx, dbgen.RevokeTenantGrantsParams{
+		Reason: pgtype.Text{String: ReasonTenantSuspended, Valid: true}, TenantID: tenantID,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("session: revoke grants of tenant: %w", err)
+	}
+	revoked := make([]grantRevoked, len(rows))
+	for i, g := range rows {
+		revoked[i] = grantRevoked{
+			tenantID: tenantID, grantID: g.ID, accountID: g.AccountID, sessionID: g.SessionID, clientRowID: g.ClientID,
+			clientRef: g.ClientRef, reason: ReasonTenantSuspended,
 		}
 	}
 	return len(rows), finishRevoke(ctx, tx, revoked)

@@ -507,14 +507,14 @@ func (q *Queries) LockWebhookEndpoints(ctx context.Context, lockKey string) erro
 const purgeWebhookDeliveries = `-- name: PurgeWebhookDeliveries :execrows
 DELETE FROM webhook_deliveries WHERE id IN (
   SELECT id FROM webhook_deliveries
-  WHERE status <> 'pending' AND queued_at < now() - make_interval(secs => $1::float8)
+  WHERE status <> 'pending' AND queued_at <= $1::timestamptz
   FOR UPDATE SKIP LOCKED)
 `
 
 // Counted from the last replay. It skips rows an endpoint's deletion holds,
 // so the two cannot deadlock.
-func (q *Queries) PurgeWebhookDeliveries(ctx context.Context, olderThanSeconds float64) (int64, error) {
-	result, err := q.db.Exec(ctx, purgeWebhookDeliveries, olderThanSeconds)
+func (q *Queries) PurgeWebhookDeliveries(ctx context.Context, before pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeWebhookDeliveries, before)
 	if err != nil {
 		return 0, err
 	}

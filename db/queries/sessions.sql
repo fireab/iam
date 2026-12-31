@@ -102,3 +102,10 @@ SET verified_identifiers = array_append(array_remove(verified_identifiers, sqlc.
 WHERE token_hash = @token_hash AND account_id = @account_id AND status = 'active'
   AND idle_expires_at > now() AND expires_at > now()
 RETURNING *;
+
+-- name: PurgeSessions :execrows
+-- Retention (docs/05 §5): over before the given time. One that still has a
+-- Grant stays with it (a refresh token can outlive its session).
+DELETE FROM iam_sessions s
+WHERE least(s.revoked_at, s.idle_expires_at, s.expires_at) <= @before::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.session_id = s.id);

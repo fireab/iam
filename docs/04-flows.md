@@ -271,10 +271,11 @@ Details (decided in 123ru7v3cj1):
   - `membership_suspended`
   - `membership_removed`
   - `client_disabled`
+  - `tenant_suspended`
   - `password_changed`
   - `mfa_reset`
   - `account_disabled`
-- **Code exchanges in flight** (123ru7v3k7f). An exchange holds the enabled Client (123ru7v3k7g) and the active Membership while it creates the Grant, and refuses if a Grant of the session was revoked in the Tenant since it last authenticated. Suspending, removing and `sessions:revoke` lock the Membership, so they either find the new Grant and revoke it, or the exchange fails with `invalid_grant`.
+- **Code exchanges in flight** (123ru7v3k7f). An exchange holds the enabled Client (123ru7v3k7g) and the active Membership in the active Tenant while it creates the Grant, and refuses if a Grant of the session was revoked in the Tenant since it last authenticated. Suspending, removing and `sessions:revoke` lock the Membership, so they either find the new Grant and revoke it, or the exchange fails with `invalid_grant`.
 - **Lock order.** The Client (its row, or for a Platform Client its enablement in the Tenant or, for the Claim Mapping, an advisory lock), the policies (the Tenant Policy's row, which stands for every policy of the Tenant), Membership, Roles, attribute definitions, Grant, refresh tokens, audit chain. A refresh therefore locks its Grant before the token. Any other order can deadlock with a revocation. A webhook endpoint, then its deliveries, are locked before the audit chain and with none of the others.
 - **Triggers:**
   - `Passwords.Set`, `Reset` (F12) and `Change` end the other sessions (`Change` keeps the session making it). The sessions end in the transaction that stores the hash.
@@ -282,6 +283,7 @@ Details (decided in 123ru7v3cj1):
   - `tenancy.SuspendMember` and `RemoveMember` revoke the Tenant's Grants. Suspending a suspended Membership writes nothing.
   - `identity.DisableAccount` ends every session.
   - `clients.SetEnablement` (disabling) revokes the Client's Grants in the Tenant.
+  - `tenancy.SuspendTenant` revokes every Grant in the Tenant (F15).
 - **Platform Admin.** Every one of these actions by a Platform Admin needs a reason (`session.RequireReason` refuses it before any work, and the audit log refuses it too). The Account is told through the outbox (`account.security_notice`, with the admin's reason), which the worker sends by email or SMS (F12). `RevokeSession` is for Platform Admins only.
 - **Coming back.** A session cut off in one Tenant (by an admin, its Membership or the Client being disabled) keeps its IAM Session. To enter that Tenant again, with any Client, it must authenticate again since the latest such revocation there (Step-up rule 1). The Grant is then renewed, so a stolen session cookie alone does not get back in. A suspended Membership or a disabled Client still blocks it until it is reactivated.
 - **Cache.** Ended sessions leave the lookup cache when they end. A trigger running in its caller's transaction drops them before that transaction commits, so a lookup in between can cache the old state for at most the cache's one minute.
@@ -367,10 +369,15 @@ Passkeys (decided in 123ru7v3chq, `internal/mfa/passkey.go`):
 ## F15. Tenant offboarding and Account deletion
 
 - **Tenant:** `active → suspended` (Grants revoked, logins blocked, Service Clients dead; can be restored for 30 days) `→ deleted` (purge Memberships, Attributes, Roles, Tenant Clients, Policy; the audit log is kept until retention ends). Accounts are kept.
+  - **Suspending and restoring** (`tenancy.SuspendTenant`, `RestoreTenant`; the endpoints come with the Platform console, 123ru7v3che). Suspending revokes every Grant in the Tenant (`tenant_suspended`) and publishes `tenant.suspended`. Sign-ins, refreshes, Service Clients and Invitation links all need an active Tenant, so they stop at once; nothing else changes. Restoring only makes the Tenant active again: all it had is there, and its Members sign in again.
+  - **The purge** (job `tenant_purge`, hourly) deletes the Tenant's row and so everything that refers to it, then puts back a row with the ID, slug and name and status `deleted`: the audit log needs the name, and nobody else may take the slug. A test fails for a table with a `tenant_id` that would keep its rows. No `membership.removed` is published: the endpoints that would hear it are purged too.
 - **Account self-delete:** revoke everything → end Memberships (webhooks with `account_deleted`) → 14-day grace period (can be cancelled) → purge Credentials and Global Profile; audit rows keep the Account ID but have personal data scrubbed.
   - **Asking for it** (123ru7v3chc): `/account/delete` or `POST /me:delete`, with a recent sign-in and the second factor (docs/08 §4). One transaction sets the Account `pending_deletion`, ends its Memberships (with their Roles, Grants and Invitations) and its IAM Sessions, and queues a notice to the Account (`account.deletion_requested` in the audit log). Every way in is closed from then on.
   - **Cancelling it:** signing in with the right password, on the portal or for a Client, creates no session and offers to keep the Account instead. The offer is a ticket in Redis, good once for 10 minutes. Accepting it makes the Account `active` again (`account.deletion_cancelled`), and the person then signs in as usual, with their second factor. A wrong password gets the usual answer. A passkey does not cancel: a refused passkey tells nothing about the Account. After 14 days it is refused, also before the purge has run. Who has forgotten the password cannot cancel: a reset (F12) serves active Accounts only, so that it tells nothing about the others.
   - The notice of an Account with only a phone is paid by a Tenant chosen before its Memberships end.
   - Memberships do not come back: each Tenant must invite the person again.
-  - The purge itself is the lifecycle jobs' (123ru7v3chk).
+  - **The purge** (123ru7v3chk, job `account_purge`, hourly). When the 14 days are over, one transaction per Account ends the Memberships it was given since (an Invitation sent meanwhile), deletes the Account with all that refers to it, scrubs the audit log (docs/05 §5) and writes `account.purged`. Cancelling and purging share the boundary: at any moment exactly one of them is possible.
 - **Orphaned Account:** no Memberships and no login for 12 months → warning 30 days before → purge.
+  - Job `orphaned_accounts`, hourly. An Account that never signed in counts from its creation. The purge needs both: 12 months without a login, and 30 days since the warning. So a worker that was down for long warns first and purges 30 days later. Signing in or a new Membership clears the warning.
+  - The warning (`account.orphan_warned`, notice `orphan_warning`) goes to the Account's email. With only a phone it is an SMS, which the active Tenant it signed in to last pays for; if that one sends no SMS there, or there is none, the warning cannot be delivered, and the Account is still purged on time.
+  - A disabled Account is never purged as an orphan: disabling is a Platform Admin's decision, and the purge would let the person register again.

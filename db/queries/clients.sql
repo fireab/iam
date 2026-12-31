@@ -94,8 +94,8 @@ VALUES (@client_id, @jti, @expires_at)
 ON CONFLICT DO NOTHING;
 
 -- name: PurgeUsedClientAssertions :execrows
--- The margin covers clock differences between app servers and the database.
-DELETE FROM used_client_assertions WHERE expires_at < now() - interval '5 minutes';
+-- The caller leaves a margin for clock differences.
+DELETE FROM used_client_assertions WHERE expires_at <= @before::timestamptz;
 
 -- name: EnableClientInTenant :execrows
 -- Enables a Platform Client in the transaction's Tenant (RLS). No row is

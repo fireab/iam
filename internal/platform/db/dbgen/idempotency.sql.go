@@ -95,11 +95,11 @@ func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyPa
 }
 
 const purgeIdempotencyKeys = `-- name: PurgeIdempotencyKeys :execrows
-DELETE FROM idempotency_keys WHERE expires_at < now()
+DELETE FROM idempotency_keys WHERE expires_at <= $1::timestamptz
 `
 
-func (q *Queries) PurgeIdempotencyKeys(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, purgeIdempotencyKeys)
+func (q *Queries) PurgeIdempotencyKeys(ctx context.Context, now pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeIdempotencyKeys, now)
 	if err != nil {
 		return 0, err
 	}

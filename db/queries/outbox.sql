@@ -44,8 +44,7 @@ WHERE processed_at IS NULL AND dead_at IS NULL;
 -- events after the second. One a webhook delivery refers to stays with it: a
 -- replay needs the payload.
 DELETE FROM outbox_events o
-WHERE (o.processed_at < now() - make_interval(secs => @processed_older_than_seconds::float8)
-    OR o.dead_at < now() - make_interval(secs => @dead_older_than_seconds::float8))
+WHERE (o.processed_at <= @processed_before::timestamptz OR o.dead_at <= @dead_before::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM webhook_deliveries d WHERE d.event_id = o.id);
 
 -- name: JobLastRun :one

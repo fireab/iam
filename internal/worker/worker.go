@@ -9,6 +9,7 @@ import (
 	"context"
 	"flag"
 	"log/slog"
+	"slices"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -41,13 +42,14 @@ func Run(ctx context.Context, cfg config.Config, deps server.Deps, pool *db.Pool
 
 	dispatcher := newDispatcher(pool, backchannel.New(pool, token.NewKeyStore(pool, keyring), cfg.Issuer), notices, invitations)
 	hooks := webhooks.NewSender(pool, keyring, cfg.Env == config.EnvDev)
-	deps.Metrics.Registry.MustRegister(append(dispatcher.Collectors(), hooks.Collectors()...)...)
+	jobs := newScheduler(pool, defaultJobs())
+	deps.Metrics.Registry.MustRegister(slices.Concat(dispatcher.Collectors(), hooks.Collectors(), jobs.Collectors())...)
 
 	slog.InfoContext(ctx, "worker started")
 	var wg sync.WaitGroup
 	wg.Go(func() { dispatcher.Run(ctx) })
 	wg.Go(func() { hooks.Run(ctx) })
-	waitJobs := runScheduler(ctx, pool, defaultJobs())
+	waitJobs := jobs.start(ctx)
 
 	err := server.RunInternal(ctx, *metricsAddr, deps)
 	wg.Wait()
@@ -77,7 +79,7 @@ func newDispatcher(pool *db.Pool, logout *backchannel.Sender, notices *notice.Se
 // publishes them reacts to them yet. Those about an Account belong to no
 // Tenant, so no webhook gets them (webhooks.EventTypes).
 var unconsumedEventTypes = []string{
-	"account.created", "credential.changed", "mfa.enrolled", "mfa.removed",
+	"account.created", "account.deletion_requested", "account.deletion_cancelled", "credential.changed", "mfa.enrolled", "mfa.removed",
 	"login.succeeded", "login.failed", "session.revoked",
 	"tenant.created", // no endpoint can exist yet
 	policy.ActionTenantPolicyUpdated, policy.ActionClientPolicyUpdated,

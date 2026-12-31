@@ -63,7 +63,8 @@ func Name(idents []Identifier) string {
 	return i.Value
 }
 
-// LockActive is HoldActive for a change of the Account itself: one at a time.
+// LockActive returns ErrNotActive if the Account is not active. Until tx ends
+// its status cannot change, and nobody else changes the Account.
 func LockActive(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 	status, err := dbgen.New(tx).LockAccountStatus(ctx, id)
 	if err != nil {

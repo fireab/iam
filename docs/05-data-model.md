@@ -70,6 +70,7 @@ CREATE TABLE accounts (
   picture_url     text,
   last_login_at   timestamptz,
   deletion_requested_at timestamptz,
+  orphan_warned_at timestamptz,                 -- told that it will be purged (F15)
   disabled_reason text,
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now(),
@@ -592,11 +593,25 @@ CREATE TABLE audit_events (
   user_agent   text,
   details      jsonb NOT NULL DEFAULT '{}',
   prev_hash    bytea NOT NULL,
-  hash         bytea NOT NULL,             -- sha256(prev_hash || canonical(row))
+  hash         bytea NOT NULL,             -- sha256(prev_hash || canonical(row)); §5 "Scrubbing"
+  hash_version smallint NOT NULL,          -- 2: covers origin_hash and reason_hash, not the data; 1: older rows; 0: older, scrubbed
+  origin_salt  bytea,                      -- NULL: no ip and user_agent, or scrubbed
+  origin_hash  bytea,                      -- sha256(origin_salt || ip, user_agent)
+  reason_salt  bytea,
+  reason_hash  bytea,
   PRIMARY KEY (occurred_at, id),
   UNIQUE (chain_key, seq, occurred_at)
 ) PARTITION BY RANGE (occurred_at);        -- monthly partitions; dropped after retention
--- App DB role: INSERT + SELECT only. No UPDATE/DELETE (scrub job uses a separate role).
+-- App DB role: INSERT + SELECT only. No UPDATE/DELETE: the jobs scrub and drop
+-- partitions through two narrow SECURITY DEFINER functions (§5).
+
+CREATE TABLE audit_chain_checkpoints (     -- the last event retention dropped from a chain
+  chain_key  text PRIMARY KEY,
+  seq        bigint NOT NULL,
+  hash       bytea NOT NULL,
+  dropped_at timestamptz NOT NULL DEFAULT now()
+);
+-- App DB role: SELECT only.
 
 CREATE TABLE outbox_events (
   id              uuid PRIMARY KEY,
@@ -728,7 +743,7 @@ Membership from it (`iam seed` adds the dev ones). The application sets both wit
 - `account` scope (account portal, login) is limited in the app layer to rows of the signed-in Account. Two exceptions (123ru7v3k7d): `db.WithinAccountScope` lifts one step of a Tenant's request into it, in a savepoint, to write a new Account and its events, which no Tenant owns; and the `idempotency_keys` table, which has no Tenant, is reached in it.
 - `platform` scope is set only by the Platform console / worker code paths, which are audited, and for reads of global configuration that no Tenant owns on the protocol path (Clients and signing keys during authorize/token, before an Active Tenant is known). Those tables have no tenant RLS. Decided in M2 (123ru7v3k74): `clients` keeps no tenant RLS, because the protocol path must read a Client before any Tenant is known; a Tenant Client's ownership (`owner_tenant_id`) and a Platform Client's per-Tenant enablement (`tenant_client_enablements`, which has RLS) are enforced in the app (Platform vs Tenant Clients, M2). The RLS guard test lists `clients` as its one recorded exemption. Since 123ru7v3k78 the trigger `clients_scope_guard` holds the write side for every writer (outside platform scope: no `first_party` change, only the transaction's own Tenant Clients, and no unscoped writes except by the table owner), and an enablement change bumps the Client's `version` (trigger `tenant_client_enablements_touch`).
 - Cross-tenant isolation suite (123ru7v3k79, `internal/isolation/README.md`, `make test-isolation`, its own CI step): in one Tenant's scope, as the application role, every tenant table hides another Tenant's rows and refuses to update, delete, insert or move rows across, each insert case with a positive control; no scope sees no rows; a coverage guard fails for a tenant table without a case. The token layer (`internal/web`, `TestIsolation*`) covers `tenant` tampering, Tenant Clients, codes and refresh tokens across Tenants; `isolationtest.ExpectNotFound` is the harness for the Management API's 404 cases (M5). `IAM_TEST_REQUIRE_SERVICES` makes a missing database fail the suite instead of skipping it.
-- Database roles: `iam_app` (RLS enforced; no UPDATE/DELETE on `audit_events`), `iam_worker` (same plus the purge jobs), `iam_migrator` (DDL). The application never connects as a superuser or as the table owner. `serve`/`worker` use `IAM_DB_URL` (app role) and `iam migrate` uses `IAM_MIGRATE_DB_URL` (migrator). The dev stack creates `iam_app` in `deploy/compose/postgres-init/`; production roles are provisioned with the production deployment (M8).
+- Database roles: `iam_app` (RLS enforced; no UPDATE/DELETE on `audit_events`), `iam_worker` (the same rights; the purge jobs need no more, see §5), `iam_migrator` (DDL). The application never connects as a superuser or as the table owner. `serve`/`worker` use `IAM_DB_URL` (app role) and `iam migrate` uses `IAM_MIGRATE_DB_URL` (migrator). The dev stack creates `iam_app` in `deploy/compose/postgres-init/`; production roles are provisioned with the production deployment (M8).
 - **`@>` filters and RLS** (123ru7v3cjf): in a tenant-scoped query PostgreSQL does not use `memberships_attr_gin`. RLS conditions must be checked before any operator that is not leakproof, and `@>` is not (only a superuser could mark it so, which would weaken the isolation). An attribute filter therefore reads the Tenant's Memberships through the `(tenant_id, account_id)` index and checks each: 30 ms for a Tenant with 20,000 Members, growing with the Tenant's size, not the platform's. The GIN index serves only roles that bypass RLS.
 - A tenant-scoped API listing users **joins through `memberships`** (which RLS filters) to `accounts`, so a Tenant never sees Accounts that are not its Members.
 
@@ -755,7 +770,7 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 
 | Data | Rule |
 |---|---|
-| `refresh_tokens` used/expired | delete after 30 days |
+| `refresh_tokens` used/revoked/expired | delete after 30 days |
 | `iam_sessions` / `grants` revoked/expired | delete after 90 days |
 | `sms_usage` | delete days older than 90 days |
 | `outbox_events` processed | delete after 7 days; while a `webhook_deliveries` row refers to it, with that row (a replay needs the payload) |
@@ -766,3 +781,13 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | Accounts `pending_deletion` > 14 days | purge, scrub personal data from audit rows |
 | Orphaned Accounts idle 12 months | warn at 11 months, purge at 12 |
 | `used_client_assertions`, `idempotency_keys` | delete after expiry |
+
+Built in 123ru7v3chk (`internal/worker`): each rule is a job that takes an advisory lock, so one worker does it, once per interval. The time counts from the first of the events named, and a row goes at the moment its time is over, not before. A job that works on Accounts or Tenants does each in its own transaction and checks again, under a lock, that it is still due; one that fails does not stop the others. A failed job runs again after 5 minutes. Metrics and alerts: [11 §6](11-operations.md). A run that changed something is audited as `job.completed` (job, count) on the platform chain.
+
+**Scrubbing an Account** (`audit_scrub_account`). What goes: the IP and User-Agent of the events the Account caused, or that have it as subject and no known actor (a failed sign-in), and the reasons written about it. What stays: IDs, action, time, result, and `details`, which by rule hold no personal data (IDs, kinds, counts, keys). Somebody else's IP stays, also on an event about the Account.
+
+- The chain still verifies. Its hash covers a salted hash of the personal data instead of the data; scrubbing deletes the data and the salt. Without the salt, the hash that stays cannot be used to try out IP addresses.
+- Events from before this (`hash_version` 1) have the data in their hash. A scrubbed one becomes version 0: only its place in the chain is checked. `audit.Verify` accepts versions 0 and 1 only before the first version 2 of a chain.
+- The function refuses an Account that still exists, and the append-only trigger lets nothing through but this change.
+
+**Audit retention** (`audit_drop_partitions`). A month is dropped when its last day is more than 12 months ago; the function never keeps less, whoever calls it. Each chain first gets a checkpoint, from which new events and `audit.Verify` continue. Dropping stops all writes to the log for a moment, so it waits at most 5 s for its lock and otherwise tries again later.

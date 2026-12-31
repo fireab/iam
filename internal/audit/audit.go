@@ -176,7 +176,18 @@ func Append(ctx context.Context, tx pgx.Tx, e Event) (Recorded, error) {
 		Details:          details,
 		PrevHash:         prev,
 	}
-	row.Hash, err = hashRow(prev, fromInsert(row))
+	hashed := fromInsert(row)
+	from, err := newCommitted(hashed.origin())
+	if err != nil {
+		return Recorded{}, fmt.Errorf("audit: hash: %w", err)
+	}
+	reason, err := newCommitted(hashed.Reason != nil, hashed.Reason)
+	if err != nil {
+		return Recorded{}, fmt.Errorf("audit: hash: %w", err)
+	}
+	row.HashVersion = hashCommitted
+	row.OriginSalt, row.OriginHash, row.ReasonSalt, row.ReasonHash = from.salt, from.hash, reason.salt, reason.hash
+	row.Hash, err = hashCommittedRow(prev, hashed, from.hash, reason.hash)
 	if err != nil {
 		return Recorded{}, fmt.Errorf("audit: hash: %w", err)
 	}
@@ -195,23 +206,29 @@ type Report struct {
 	Events   int64
 }
 
-// Limitations, addressed by a follow-up ticket: removing the newest events of
-// a chain leaves a shorter valid chain (needs signed chain-head checkpoints),
-// and chains whose oldest partitions were dropped by retention or whose rows
-// were scrubbed need checkpoint-based verification.
+// Limitation: removing the newest events of a chain leaves a shorter valid
+// chain (it needs signed chain-head checkpoints).
 
 // verifyPageSize bounds memory while walking a chain.
 const verifyPageSize = 500
 
 // Verify walks a chain in sequence order inside tx and checks that sequence
-// numbers are contiguous from 1, each prev_hash equals the previous hash and
-// each hash matches its row. The first failure is returned as ErrChainBroken
+// numbers are contiguous from 1, or from the checkpoint that retention left
+// (DropOld), each prev_hash equals the previous hash and each hash matches its
+// row. Scrubbed personal data (ScrubAccount) is no failure. The first failure is returned as ErrChainBroken
 // with the sequence number. A scheduled worker job will run it
 // (docs/11-operations.md §6: "audit chain verification failure" alert).
 func Verify(ctx context.Context, tx pgx.Tx, chainKey string) (Report, error) {
 	q := dbgen.New(tx)
 	report := Report{ChainKey: chainKey}
 	prev, after := genesis, int64(0)
+	switch from, err := q.GetAuditCheckpoint(ctx, chainKey); {
+	case err == nil:
+		prev, after = from.Hash, from.Seq
+	case !errors.Is(err, pgx.ErrNoRows):
+		return report, fmt.Errorf("audit: read checkpoint: %w", err)
+	}
+	version := int16(hashScrubbed)
 	for {
 		rows, err := q.ListAuditChain(ctx, dbgen.ListAuditChainParams{ChainKey: chainKey, AfterSeq: after, PageSize: verifyPageSize})
 		if err != nil {
@@ -224,14 +241,14 @@ func Verify(ctx context.Context, tx pgx.Tx, chainKey string) (Report, error) {
 				return report, fmt.Errorf("%w: %s at seq %d: expected seq %d", ErrChainBroken, chainKey, r.Seq, want)
 			case !bytes.Equal(r.PrevHash, prev):
 				return report, fmt.Errorf("%w: %s at seq %d: prev_hash does not match the previous event", ErrChainBroken, chainKey, r.Seq)
+			case version == hashCommitted && r.HashVersion != hashCommitted:
+				// Else calling a row old would be a way around its hash.
+				return report, fmt.Errorf("%w: %s at seq %d: hash version %d after version %d", ErrChainBroken, chainKey, r.Seq, r.HashVersion, version)
 			}
-			sum, err := hashRow(prev, fromStored(r))
-			if err != nil {
+			if err := verifyRow(prev, r); err != nil {
 				return report, fmt.Errorf("%w: %s at seq %d: %w", ErrChainBroken, chainKey, r.Seq, err)
 			}
-			if !bytes.Equal(sum, r.Hash) {
-				return report, fmt.Errorf("%w: %s at seq %d: content does not match its hash", ErrChainBroken, chainKey, r.Seq)
-			}
+			version = r.HashVersion
 			prev, after = r.Hash, r.Seq
 			report.Events++
 		}
