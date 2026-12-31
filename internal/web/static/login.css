@@ -66,6 +66,12 @@ textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset:
 label.check { font-weight: 400; }
 .status { font-weight: 600; }
 .status.active { color: var(--ok); }
-.status.suspended, .status.disabled, .status.deleted, .status.pending_deletion { color: var(--err); }
+.status.delivered { color: var(--ok); }
+.status.suspended, .status.disabled, .status.failed, .status.expired, .status.deleted, .status.pending_deletion { color: var(--err); }
 .audit li > span { display: block; }
 .filter { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0 16px; align-items: end; }
+.console pre { overflow-x: auto; }
+.console .error ul { margin: 0; padding-left: 1.2em; }
+.console details { margin-top: 8px; }
+.console fieldset fieldset { border-style: dashed; }
+.console input[type=checkbox] { margin-right: 6px; }

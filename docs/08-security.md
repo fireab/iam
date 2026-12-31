@@ -53,7 +53,10 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
   - the second factor, passed in this IAM Session, if the Account has one. A stolen password is then not enough to remove it, or to read the Account's phone numbers: they are masked until then.
 
   The portal shows a confirm page for what is missing, and hides the forms until then. Wrong answers there count in the same limits as at sign-in. Ending sessions, answering an Invitation, withdrawing a Consent and editing the name need only the session and the CSRF token.
-- The account portal's form token is the HMAC of the `__Host-iam_csrf` cookie ‖ IAM Session (the same as `X-CSRF-Token` on `/me`); before sign-in, of the cookie ‖ a fixed value.
+- **The Tenant console** (123ru7v3chd) uses the ordinary IAM Session, under the Tenant's Policy and always with the second factor if the Account has one ([06](06-policy.md) §4). On every request it checks that the Account has an active Membership in an active Tenant with `tenant_admin`; to anyone else the Tenant answers `404`, and so does an ID of another Tenant.
+  - A sign-in at most 10 minutes old is needed for what gives lasting access or changes how everybody signs in: who is a Tenant Admin (also suspending, reactivating or removing one), Clients with their Credentials, Roles, Permissions, Claim Mapping and Client Policy, the Tenant Policy, and webhook endpoints. The other forms need the session and the CSRF token. Every form counts in the per-IP limit of the sign-in form posts (§5).
+  - A Client secret, a webhook secret and a private key made for a Client are in the answer to the form only (`Cache-Control: no-store`). The IAM keeps no private key of a Client. A key set with a private key in it is refused.
+- The form token of the account portal and the Tenant console is the HMAC of the `__Host-iam_csrf` cookie ‖ IAM Session (the same as `X-CSRF-Token` on `/me`); before sign-in, of the cookie ‖ a fixed value.
 - Login pages cannot be embedded in frames (clickjacking).
 
 ## 5. Abuse & enumeration protection

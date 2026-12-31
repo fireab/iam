@@ -13,7 +13,6 @@ import (
 
 	"github.com/fireab/iam/internal/events/webhooks"
 	"github.com/fireab/iam/internal/httpapi/apigen"
-	"github.com/fireab/iam/internal/oidcprovider"
 )
 
 // ListWebhooks lists the Tenant's webhook endpoints.
@@ -23,7 +22,7 @@ func (s *Server) ListWebhooks(ctx context.Context, r apigen.ListWebhooksRequestO
 		return nil, err
 	}
 	var rows []webhooks.Endpoint
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		var err error
 		rows, err = webhooks.List(ctx, tx, by.TenantID, after, int32(limit)+1) // #nosec G115 -- at most maxLimit
 		return err
@@ -43,8 +42,8 @@ func (s *Server) CreateWebhook(ctx context.Context, r apigen.CreateWebhookReques
 	in := webhooks.Settings{URL: r.Body.Url, EventTypes: eventTypes(r.Body.EventTypes), Enabled: true}
 	set(&in.Enabled, r.Body.Enabled)
 	var out apigen.WebhookCreated
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
-		e, secret, err := s.Webhooks.Create(ctx, tx, by.TenantID, in, clientActor(by.ID))
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
+		e, secret, err := s.Webhooks.Create(ctx, tx, by.TenantID, in, by.Actor)
 		if err != nil {
 			return webhookError(err)
 		}
@@ -68,7 +67,7 @@ func (s *Server) GetWebhook(ctx context.Context, r apigen.GetWebhookRequestObjec
 		return nil, err
 	}
 	var out apigen.Webhook
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		e, err := webhooks.Get(ctx, tx, by.TenantID, id)
 		out = webhook(e)
 		return webhookError(err)
@@ -89,7 +88,7 @@ func (s *Server) UpdateWebhook(ctx context.Context, r apigen.UpdateWebhookReques
 		return nil, errNothingToChange
 	}
 	var out apigen.Webhook
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		e, err := webhooks.Lock(ctx, tx, by.TenantID, id)
 		if err != nil {
 			return webhookError(err)
@@ -103,7 +102,7 @@ func (s *Server) UpdateWebhook(ctx context.Context, r apigen.UpdateWebhookReques
 		if b.EventTypes != nil {
 			in.EventTypes = eventTypes(*b.EventTypes)
 		}
-		e, err = s.Webhooks.Update(ctx, tx, by.TenantID, e, in, clientActor(by.ID))
+		e, err = s.Webhooks.Update(ctx, tx, by.TenantID, e, in, by.Actor)
 		out = webhook(e)
 		return webhookError(err)
 	}); err != nil {
@@ -118,12 +117,12 @@ func (s *Server) DeleteWebhook(ctx context.Context, r apigen.DeleteWebhookReques
 	if err != nil {
 		return nil, err
 	}
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		e, err := webhooks.Lock(ctx, tx, by.TenantID, id)
 		if err != nil {
 			return webhookError(err)
 		}
-		return webhooks.Delete(ctx, tx, by.TenantID, e, clientActor(by.ID))
+		return webhooks.Delete(ctx, tx, by.TenantID, e, by.Actor)
 	}); err != nil {
 		return nil, err
 	}
@@ -137,9 +136,9 @@ func (s *Server) TestWebhook(ctx context.Context, r apigen.TestWebhookRequestObj
 		return nil, err
 	}
 	var out webhooks.Delivery
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		var err error
-		out, err = webhooks.Test(ctx, tx, by.TenantID, id, clientActor(by.ID))
+		out, err = webhooks.Test(ctx, tx, by.TenantID, id, by.Actor)
 		return webhookError(err)
 	}); err != nil {
 		return nil, err
@@ -165,7 +164,7 @@ func (s *Server) ListWebhookDeliveries(ctx context.Context, r apigen.ListWebhook
 		}
 	}
 	var rows []webhooks.Delivery
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		if _, err := webhooks.Get(ctx, tx, by.TenantID, id); err != nil {
 			return webhookError(err)
 		}
@@ -190,9 +189,9 @@ func (s *Server) ReplayWebhookDelivery(ctx context.Context, r apigen.ReplayWebho
 		return nil, err
 	}
 	var out webhooks.Delivery
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		var err error
-		out, err = webhooks.Replay(ctx, tx, by.TenantID, id, clientActor(by.ID))
+		out, err = webhooks.Replay(ctx, tx, by.TenantID, id, by.Actor)
 		return webhookError(err)
 	}); err != nil {
 		return nil, err

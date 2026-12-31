@@ -1,0 +1,5 @@
+Subject: You are no longer an admin of {{.Tenant}}
+
+An admin of {{.Tenant}} took the admin role from your account. You are still a member.
+
+If you did not expect this, contact {{.Tenant}}.

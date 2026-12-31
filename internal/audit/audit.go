@@ -88,12 +88,13 @@ type Recorded struct {
 }
 
 // ChainKey is the chain an event belongs to: its Tenant; else, for an
-// Account's own action, that Account; else the platform chain.
+// Account's own action, that Account; else the platform chain. A Tenant Admin
+// who has an Account created acts on another one.
 func (e Event) ChainKey() string {
 	switch {
 	case e.TenantID != nil:
 		return e.TenantID.String()
-	case e.ActorType == ActorAccount && e.SubjectAccountID != nil:
+	case e.ActorType == ActorAccount && e.SubjectAccountID != nil && (e.ActorID == nil || *e.ActorID == *e.SubjectAccountID):
 		return "account:" + e.SubjectAccountID.String()
 	default:
 		return PlatformChain

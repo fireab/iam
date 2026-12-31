@@ -1,7 +1,9 @@
 package web
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -23,4 +25,52 @@ func (l *Login) APICSRF(r *http.Request, sessionID uuid.UUID) string {
 		return ""
 	}
 	return l.csrfToken(c.Value, apiCSRF(sessionID))
+}
+
+// MissingTenantConsoleTexts are the texts the Tenant console builds the ID of
+// that a language does not have.
+func MissingTenantConsoleTexts() []string {
+	var ids []string
+	add := func(prefix string, names ...string) {
+		for _, n := range names {
+			ids = append(ids, "console."+prefix+n)
+		}
+	}
+	add("nav.", tenantNav...)
+	add("done.", tenantConsoleDone...)
+	add("status.", "active", "pending", "suspended", "disabled", "off", "expired", "delivered", "failed")
+	add("blocked.", "mfa_enroll", "verify_identifier", "login_identifier", "change_password", "unsupported")
+	add("attributes.type.", "string", "number", "bool", "enum", "date")
+	add("claims.source.", "attribute", "profile", "roles", "permissions", "static")
+	add("error.", "not_found", "validation_failed", "invalid_request", "precondition_failed", "own_membership", "already_member", "onboarding_method_not_allowed",
+		"password_refused", "role_not_assignable", "resend_limit_reached", "invalid_state", "already_exists", "in_use", "not_owner", "claim_reserved", "policy_invalid",
+		"policy_looser", "policy_conflict", "url_not_allowed", "limit_reached", "keys")
+	for _, d := range faultDetails {
+		add("detail.", d.name)
+	}
+	add("detail.", "client")
+	for _, g := range policyGroups {
+		add("policy.group.", g.Name)
+		for _, s := range g.Settings {
+			add("policy.", s.Path)
+			add("policy.option.", s.Options...)
+		}
+	}
+	var out []string
+	for _, lang := range []string{"en", "am"} {
+		raw, err := localeFS.ReadFile("locales/active." + lang + ".json")
+		texts := map[string]string{}
+		if err == nil {
+			err = json.Unmarshal(raw, &texts)
+		}
+		if err != nil {
+			return []string{err.Error()}
+		}
+		for _, id := range ids {
+			if strings.TrimSpace(texts[id]) == "" {
+				out = append(out, lang+": "+id)
+			}
+		}
+	}
+	return out
 }

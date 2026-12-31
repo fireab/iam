@@ -117,13 +117,14 @@ type callerKey struct{}
 var errNoCaller = errors.New("httpapi: no caller in the context")
 
 // CallerFrom is the caller of an authorized request.
-func CallerFrom(ctx context.Context) (oidcprovider.ServiceCaller, bool) {
-	c, ok := ctx.Value(callerKey{}).(oidcprovider.ServiceCaller)
+func CallerFrom(ctx context.Context) (Caller, bool) {
+	c, ok := ctx.Value(callerKey{}).(Caller)
 	return c, ok
 }
 
 // InTenant runs fn in a transaction of the caller's Tenant. It is how
-// handlers reach Tenant data: the Tenant comes from the verified token and
+// handlers reach Tenant data: the Tenant comes from the verified token, or for
+// a Tenant Admin from the checked Membership, and
 // cannot be passed in (docs/07 §1), and row-level security hides every other
 // Tenant's rows.
 func InTenant(ctx context.Context, pool *db.Pool, fn func(pgx.Tx) error) error {
@@ -179,7 +180,7 @@ func (h *handler) authorize(next http.Handler) http.Handler {
 				Title: "The token does not allow this", Detail: op.needs()})
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, caller)))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, serviceCaller(caller))))
 	})
 }
 

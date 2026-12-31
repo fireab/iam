@@ -31,9 +31,9 @@
 
 | Concern | Choice | |
 |---|---|---|
-| Interaction | **htmx 2.x** (served locally), added with the first page that needs partial updates (MFA, consoles). The M1 login pages are plain HTML forms and work without JavaScript; the CSRF check already accepts `X-CSRF-Token` for `hx-headers` | ✅ |
+| Interaction | **htmx 2.x** (served locally), added with the first page that needs partial updates. So far none does: the login pages, the account portal and both consoles are plain HTML forms and, passkeys apart, work without JavaScript; the CSRF check already accepts `X-CSRF-Token` for `hx-headers` | ✅ |
 | Templates | `html/template` (stdlib, auto-escaping, embedded in the binary; no code generation step) | ✅ |
-| CSS | Login: one hand-written stylesheet (`internal/web/static`). Tailwind standalone CLI decided with the consoles (M6) | ◻ |
+| CSS | Login: one hand-written stylesheet (`internal/web/static`). The consoles use it too (M6), so no Tailwind | ✅ |
 | WebAuthn JS | Small vanilla JS module for `navigator.credentials` (`internal/web/static/passkey.js`) | ✅ |
 
 ## Data & infrastructure

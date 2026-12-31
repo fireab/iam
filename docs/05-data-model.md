@@ -206,6 +206,7 @@ CREATE TABLE memberships (
   updated_at  timestamptz NOT NULL DEFAULT now(),
   version     bigint NOT NULL DEFAULT 1,     -- 00030: the ETag; grows with status, attributes and Roles
   tenant_admin boolean NOT NULL DEFAULT false, -- 00035: a Tenant Admin (docs/04 F14)
+  sessions_revoked_at timestamptz,                 -- 00036: sessions older than this re-authenticate for the Tenant console (docs/04 F10)
   CONSTRAINT memberships_tenant_account UNIQUE (tenant_id, account_id),
   CONSTRAINT memberships_id_tenant UNIQUE (id, tenant_id)   -- 00022, for membership_roles
 );

@@ -1,0 +1,25 @@
+{{define "content"}}{{$url := .URL "clients" .Data.Client.ID}}
+<p class="who">{{.Data.Client.Name}}</p>
+<p>{{.M "console.claims.intro"}}</p>
+{{if .Data.Rows}}<table>
+<thead><tr><th scope="col">{{.M "console.claims.claim"}}</th><th scope="col">{{.M "console.claims.source"}}</th><th scope="col">{{.M "console.claims.scope"}}</th><th scope="col">{{.M "console.claims.in"}}</th><th></th></tr></thead>
+<tbody>
+{{range .Data.Rows}}<tr><td><code>{{.Claim}}</code></td><td>{{.From}}</td><td><code>{{.RequiredScope}}</code></td><td>{{range .In}}{{.}}<br>{{end}}</td><td>{{if not $.Locked}}<form method="post" action="{{$url}}/claims/remove">{{template "csrf" $}}{{template "etag" $.Data.Etag}}<input type="hidden" name="claim" value="{{.Claim}}"><button type="submit" class="danger" aria-label="{{$.M "console.remove"}} {{.Claim}}">{{$.M "console.remove"}}</button></form>{{end}}</td></tr>
+{{end}}</tbody></table>{{else}}<p>{{.M "platform.none"}}</p>{{end}}
+{{if .Locked}}{{template "locked" .}}{{else}}<section>
+<h2>{{.M "console.claims.add"}}</h2>
+<form method="post" action="{{$url}}/claims">{{template "form" args . "claim"}}{{template "etag" (.Val "claim" "etag" .Data.Etag)}}
+  <label for="claim">{{.M "console.claims.claim"}}</label><input id="claim" name="claim" type="text" value="{{.Val "claim" "claim" ""}}" autocapitalize="none" spellcheck="false" required>
+  <label for="source">{{.M "console.claims.source"}}</label>
+  <select id="source" name="source">{{range .Data.Sources}}<option value="{{.}}"{{if $.Has "claim" "source" . false}} selected{{end}}>{{$.M (print "console.claims.source." .)}}</option>{{end}}</select>
+  <label for="value">{{.M "console.claims.value"}}</label><input id="value" name="value" type="text" value="{{.Val "claim" "value" ""}}" spellcheck="false">
+  <p class="hint">{{.M "console.claims.value_hint"}}</p>
+  <label for="required_scope">{{.M "console.claims.scope"}}</label><input id="required_scope" name="required_scope" type="text" value="{{.Val "claim" "required_scope" "profile"}}" autocapitalize="none" spellcheck="false" required>
+  <fieldset><legend>{{.M "console.claims.in"}}</legend>
+  <label class="check"><input type="checkbox" name="in_access_token" value="1"{{if .Has "claim" "in_access_token" "1" true}} checked{{end}}> access token</label>
+  <label class="check"><input type="checkbox" name="in_id_token" value="1"{{if .Has "claim" "in_id_token" "1" false}} checked{{end}}> ID token</label>
+  <label class="check"><input type="checkbox" name="in_userinfo" value="1"{{if .Has "claim" "in_userinfo" "1" true}} checked{{end}}> userinfo</label></fieldset>
+  <button type="submit">{{.M "console.add"}}</button>
+</form>
+</section>{{end}}
+{{end}}

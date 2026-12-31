@@ -1,0 +1,1 @@
+You are no longer an admin of {{.Tenant}}. If you did not expect this, contact {{.Tenant}}.

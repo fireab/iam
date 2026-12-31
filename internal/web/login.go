@@ -25,6 +25,7 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/contact"
 	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/httpapi"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/oidcprovider"
@@ -35,6 +36,7 @@ import (
 	"github.com/fireab/iam/internal/ratelimit"
 	"github.com/fireab/iam/internal/recovery"
 	"github.com/fireab/iam/internal/session"
+	"github.com/fireab/iam/internal/stepup"
 	"github.com/fireab/iam/internal/token"
 )
 
@@ -78,6 +80,7 @@ type Requests interface {
 	Consent(ctx context.Context, id string, sessionID uuid.UUID, actor audit.Actor) (oidcprovider.ConsentRequest, error)
 	GiveConsent(ctx context.Context, id string, sessionID uuid.UUID, shown []string, actor audit.Actor) (oidcprovider.Next, error)
 	DeclineConsent(ctx context.Context, id string, sessionID uuid.UUID, actor audit.Actor) (oidcprovider.Next, error)
+	EnterConsole(ctx context.Context, sess session.Session, tenantID uuid.UUID) (stepup.Step, bool, error)
 	SignOutDevice(ctx context.Context, id string, sessionID, target uuid.UUID, by audit.Actor) error
 }
 
@@ -110,6 +113,9 @@ type LoginConfig struct {
 	Accounts *account.Service
 	// Admin is what the Platform console does; nil serves no console.
 	Admin *platformadmin.Service
+	// API has the operations of the Management API, which the Tenant console
+	// runs; nil serves no Tenant console. It needs Accounts.
+	API *httpapi.Server
 	// PhoneRegion is the country (ISO 3166-1 alpha-2) of phone numbers
 	// typed without a country code.
 	PhoneRegion string
@@ -170,6 +176,13 @@ func NewLogin(cfg LoginConfig) (*Login, error) {
 		}
 		pages[name] = t
 	}
+	for _, name := range tenantConsolePages {
+		t, err := template.New(name).Funcs(portalFuncs).ParseFS(templateFS, "templates/console.html", "templates/"+name+".html")
+		if err != nil {
+			return nil, err
+		}
+		pages[name] = t
+	}
 	sub, err := fs.Sub(staticFS, "static")
 	if err != nil {
 		return nil, err
@@ -180,8 +193,8 @@ func NewLogin(cfg LoginConfig) (*Login, error) {
 	}, nil
 }
 
-// Handler serves /login, /login/*, /invite/*, /account, /account/*, /platform
-// and /platform/*.
+// Handler serves /login, /login/*, /invite/*, /account, /account/*, /console,
+// /console/*, /platform and /platform/*.
 func (l *Login) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+LoginPath, l.identifierPage)
@@ -218,6 +231,9 @@ func (l *Login) Handler() http.Handler {
 	}
 	if l.cfg.Accounts != nil {
 		l.portalRoutes(mux)
+	}
+	if l.cfg.Accounts != nil && l.cfg.API != nil {
+		l.tenantConsoleRoutes(mux)
 	}
 	if l.cfg.Admin != nil {
 		l.consoleRoutes(mux)

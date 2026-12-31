@@ -182,6 +182,8 @@ func NewHandler(deps Deps) http.Handler {
 		mux.Handle(onboarding.InvitePath, deps.Login)
 		mux.Handle("/account", deps.Login)
 		mux.Handle("/account/", deps.Login)
+		mux.Handle("/console", deps.Login)
+		mux.Handle("/console/", deps.Login)
 		mux.Handle("/platform", deps.Login)
 		mux.Handle("/platform/", deps.Login)
 	}

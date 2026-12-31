@@ -1,0 +1,52 @@
+{{define "content"}}
+<p>{{.M "console.clients.intro"}}</p>
+{{if .Data.Rows}}<table>
+<thead><tr><th scope="col">{{.M "platform.name"}}</th><th scope="col">client_id</th><th scope="col">{{.M "platform.client.type"}}</th><th scope="col">{{.M "platform.status"}}</th></tr></thead>
+<tbody>
+{{range .Data.Rows}}<tr><td><a href="{{$.URL "clients" .Id}}">{{.Name}}</a></td><td><code>{{.ClientId}}</code></td><td>{{$.M (print "platform.client.type." .Type)}}</td><td>{{if .Enabled}}{{template "status" args $ "active"}}{{else}}{{template "status" args $ "disabled"}}{{end}}</td></tr>
+{{end}}</tbody></table>
+{{else}}<p>{{.M "platform.none"}}</p>{{end}}
+{{template "next" .}}
+{{if .Locked}}{{template "locked" .}}{{end}}
+<section>
+<h2>{{.M "platform.nav.clients"}}</h2>
+<p>{{.M "console.clients.platform_intro"}}</p>
+{{if .Data.Platform}}<ul class="devices">
+{{range .Data.Platform}}  <li><span class="device">{{.Name}} · {{if .Enabled}}{{template "status" args $ "active"}}{{else}}{{template "status" args $ "off"}}{{end}}</span>
+    {{if .Enabled}}<span class="device-meta"><a href="{{$.URL "clients" .Id "roles"}}">{{$.M "console.roles.title"}}</a> · <a href="{{$.URL "clients" .Id "claims"}}">{{$.M "console.claims.title"}}</a> · <a href="{{$.URL "clients" .Id "policy"}}">{{$.M "console.policy.client_title"}}</a></span>{{end}}
+    {{if not $.Locked}}<form method="post" action="{{$.URL "clients" .Id "enablement"}}">{{template "csrf" $}}{{template "etag" .Etag}}{{if .Enabled}}<button type="submit" name="enabled" value="no" class="danger" aria-label="{{$.M "console.clients.disable"}} {{.Name}}">{{$.M "console.clients.disable"}}</button>{{else}}<button type="submit" name="enabled" value="yes" class="secondary" aria-label="{{$.M "console.clients.enable"}} {{.Name}}">{{$.M "console.clients.enable"}}</button>{{end}}</form>{{end}}
+  </li>
+{{end}}</ul>{{else}}<p>{{.M "platform.none"}}</p>{{end}}
+</section>
+{{if not .Locked}}<section>
+<h2>{{.M "console.clients.create_app"}}</h2>
+<form method="post" action="{{.URL "clients"}}">{{template "form" args . "app"}}
+  <label for="app-name">{{.M "platform.name"}}</label>
+  <input id="app-name" name="name" type="text" value="{{.Val "app" "name" ""}}" required>
+  <label for="app-type">{{.M "platform.client.type"}}</label>
+  <select id="app-type" name="type">{{range (args "confidential" "public")}}<option value="{{.}}"{{if $.Has "app" "type" . false}} selected{{end}}>{{$.M (print "platform.client.type." .)}}</option>{{end}}</select>
+  <label for="app-auth">{{.M "platform.client.auth_method"}}</label>
+  <select id="app-auth" name="auth_method">{{range (args "private_key_jwt" "client_secret_basic" "client_secret_post" "none")}}<option{{if $.Has "app" "auth_method" . false}} selected{{end}}>{{.}}</option>{{end}}</select>
+  <p class="hint">{{.M "console.client.auth_hint"}}</p>
+  {{template "app_fields" args . "app" false}}
+  <label for="app-keys">{{.M "console.client.keys"}}</label>
+  <textarea id="app-keys" name="keys" rows="3" spellcheck="false">{{.Val "app" "keys" ""}}</textarea>
+  <label class="check"><input type="checkbox" name="development" value="1"{{if .Has "app" "development" "1" false}} checked{{end}}> {{.M "platform.client.development"}}</label>
+  <button type="submit">{{.M "console.clients.create_app"}}</button>
+</form>
+</section>
+<section>
+<h2>{{.M "console.clients.create_service"}}</h2>
+<p>{{.M "console.clients.service_body"}}</p>
+<form method="post" action="{{.URL "clients"}}">{{template "form" args . "service"}}<input type="hidden" name="type" value="service">
+  <label for="service-name">{{.M "platform.name"}}</label>
+  <input id="service-name" name="name" type="text" value="{{.Val "service" "name" ""}}" required>
+  <label for="service-auth">{{.M "platform.client.auth_method"}}</label>
+  <select id="service-auth" name="auth_method">{{range (args "private_key_jwt" "client_secret_basic" "client_secret_post")}}<option{{if $.Has "service" "auth_method" . false}} selected{{end}}>{{.}}</option>{{end}}</select>
+  {{template "service_fields" args . "service" false}}
+  <label for="service-keys">{{.M "console.client.keys"}}</label>
+  <textarea id="service-keys" name="keys" rows="3" spellcheck="false">{{.Val "service" "keys" ""}}</textarea>
+  <button type="submit">{{.M "console.clients.create_service"}}</button>
+</form>
+</section>{{end}}
+{{end}}

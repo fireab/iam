@@ -124,7 +124,7 @@ func (h *handler) idempotent(next http.Handler) http.Handler {
 // keyOwner names the caller whose key it is; empty if there is none.
 func keyOwner(ctx context.Context) string {
 	if c, ok := CallerFrom(ctx); ok {
-		return "client:" + c.ID.String()
+		return "client:" + c.ClientID.String()
 	}
 	if c, ok := AccountFrom(ctx); ok {
 		return "account:" + c.AccountID.String()

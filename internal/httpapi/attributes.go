@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/httpapi/apigen"
-	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/tenancy"
 )
 
@@ -20,7 +19,7 @@ func (s *Server) ListAttributeDefinitions(ctx context.Context, r apigen.ListAttr
 		return nil, err
 	}
 	var rows []tenancy.AttributeDefinition
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		var err error
 		rows, err = tenancy.ListAttributeDefinitions(ctx, tx, by.TenantID, after, int32(limit)+1) // #nosec G115 -- at most maxLimit
 		return err
@@ -42,8 +41,8 @@ func (s *Server) CreateAttributeDefinition(ctx context.Context, r apigen.CreateA
 	set(&def.Required, r.Body.Required)
 	set(&def.UserEditable, r.Body.UserEditable)
 	var out apigen.AttributeDefinition
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
-		id, err := tenancy.DefineAttribute(ctx, tx, by.TenantID, def, clientActor(by.ID))
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
+		id, err := tenancy.DefineAttribute(ctx, tx, by.TenantID, def, by.Actor)
 		if err != nil {
 			return definitionError(err)
 		}
@@ -65,7 +64,7 @@ func (s *Server) GetAttributeDefinition(ctx context.Context, r apigen.GetAttribu
 		return nil, err
 	}
 	var out apigen.AttributeDefinition
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		d, err := tenancy.GetAttributeDefinition(ctx, tx, by.TenantID, id)
 		out = attributeDefinition(d)
 		return definitionError(err)
@@ -86,7 +85,7 @@ func (s *Server) UpdateAttributeDefinition(ctx context.Context, r apigen.UpdateA
 		return nil, errNothingToChange
 	}
 	var out apigen.AttributeDefinition
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		d, err := tenancy.LockAttributeDefinition(ctx, tx, by.TenantID, id)
 		if err != nil {
 			return definitionError(err)
@@ -103,7 +102,7 @@ func (s *Server) UpdateAttributeDefinition(ctx context.Context, r apigen.UpdateA
 		set(&def.EnumValues, b.EnumValues)
 		set(&def.Required, b.Required)
 		set(&def.UserEditable, b.UserEditable)
-		if err := tenancy.ChangeAttribute(ctx, tx, by.TenantID, def, clientActor(by.ID)); err != nil {
+		if err := tenancy.ChangeAttribute(ctx, tx, by.TenantID, def, by.Actor); err != nil {
 			return definitionError(err)
 		}
 		d, err = tenancy.GetAttributeDefinition(ctx, tx, by.TenantID, id)
@@ -121,12 +120,12 @@ func (s *Server) DeleteAttributeDefinition(ctx context.Context, r apigen.DeleteA
 	if err != nil {
 		return nil, err
 	}
-	if err := s.inTenant(ctx, func(tx pgx.Tx, by oidcprovider.ServiceCaller) error {
+	if err := s.inTenant(ctx, func(tx pgx.Tx, by Caller) error {
 		d, err := tenancy.LockAttributeDefinition(ctx, tx, by.TenantID, id)
 		if err != nil {
 			return definitionError(err)
 		}
-		return definitionError(tenancy.DeleteAttribute(ctx, tx, by.TenantID, d.Key, clientActor(by.ID)))
+		return definitionError(tenancy.DeleteAttribute(ctx, tx, by.TenantID, d.Key, by.Actor))
 	}); err != nil {
 		return nil, err
 	}

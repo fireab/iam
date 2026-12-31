@@ -40,7 +40,7 @@ func OwnMemberships(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) ([]OwnM
 		}
 		out[i] = OwnMembership{
 			Membership: Membership{ID: r.ID, TenantID: r.TenantID, AccountID: accountID, Status: r.Status,
-				Attributes: attributes, Version: r.Version, CreatedAt: r.CreatedAt.Time},
+				Attributes: attributes, TenantAdmin: r.TenantAdmin, Version: r.Version, CreatedAt: r.CreatedAt.Time},
 			Tenant: Tenant{ID: r.TenantID, Slug: r.Slug, Name: r.Name}, Roles: roles,
 			InvitationID: r.InvitationID, Editable: r.Editable,
 		}

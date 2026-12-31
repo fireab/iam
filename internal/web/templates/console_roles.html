@@ -1,0 +1,44 @@
+{{define "content"}}{{$url := .URL "clients" .Data.Client.ID}}{{$edit := not (or .Locked .Data.Client.Platform)}}
+<p class="who">{{.Data.Client.Name}}</p>
+{{if .Data.Client.Platform}}<p class="hint">{{.M "console.roles.platform"}}</p>{{else}}<p><a href="{{$url}}">{{.M "account.back"}}</a></p>{{if .Locked}}{{template "locked" .}}{{end}}{{end}}
+{{if .Data.Roles}}<ul class="devices">
+{{range .Data.Roles}}{{$form := print "role-" .Id}}{{$role := .}}{{$text := ""}}{{with .Description}}{{$text = .}}{{end}}  <li>
+    <span class="device">{{.Name}}</span><span class="device-meta">{{$text}}{{if and $text .Permissions}} · {{end}}{{$.Words .Permissions}}</span>
+    {{if $edit}}<details><summary>{{$.M "platform.client.edit"}}</summary>
+    <form method="post" action="{{$url}}/roles/{{.Id}}">{{template "form" args $ $form}}{{template "etag" ($.Val $form "etag" .Etag)}}
+      <label for="{{$form}}-d">{{$.M "console.description"}}</label><input id="{{$form}}-d" name="description" type="text" value="{{$.Val $form "description" $text}}">
+      {{if $.Data.Permissions}}<fieldset><legend>{{$.M "console.permissions"}}</legend>{{range $.Data.Permissions}}<label class="check"><input type="checkbox" name="permissions" value="{{.Name}}"{{if $.Has $form "permissions" .Name ($.In $role.Permissions .Name)}} checked{{end}}> {{.Name}}</label>{{end}}</fieldset>{{end}}
+      <button type="submit">{{$.M "account.save"}}</button></form>
+    <p>{{$.M "console.roles.delete_body"}}</p>
+    <form method="post" action="{{$url}}/roles/{{.Id}}/delete">{{template "csrf" $}}<button type="submit" class="danger" aria-label="{{$.M "console.delete"}} {{.Name}}">{{$.M "console.delete"}}</button></form></details>{{end}}
+  </li>
+{{end}}</ul>{{else}}<p>{{.M "platform.none"}}</p>{{end}}
+{{if $edit}}<section>
+<h2>{{.M "console.roles.create"}}</h2>
+<form method="post" action="{{$url}}/roles">{{template "form" args . "role"}}
+  <label for="role-name">{{.M "platform.name"}}</label><input id="role-name" name="name" type="text" value="{{.Val "role" "name" ""}}" autocapitalize="none" spellcheck="false" required>
+  <label for="role-description">{{.M "console.description"}}</label><input id="role-description" name="description" type="text" value="{{.Val "role" "description" ""}}">
+  {{if .Data.Permissions}}<fieldset><legend>{{.M "console.permissions"}}</legend>{{range .Data.Permissions}}<label class="check"><input type="checkbox" name="permissions" value="{{.Name}}"{{if $.Has "role" "permissions" .Name false}} checked{{end}}> {{.Name}}</label>{{end}}</fieldset>{{end}}
+  <button type="submit">{{.M "console.add"}}</button>
+</form>
+</section>{{end}}
+<section>
+<h2>{{.M "console.permissions"}}</h2>
+<p>{{.M "console.permissions.intro"}}</p>
+{{if .Data.Permissions}}<ul class="devices">
+{{range .Data.Permissions}}{{$form := print "permission-" .Id}}{{$text := ""}}{{with .Description}}{{$text = .}}{{end}}  <li>
+    <span class="device">{{.Name}}</span><span class="device-meta">{{$text}}</span>
+    {{if $edit}}<details><summary>{{$.M "platform.client.edit"}}</summary>
+    <form method="post" action="{{$url}}/permissions/{{.Id}}">{{template "form" args $ $form}}{{template "etag" ($.Val $form "etag" .Etag)}}
+      <label for="{{$form}}-d">{{$.M "console.description"}}</label><input id="{{$form}}-d" name="description" type="text" value="{{$.Val $form "description" $text}}">
+      <button type="submit">{{$.M "account.save"}}</button></form>
+    <form method="post" action="{{$url}}/permissions/{{.Id}}/delete">{{template "csrf" $}}<button type="submit" class="danger" aria-label="{{$.M "console.delete"}} {{.Name}}">{{$.M "console.delete"}}</button></form></details>{{end}}
+  </li>
+{{end}}</ul>{{else}}<p>{{.M "platform.none"}}</p>{{end}}
+{{if $edit}}<form method="post" action="{{$url}}/permissions">{{template "form" args . "permission"}}
+  <label for="permission-name">{{.M "platform.name"}}</label><input id="permission-name" name="name" type="text" value="{{.Val "permission" "name" ""}}" placeholder="orders:read" autocapitalize="none" spellcheck="false" required>
+  <label for="permission-description">{{.M "console.description"}}</label><input id="permission-description" name="description" type="text" value="{{.Val "permission" "description" ""}}">
+  <button type="submit">{{.M "console.permissions.create"}}</button>
+</form>{{end}}
+</section>
+{{end}}

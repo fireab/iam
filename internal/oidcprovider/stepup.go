@@ -224,12 +224,8 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 	if err != nil {
 		return decision{}, fmt.Errorf("oidcprovider: effective policy: %w", err)
 	}
-	in := stepup.Input{
-		Now: time.Now(), Policy: pol, AuthTime: sess.AuthTime, LastSeen: sess.LastSeen, AMR: sess.AMR,
-		LoginKinds: []string{cmp.Or(sess.LoginKind, string(identity.KindEmail))}, // empty: recorded before phones could sign in
-		SendsEmail: p.storage.sends(identity.KindEmail), SendsSMS: p.storage.sends(identity.KindPhone) && pol.SMS.On(),
-		ACRValues: ar.ACRValues, RequestStart: ar.CreatedAt,
-	}
+	in := p.sessionInput(sess, pol)
+	in.ACRValues, in.RequestStart = ar.ACRValues, ar.CreatedAt
 	if in.RevokedInTenant, err = p.storage.sessions.TenantRevocation(ctx, sess.ID, ar.TenantID); err != nil {
 		return decision{}, err
 	}
@@ -253,7 +249,26 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 		d := time.Duration(*ar.MaxAge) * time.Second // #nosec G115 -- bounded above
 		in.MaxAge = &d
 	}
-	err = p.storage.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+	if err := p.accountInput(ctx, &in, accountID, sess); err != nil {
+		return decision{}, err
+	}
+	step, need := stepup.Evaluate(in)
+	idle, absolute := pol.Session.Lifetimes()
+	return decision{client: c, step: step, need: need, timeouts: session.Timeouts{Idle: idle, Absolute: absolute}, sms: pol.SMS, devices: devices}, nil
+}
+
+// sessionInput is what the Step-up engine looks at of the session and Policy.
+func (p *Provider) sessionInput(sess session.Session, pol policy.Policy) stepup.Input {
+	return stepup.Input{
+		Now: time.Now(), Policy: pol, AuthTime: sess.AuthTime, LastSeen: sess.LastSeen, AMR: sess.AMR,
+		LoginKinds: []string{cmp.Or(sess.LoginKind, string(identity.KindEmail))}, // empty: recorded before phones could sign in
+		SendsEmail: p.storage.sends(identity.KindEmail), SendsSMS: p.storage.sends(identity.KindPhone) && pol.SMS.On(),
+	}
+}
+
+// accountInput adds what it looks at of the Account.
+func (p *Provider) accountInput(ctx context.Context, in *stepup.Input, accountID uuid.UUID, sess session.Session) error {
+	err := p.storage.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		n, err := q.CountConfirmedTOTP(ctx, accountID)
 		if err != nil {
@@ -297,17 +312,15 @@ func (p *Provider) evaluate(ctx context.Context, ar *authRequest, accountID uuid
 		if i, ok := identity.Preferred(idents, identity.KindPhone); phone == "" && ok && i.Verified() {
 			phone = i.Value
 		}
-		if phone != "" && !pol.SMS.Reaches(identity.PhoneCountry(phone)) {
+		if phone != "" && !in.Policy.SMS.Reaches(identity.PhoneCountry(phone)) {
 			in.SendsSMS = false
 		}
 		return nil
 	})
 	if err != nil {
-		return decision{}, fmt.Errorf("oidcprovider: step-up inputs: %w", err)
+		return fmt.Errorf("oidcprovider: step-up inputs: %w", err)
 	}
-	step, need := stepup.Evaluate(in)
-	idle, absolute := pol.Session.Lifetimes()
-	return decision{client: c, step: step, need: need, timeouts: session.Timeouts{Idle: idle, Absolute: absolute}, sms: pol.SMS, devices: devices}, nil
+	return nil
 }
 
 // recordStepUp audits a Step-up the session needs, or one refused, on the

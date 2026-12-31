@@ -21,15 +21,9 @@ const (
 	maxLimit     = 200
 )
 
-// onboarder is the Service Client as the onboarding service knows it.
-func onboarder(ctx context.Context) (onboarding.Caller, error) {
-	c, err := caller(ctx)
-	return onboarding.Caller{TenantID: c.TenantID, ClientID: c.ID, Methods: c.OnboardingMethods}, err
-}
-
 // ListInvitations lists the open and expired Invitations of the caller's Tenant.
 func (s *Server) ListInvitations(ctx context.Context, r apigen.ListInvitationsRequestObject) (apigen.ListInvitationsResponseObject, error) {
-	c, err := onboarder(ctx)
+	c, err := caller(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +39,7 @@ func (s *Server) ListInvitations(ctx context.Context, r apigen.ListInvitationsRe
 		expired := *st == apigen.ListInvitationsParamsStatusExpired
 		q.Expired = &expired
 	}
-	rows, err := s.Onboarding.List(ctx, c, q)
+	rows, err := s.Onboarding.List(ctx, c.onboarder(), q)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +53,7 @@ func (s *Server) ListInvitations(ctx context.Context, r apigen.ListInvitationsRe
 
 // ResendInvitation has an Invitation sent again with a new link.
 func (s *Server) ResendInvitation(ctx context.Context, r apigen.ResendInvitationRequestObject) (apigen.ResendInvitationResponseObject, error) {
-	c, err := onboarder(ctx)
+	c, err := caller(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +61,7 @@ func (s *Server) ResendInvitation(ctx context.Context, r apigen.ResendInvitation
 	if err != nil {
 		return nil, err
 	}
-	i, err := s.Onboarding.Resend(ctx, c, id, clientActor(c.ClientID))
+	i, err := s.Onboarding.Resend(ctx, c.onboarder(), id, c.Actor)
 	if err != nil {
 		return nil, invitationError(err)
 	}
@@ -76,7 +70,7 @@ func (s *Server) ResendInvitation(ctx context.Context, r apigen.ResendInvitation
 
 // CancelInvitation removes an Invitation and its pending Membership.
 func (s *Server) CancelInvitation(ctx context.Context, r apigen.CancelInvitationRequestObject) (apigen.CancelInvitationResponseObject, error) {
-	c, err := onboarder(ctx)
+	c, err := caller(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +78,7 @@ func (s *Server) CancelInvitation(ctx context.Context, r apigen.CancelInvitation
 	if err != nil {
 		return nil, err
 	}
-	if err := s.Onboarding.Cancel(ctx, c, id, clientActor(c.ClientID)); err != nil {
+	if err := s.Onboarding.Cancel(ctx, c.onboarder(), id, c.Actor); err != nil {
 		return nil, invitationError(err)
 	}
 	return apigen.CancelInvitation204Response{}, nil

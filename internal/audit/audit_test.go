@@ -51,6 +51,10 @@ func TestChainKey(t *testing.T) {
 	if k := (Event{ActorType: ActorAccount, SubjectAccountID: &acc}).ChainKey(); k != "account:"+acc.String() {
 		t.Errorf("account event chain = %q", k)
 	}
+	other := uuid.New()
+	if k := (Event{ActorType: ActorAccount, ActorID: &other, SubjectAccountID: &acc}).ChainKey(); k != PlatformChain {
+		t.Errorf("somebody else's action: %s", k)
+	}
 	if k := (Event{ActorType: ActorPlatformAdmin}).ChainKey(); k != PlatformChain {
 		t.Errorf("platform event chain = %q", k)
 	}

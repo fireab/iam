@@ -1,0 +1,50 @@
+{{define "content"}}{{$url := .URL "members" .Data.Id}}
+<dl>
+  <dt>{{.M "platform.name"}}</dt><dd>{{.Data.Shown}}</dd>
+  <dt>{{.M "platform.account.identifiers"}}</dt><dd>{{range .Data.Identifiers}}{{.Value}}<br>{{end}}</dd>
+  <dt>{{.M "platform.status"}}</dt><dd>{{template "status" args . .Data.Status}}</dd>
+  <dt>{{.M "platform.member.tenant_admin"}}</dt><dd>{{if .Data.TenantAdmin}}{{.M "platform.yes"}}{{else}}{{.M "platform.no"}}{{end}}</dd>
+  <dt>{{.M "platform.id"}}</dt><dd><code>{{.Data.Id}}</code>{{with .Data.AccountId}}<br><code>{{.}}</code> · <a href="{{$.URL "audit"}}?subject={{.}}">{{$.M "platform.audit.of"}}</a>{{end}}</dd>
+</dl>
+{{if .Data.Pending}}<p>{{.M "console.member.pending"}} <a href="{{.URL "invitations"}}">{{.M "console.nav.invitations"}}</a></p>{{end}}
+<section>
+<h2>{{.M "platform.roles"}}</h2>
+{{if .Data.Roles}}<ul class="devices">{{range .Data.Roles}}<li><span class="device">{{.Name}}</span>
+  <form method="post" action="{{$url}}/roles/remove">{{template "csrf" $}}<input type="hidden" name="role" value="{{.Id}}"><button type="submit" class="secondary" aria-label="{{$.M "console.remove"}} {{.Name}}">{{$.M "console.remove"}}</button></form></li>{{end}}</ul>{{else}}<p>{{.M "platform.none"}}</p>{{end}}
+{{if .Data.Assignable}}<form method="post" action="{{$url}}/roles">{{template "csrf" .}}
+  <label for="role">{{.M "console.member.add_role"}}</label>
+  <select id="role" name="role">{{range .Data.Assignable}}<option value="rol_{{.ID}}">{{.Client}}: {{.Name}}</option>{{end}}</select>
+  <button type="submit">{{.M "console.add"}}</button>
+</form>{{end}}
+</section>
+{{if and .Data.Fields (not .Data.Pending)}}<section>
+<h2>{{.M "console.nav.attributes"}}</h2>
+<form method="post" action="{{$url}}/attributes">{{template "form" args . "attributes"}}{{template "etag" (.Val "attributes" "etag" .Data.Etag)}}
+{{range .Data.Fields}}{{template "attribute" args $ "attributes" .}}{{end}}
+  <button type="submit">{{.M "account.save"}}</button>
+</form>
+</section>{{end}}
+{{if not .Data.Pending}}<section>
+<h2>{{.M "console.member.sessions"}}</h2>
+{{if .Data.Grants}}<ul class="devices">{{range .Data.Grants}}<li><span class="device">{{.ClientName}}</span><span class="device-meta">{{$.M "console.member.last_used"}} {{.LastUsedAt.Format "2006-01-02 15:04 UTC"}}</span></li>{{end}}</ul>{{else}}<p>{{.M "platform.none"}}</p>{{end}}
+<p>{{.M "console.member.revoke_body"}}</p>
+<form method="post" action="{{$url}}/revoke">{{template "csrf" .}}<button type="submit" class="danger">{{.M "console.member.revoke"}}</button></form>
+</section>
+{{if .Data.Own}}<section><p class="hint">{{.M "console.member.own"}}</p></section>{{else}}<section>
+<h2>{{.M "platform.member.tenant_admin"}}</h2>
+<p>{{.M "console.member.admin_body"}}</p>
+{{if .Locked}}{{template "locked" .}}{{else}}<form method="post" action="{{$url}}/admin">{{template "csrf" .}}{{template "etag" .Data.Etag}}
+  <button type="submit" name="admin" {{if .Data.TenantAdmin}}value="no" class="danger">{{.M "console.member.admin_revoke"}}{{else}}value="yes">{{.M "console.member.admin_grant"}}{{end}}</button></form>{{end}}
+</section>
+<section>
+<h2>{{if .Data.Suspended}}{{.M "console.member.reactivate"}}{{else}}{{.M "console.member.suspend"}}{{end}}</h2>
+<p>{{if .Data.Suspended}}{{.M "console.member.reactivate_body"}}{{else}}{{.M "console.member.suspend_body"}}{{end}}</p>
+{{if and .Locked .Data.TenantAdmin}}{{template "locked" .}}{{else}}<form method="post" action="{{$url}}/status">{{template "csrf" .}}{{template "etag" .Data.Etag}}
+  <button type="submit" name="status" {{if .Data.Suspended}}value="active">{{.M "console.member.reactivate"}}{{else}}value="suspended" class="danger">{{.M "console.member.suspend"}}{{end}}</button></form>{{end}}
+</section>{{end}}{{end}}
+{{if not .Data.Own}}<section>
+<details><summary>{{.M "console.member.remove"}}</summary>
+<p>{{.M "console.member.remove_body"}}</p>
+{{if and .Locked .Data.TenantAdmin}}{{template "locked" .}}{{else}}<form method="post" action="{{$url}}/remove">{{template "csrf" .}}<button type="submit" class="danger">{{.M "console.member.remove"}}</button></form>{{end}}</details>
+</section>{{end}}
+{{end}}

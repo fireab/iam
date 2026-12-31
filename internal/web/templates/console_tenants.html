@@ -1,0 +1,6 @@
+{{define "content"}}
+{{if .Data}}<p>{{.M "console.tenants.intro"}}</p>
+<ul class="devices">
+{{range .Data}}  <li><a class="device" href="/console/t/{{.Slug}}">{{.Name}}</a></li>
+{{end}}</ul>{{else}}<p>{{.M "console.tenants.none"}}</p>{{end}}
+{{end}}

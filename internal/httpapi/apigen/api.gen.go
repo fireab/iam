@@ -1984,6 +1984,10 @@ type Member struct {
 	// in this Tenant.
 	Status MembershipStatus `json:"status"`
 
+	// TenantAdmin The Member is a Tenant Admin. Read only: Tenant Admins choose each other in
+	// the Tenant console, and a Platform Admin chooses the first one.
+	TenantAdmin bool `json:"tenant_admin"`
+
 	// UpdatedAt Last change of the Membership.
 	UpdatedAt time.Time `json:"updated_at"`
 }

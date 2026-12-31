@@ -14,8 +14,9 @@ info:
     ClickUp ticket that delivers it (`x-ticket`). A planned endpoint is not
     served yet and answers `404`.
 
-    **Callers.** Tenant endpoints take an access token of a Service Client or of
-    the tenant console. `/api/v1/platform` takes the session cookie of the
+    **Callers.** Tenant endpoints take an access token of a Service Client. Tenant
+    Admins use the Tenant console (`/console`), whose pages run the same
+    operations. `/api/v1/platform` takes the session cookie of the
     Platform console, a CSRF token on every write, and a reason in `X-IAM-Reason`
     on every call, reads included. No access token opens it.
     `/api/v1/me` takes the IAM Session cookie, and a CSRF token on every write.
@@ -6211,7 +6212,7 @@ components:
         lists.
 
         - A Service Client gets one at `POST /oauth/token` with `grant_type=client_credentials` (`api/oidc.yaml`), `private_key_jwt` preferred. It carries the Service Client's `tenant_id`, the issuer as `aud`, and only tenant scopes. The Client, its scopes and its Tenant are read on every call: once the Client is disabled or the Tenant suspended the answer is `401`, and a scope taken away is `403`, also for tokens issued before.
-        - The tenant console uses internal tokens bound to the admin's IAM Session (refused until it is built).
+        - The Tenant console (`/console`) uses no token: its pages run the same operations inside the IAM, for the Tenant Admin of the IAM Session.
         - No access token has a `platform:*` scope: see `platformSession`.
     sessionCookie:
       type: apiKey
@@ -7214,6 +7215,7 @@ components:
         - identifiers
         - roles
         - attributes
+        - tenant_admin
         - created_at
         - updated_at
         - etag
@@ -7238,6 +7240,11 @@ components:
             $ref: '#/components/schemas/RoleSummary'
         attributes:
           $ref: '#/components/schemas/TenantAttributes'
+        tenant_admin:
+          type: boolean
+          description: |
+            The Member is a Tenant Admin. Read only: Tenant Admins choose each other in
+            the Tenant console, and a Platform Admin chooses the first one.
         created_at:
           type: string
           format: date-time
@@ -9558,6 +9565,7 @@ components:
         attributes:
           farmer_group: G-17
           region: Oromia
+        tenant_admin: false
         created_at: '2026-12-01T08:30:00Z'
         updated_at: '2026-12-28T06:12:45Z'
         etag: '"7"'
@@ -10310,6 +10318,7 @@ components:
             attributes:
               farmer_group: G-17
               region: Oromia
+            tenant_admin: false
             created_at: '2026-12-01T08:30:00Z'
             updated_at: '2026-12-28T06:12:45Z'
             etag: '"7"'

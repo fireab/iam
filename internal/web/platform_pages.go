@@ -592,20 +592,28 @@ func (d *auditData) query() (audit.GlobalQuery, bool) {
 	} else {
 		q.ByAccount = id("acc_", d.Actor)
 	}
-	day := func(typed string) time.Time {
-		if typed == "" {
-			return time.Time{}
-		}
-		t, err := time.Parse(time.DateOnly, typed)
-		ok = ok && err == nil && t.Year() > 1
-		return t
-	}
-	q.From, q.To = day(d.From), day(d.To)
+	var okFrom, okTo bool
+	q.From, okFrom = day(d.From)
+	q.To, okTo = day(d.To)
+	ok = ok && okFrom && okTo
 	if !q.To.IsZero() {
 		q.To = q.To.AddDate(0, 0, 1) // the last day too
 	}
 	return q, ok
 }
+
+// day is the start of a day typed in a filter, the zero time for none; false if
+// it is not one.
+func day(typed string) (time.Time, bool) {
+	if typed == "" {
+		return time.Time{}, true
+	}
+	t, err := time.Parse(time.DateOnly, typed)
+	return t, err == nil && t.Year() > 1
+}
+
+// shownSecond is the time of an audit event on a page.
+func shownSecond(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05 UTC") }
 
 func auditRowOf(e audit.Entry) auditRow {
 	actor := "acc_"
@@ -618,7 +626,7 @@ func auditRowOf(e audit.Entry) auditRow {
 		}
 		return prefix + id.String()
 	}
-	out := auditRow{At: e.OccurredAt.UTC().Format("2006-01-02 15:04:05 UTC"), Action: e.Action, Subject: named("acc_", e.SubjectAccountID),
+	out := auditRow{At: shownSecond(e.OccurredAt), Action: e.Action, Subject: named("acc_", e.SubjectAccountID),
 		Tenant: named("ten_", e.TenantID), Target: strings.TrimSpace(e.TargetType + " " + named("", e.TargetID)), Reason: e.Reason, Failed: e.Result == audit.Failure}
 	out.Actor = strings.TrimSpace(string(e.ActorType) + " " + named(actor, e.ActorID))
 	if e.IP != nil {

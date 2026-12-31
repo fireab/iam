@@ -1,0 +1,35 @@
+{{define "content"}}{{$url := .URL "webhooks" .Data.Id}}
+<dl>
+  <dt>URL</dt><dd>{{.Data.Url}}</dd>
+  <dt>{{.M "platform.id"}}</dt><dd><code>{{.Data.Id}}</code></dd>
+  <dt>{{.M "platform.status"}}</dt><dd>{{if .Data.Enabled}}{{template "status" args . "active"}}{{else}}{{template "status" args . "disabled"}}{{end}}</dd>
+</dl>
+{{if .Data.Enabled}}<form method="post" action="{{$url}}/test">{{template "csrf" .}}<button type="submit" class="secondary">{{.M "console.webhook.test"}}</button></form>{{end}}
+<section>
+<h2>{{.M "console.webhook.deliveries"}}</h2>
+<form method="get" action="{{$url}}" class="filter">
+  <div><label for="status">{{.M "platform.status"}}</label><select id="status" name="status"><option value="">{{.M "platform.all"}}</option>{{range (args "pending" "delivered" "failed")}}<option value="{{.}}"{{if eq . $.Data.Status}} selected{{end}}>{{$.M (print "console.status." .)}}</option>{{end}}</select></div>
+  <button type="submit" class="secondary">{{.M "platform.filter"}}</button>
+</form>
+{{if .Data.Deliveries}}<table>
+<thead><tr><th scope="col">{{.M "console.webhook.event"}}</th><th scope="col">{{.M "platform.status"}}</th><th scope="col">{{.M "console.webhook.attempts"}}</th><th scope="col">{{.M "console.webhook.answer"}}</th><th></th></tr></thead>
+<tbody>
+{{range .Data.Deliveries}}<tr><td>{{.EventType}}<br><code class="hint">{{.EventId}}</code></td><td>{{template "status" args $ .Status}}{{if .NextTry}}<br><span class="hint">{{$.M "console.webhook.next"}} {{.NextTry}}</span>{{end}}</td><td>{{.Attempts}}</td><td>{{.Code}} {{.Problem}}</td><td>{{if and .Ended $.Data.Enabled}}<form method="post" action="{{$url}}/replay">{{template "csrf" $}}<input type="hidden" name="delivery" value="{{.Id}}"><button type="submit" class="secondary" aria-label="{{$.M "console.webhook.replay"}} {{.EventId}}">{{$.M "console.webhook.replay"}}</button></form>{{end}}</td></tr>
+{{end}}</tbody></table>{{else if not .Error.Text}}<p>{{.M "platform.none"}}</p>{{end}}
+{{template "next" .}}
+</section>
+{{if .Locked}}{{template "locked" .}}{{else}}<section>
+<h2>{{.M "platform.client.edit"}}</h2>
+<form method="post" action="{{$url}}">{{template "form" args . "edit"}}{{template "etag" (.Val "edit" "etag" .Data.Etag)}}
+  <label for="url">URL</label><input id="url" name="url" type="text" value="{{.Val "edit" "url" .Data.Url}}" spellcheck="false" required>
+  <fieldset><legend>{{.M "console.webhooks.events"}}</legend>{{range .Data.Events}}<label class="check"><input type="checkbox" name="event_types" value="{{.}}"{{if $.Has "edit" "event_types" . ($.In $.Data.Types .)}} checked{{end}}> <code>{{.}}</code></label>{{end}}</fieldset>
+  <label class="check"><input type="checkbox" name="enabled" value="1"{{if .Has "edit" "enabled" "1" .Data.Enabled}} checked{{end}}> {{.M "platform.client.enabled"}}</label>
+  <button type="submit">{{.M "account.save"}}</button>
+</form>
+</section>
+<section>
+<details><summary>{{.M "console.webhook.delete"}}</summary>
+<p>{{.M "console.webhook.delete_body"}}</p>
+<form method="post" action="{{$url}}/delete">{{template "csrf" .}}<button type="submit" class="danger">{{.M "console.webhook.delete"}}</button></form></details>
+</section>{{end}}
+{{end}}

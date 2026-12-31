@@ -1,0 +1,42 @@
+{{define "content"}}{{$url := .URL "clients" .Data.Id}}
+<dl>
+  <dt>{{.M "platform.name"}}</dt><dd>{{.Data.Name}}</dd>
+  <dt>client_id</dt><dd><code>{{.Data.ClientId}}</code></dd>
+  <dt>{{.M "platform.id"}}</dt><dd><code>{{.Data.Id}}</code></dd>
+  <dt>{{.M "platform.client.type"}}</dt><dd>{{.M (print "platform.client.type." .Data.Type)}} · {{.Data.AuthMethod}}</dd>
+  <dt>{{.M "platform.status"}}</dt><dd>{{if .Data.Enabled}}{{template "status" args . "active"}}{{else}}{{template "status" args . "disabled"}}{{end}}</dd>
+</dl>
+{{if not .Data.IsService}}<p><a href="{{$url}}/roles">{{.M "console.roles.title"}}</a> · <a href="{{$url}}/claims">{{.M "console.claims.title"}}</a> · <a href="{{$url}}/policy">{{.M "console.policy.client_title"}}</a></p>{{end}}
+{{if .Locked}}{{template "locked" .}}{{else}}
+<section>
+<h2>{{.M "platform.client.edit"}}</h2>
+<form method="post" action="{{$url}}">{{template "form" args . "edit"}}{{template "etag" (.Val "edit" "etag" .Data.Etag)}}
+  <label for="name">{{.M "platform.name"}}</label>
+  <input id="name" name="name" type="text" value="{{.Val "edit" "name" .Data.Name}}" required>
+  {{if .Data.IsService}}{{template "service_fields" args . "edit" .Data}}{{else}}{{template "app_fields" args . "edit" .Data}}{{end}}
+  <label class="check"><input type="checkbox" name="enabled" value="1"{{if .Has "edit" "enabled" "1" .Data.Enabled}} checked{{end}}> {{.M "platform.client.enabled"}}</label>
+  <button type="submit">{{.M "account.save"}}</button>
+</form>
+</section>
+{{if .Data.TakesSecret}}<section>
+<h2>{{.M "console.secret.new"}}</h2>
+<p>{{.M "console.client.secret_body"}}</p>
+<form method="post" action="{{$url}}/secret">{{template "csrf" .}}{{template "etag" .Data.Etag}}<button type="submit" class="danger">{{.M "console.client.secret_reset"}}</button></form>
+</section>{{end}}
+{{if .Data.TakesKeys}}<section>
+<h2>{{.M "console.client.public_keys"}}</h2>
+{{if .Data.Keys}}<ul class="devices">{{range .Data.Keys}}<li><span class="device"><code>{{.Kid}}</code> · {{.Alg}}</span>
+  <form method="post" action="{{$url}}/keys/remove">{{template "csrf" $}}{{template "etag" $.Data.Etag}}<input type="hidden" name="kid" value="{{.Kid}}"><button type="submit" class="danger" aria-label="{{$.M "console.remove"}} {{.Kid}}">{{$.M "console.remove"}}</button></form></li>{{end}}</ul>{{end}}
+<form method="post" action="{{$url}}/keys">{{template "form" args . "keys"}}{{template "etag" (.Val "keys" "etag" .Data.Etag)}}
+  <label for="keys">{{.M "console.client.keys"}}</label>
+  <textarea id="keys" name="keys" rows="3" spellcheck="false">{{.Val "keys" "keys" ""}}</textarea>
+  <button type="submit">{{.M "console.client.key_add"}}</button>
+</form>
+</section>{{end}}
+<section>
+<details><summary>{{.M "console.client.delete"}}</summary>
+<p>{{.M "console.client.delete_body"}}</p>
+<form method="post" action="{{$url}}/delete">{{template "csrf" .}}<button type="submit" class="danger">{{.M "console.client.delete"}}</button></form></details>
+</section>
+{{end}}
+{{end}}

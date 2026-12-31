@@ -228,7 +228,18 @@ func RevokeMemberGrants(ctx context.Context, tx pgx.Tx, tenantID, membershipID u
 	if err != nil || m.Status == MembershipPending {
 		return 0, err
 	}
+	if err := revokeSessions(ctx, tx, m); err != nil {
+		return 0, err
+	}
 	return session.RevokeInTenant(ctx, tx, tenantID, m.AccountID, by)
+}
+
+// revokeSessions ends the Member's sessions in the Tenant console.
+func revokeSessions(ctx context.Context, tx pgx.Tx, m Membership) error {
+	if err := dbgen.New(tx).RevokeMemberSessions(ctx, dbgen.RevokeMemberSessionsParams{ID: m.ID, TenantID: m.TenantID}); err != nil {
+		return fmt.Errorf("tenancy: revoke member sessions: %w", err)
+	}
+	return nil
 }
 
 // HoldMembership keeps the Account's active Membership from being suspended

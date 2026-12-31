@@ -46,7 +46,7 @@ One issuer: `https://iam.example.com` (ADR 0003).
 | End session | `GET /oidc/logout` |
 | Login UI | `/login/*` (htmx; not part of the protocol) |
 | Account portal | `/account`, `/account/*` (HTML pages and forms; the same actions as JSON are `/api/v1/me`, docs/07 §5) |
-| Tenant console | `/console/t/{tenant}/*` |
+| Tenant console | `/console`, `/console/t/{tenant}/*` (HTML pages and forms over the operations of `/api/v1`, docs/07 §1; `{tenant}` is the slug) |
 | Platform console | `/platform`, `/platform/*` (HTML pages and forms; the same actions as JSON are `/api/v1/platform`, docs/07 §4) |
 | Management API | `/api/v1/*` |
 
@@ -261,4 +261,4 @@ X-IAM-Signature: v1=hex(HMAC_SHA256(secret, timestamp + "." + body))
 - **How it is sent** (`internal/events/webhooks`). The outbox handler only writes one `webhook_deliveries` row per subscribed, enabled endpoint, in the dispatch transaction. A second loop in the worker claims due rows with a 1-minute lease, sends them with no transaction open and records the result; a worker that dies loses only the lease. A worker runs up to 200 attempts at once, at most 10 of one Tenant and 5 of one endpoint, and each that ends makes room for the next, so a slow receiver holds up only its own. A Tenant has at most 20 endpoints.
 - A delivery that falls due while its endpoint is disabled fails. Deleting an endpoint deletes its log.
 - What a Tenant reads about a failure is a fixed text or the status, not the error: that could tell what a name resolves to inside the IAM's network.
-- `membership.updated` says what changed: `attributes_changed` (the keys, never the values) or `status` (`active`, when a suspended Member is active again). Suspending is `membership.suspended`.
+- `membership.updated` says what changed: `attributes_changed` (the keys, never the values), `status` (`active`, when a suspended Member is active again) or `tenant_admin` (`true` or `false`, docs/04 F14). Suspending is `membership.suspended`.

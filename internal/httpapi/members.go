@@ -154,7 +154,12 @@ func (s *Server) UpdateMember(ctx context.Context, r apigen.UpdateMemberRequestO
 	}
 	var out apigen.Member
 	if err := s.inMember(ctx, r.Mem, func(tx pgx.Tx, m tenancy.Member) error {
-		if err := tenancy.UpdateMember(ctx, tx, c.TenantID, m.ID, change, clientActor(c.ID)); err != nil {
+		if change.Status == tenancy.MembershipSuspended {
+			if err := c.mayEnd(ctx, tx, m); err != nil {
+				return err
+			}
+		}
+		if err := tenancy.UpdateMember(ctx, tx, c.TenantID, m.ID, change, c.Actor); err != nil {
 			return memberError(err)
 		}
 		m, err := tenancy.GetMember(ctx, tx, c.TenantID, m.ID)
@@ -211,7 +216,10 @@ func (s *Server) RemoveMember(ctx context.Context, r apigen.RemoveMemberRequestO
 		return nil, err
 	}
 	if err := s.inMember(ctx, r.Mem, func(tx pgx.Tx, m tenancy.Member) error {
-		return tenancy.RemoveMemberByID(ctx, tx, c.TenantID, m.ID, clientActor(c.ID))
+		if err := c.mayEnd(ctx, tx, m); err != nil {
+			return err
+		}
+		return tenancy.RemoveMemberByID(ctx, tx, c.TenantID, m.ID, c.Actor)
 	}); err != nil {
 		return nil, err
 	}
@@ -233,7 +241,7 @@ func (s *Server) AssignRole(ctx context.Context, r apigen.AssignRoleRequestObjec
 		// FindRole also leaves out Clients the Tenant cannot use now.
 		_, err := clients.FindRole(ctx, tx, c.TenantID, role, "")
 		if err == nil {
-			err = clients.AssignRole(ctx, tx, c.TenantID, m.ID, role, clientActor(c.ID))
+			err = clients.AssignRole(ctx, tx, c.TenantID, m.ID, role, c.Actor)
 		}
 		if errors.Is(err, clients.ErrRoleNotFound) {
 			return &Error{Status: http.StatusUnprocessableEntity, Code: "role_not_assignable", Title: "The Role cannot be assigned in this Tenant",
@@ -262,7 +270,7 @@ func (s *Server) UnassignRole(ctx context.Context, r apigen.UnassignRoleRequestO
 		return nil, err
 	}
 	if err := s.inMember(ctx, r.Mem, func(tx pgx.Tx, m tenancy.Member) error {
-		err := clients.UnassignRole(ctx, tx, c.TenantID, m.ID, role, clientActor(c.ID))
+		err := clients.UnassignRole(ctx, tx, c.TenantID, m.ID, role, c.Actor)
 		if errors.Is(err, clients.ErrRoleNotFound) {
 			return ErrNotFound
 		}
@@ -310,7 +318,7 @@ func (s *Server) RevokeMemberGrants(ctx context.Context, r apigen.RevokeMemberGr
 	var n int
 	if err := s.inMember(ctx, r.Mem, func(tx pgx.Tx, m tenancy.Member) error {
 		var err error
-		n, err = tenancy.RevokeMemberGrants(ctx, tx, c.TenantID, m.ID, clientActor(c.ID))
+		n, err = tenancy.RevokeMemberGrants(ctx, tx, c.TenantID, m.ID, c.Actor)
 		return err
 	}); err != nil {
 		return nil, err
@@ -330,7 +338,7 @@ func member(m tenancy.Member) apigen.Member {
 		Id: "mem_" + m.ID.String(), Status: apigen.MembershipStatus(m.Status),
 		Profile:     apigen.Profile{Name: text(p.Name), GivenName: text(p.GivenName), FamilyName: text(p.FamilyName), Picture: text(p.Picture)},
 		Identifiers: []apigen.Identifier{}, Roles: roleSummaries(m.Roles), Attributes: apigen.TenantAttributes(m.Attributes),
-		CreatedAt: m.CreatedAt.UTC(), UpdatedAt: m.UpdatedAt.UTC(), Etag: etag(m.Version),
+		TenantAdmin: m.TenantAdmin, CreatedAt: m.CreatedAt.UTC(), UpdatedAt: m.UpdatedAt.UTC(), Etag: etag(m.Version),
 	}
 	if m.AccountID != uuid.Nil {
 		id := "acc_" + m.AccountID.String()

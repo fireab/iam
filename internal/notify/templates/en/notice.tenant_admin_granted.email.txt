@@ -1,0 +1,5 @@
+Subject: You are now an admin of {{.Tenant}}
+
+An admin of {{.Tenant}} made you an admin too. You can now manage its members, applications and settings.
+
+If you did not expect this, contact {{.Tenant}}.
