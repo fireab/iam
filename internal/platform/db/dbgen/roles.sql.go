@@ -504,6 +504,44 @@ func (q *Queries) ListRoleIDs(ctx context.Context, clientID uuid.UUID) ([]uuid.U
 	return items, nil
 }
 
+const listTenantRoles = `-- name: ListTenantRoles :many
+SELECT r.id, r.name, c.name AS client_name
+FROM roles r
+JOIN clients c ON c.id = r.client_id AND c.enabled
+WHERE r.tenant_id = $1::uuid
+   OR (r.tenant_id IS NULL AND EXISTS (
+         SELECT 1 FROM tenant_client_enablements e
+         WHERE e.client_id = c.id AND e.tenant_id = $1::uuid AND e.enabled))
+ORDER BY c.name, r.name, r.id
+`
+
+type ListTenantRolesRow struct {
+	ID         uuid.UUID
+	Name       string
+	ClientName string
+}
+
+// All that FindTenantRoles finds.
+func (q *Queries) ListTenantRoles(ctx context.Context, tenantID uuid.UUID) ([]ListTenantRolesRow, error) {
+	rows, err := q.db.Query(ctx, listTenantRoles, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTenantRolesRow{}
+	for rows.Next() {
+		var i ListTenantRolesRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.ClientName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockMembershipAccount = `-- name: LockMembershipAccount :one
 SELECT account_id, status FROM memberships WHERE id = $1 AND tenant_id = $2 FOR NO KEY UPDATE
 `

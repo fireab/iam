@@ -52,6 +52,43 @@ func LockOwn(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (Client, er
 	return load(ctx, q, row)
 }
 
+// ListPlatform lists a page of the Platform Clients, by ID, disabled ones
+// included. tx is platform-scoped.
+func ListPlatform(ctx context.Context, tx pgx.Tx, after uuid.UUID, limit int32) ([]Client, error) {
+	q := dbgen.New(tx)
+	rows, err := q.ListClientsOfPlatform(ctx, dbgen.ListClientsOfPlatformParams{After: after, PageSize: limit})
+	if err != nil {
+		return nil, fmt.Errorf("clients: list platform clients: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return loadAll(ctx, q, rows)
+}
+
+// Lock is LockOwn for a Client of any owner. tx is platform-scoped.
+func Lock(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Client, error) {
+	q := dbgen.New(tx)
+	row, err := q.LockClient(ctx, id)
+	if err != nil {
+		return Client{}, dbErr("lock", err)
+	}
+	return load(ctx, q, row)
+}
+
+// UsedBy lists the Tenants a Client matters to: its owner, or those a
+// Platform Client is enabled for. tx is platform-scoped.
+func UsedBy(ctx context.Context, tx pgx.Tx, c Client) ([]uuid.UUID, error) {
+	if !c.IsPlatform() {
+		return []uuid.UUID{*c.OwnerTenantID}, nil
+	}
+	ids, err := dbgen.New(tx).ListTenantsUsingClient(ctx, c.ID)
+	if err != nil {
+		return nil, fmt.Errorf("clients: list tenants: %w", err)
+	}
+	return ids, nil
+}
+
 // Change is what Update changes of a Client; nil leaves a setting as it is.
 type Change struct {
 	Name                   *string
@@ -63,6 +100,9 @@ type Change struct {
 	Keys                   *[]json.RawMessage // replaces them all
 	Service                *ServiceSettings
 	Enabled                *bool
+	// PKCEOptional and FirstParty are for a Platform Admin to change.
+	PKCEOptional *bool
+	FirstParty   *bool
 }
 
 // Update changes a Client that tx has locked (LockOwn). The result must be
@@ -81,6 +121,8 @@ func Update(ctx context.Context, tx pgx.Tx, c Client, ch Change, by audit.Actor)
 	set(&in.BackchannelLogoutURI, ch.BackchannelLogoutURI)
 	set(&in.IntrospectionEnabled, ch.IntrospectionEnabled)
 	set(&in.Keys, ch.Keys)
+	set(&in.PKCEOptional, ch.PKCEOptional)
+	set(&in.FirstParty, ch.FirstParty)
 	if ch.Service != nil {
 		in.Service = ch.Service
 	}
@@ -129,6 +171,8 @@ func Update(ctx context.Context, tx pgx.Tx, c Client, ch Change, by audit.Actor)
 		did("allowed_scopes", !sameSet(c.AllowedScopes, in.AllowedScopes)),
 		did("backchannel_logout_uri", c.BackchannelLogoutURI != in.BackchannelLogoutURI),
 		did("introspection_enabled", c.IntrospectionEnabled != in.IntrospectionEnabled),
+		did("pkce_optional", c.PKCEOptional != in.PKCEOptional),
+		did("first_party", c.FirstParty != in.FirstParty),
 	}
 	if len(changed) == 0 && enabled == c.Enabled {
 		return c, nil
@@ -137,6 +181,7 @@ func Update(ctx context.Context, tx pgx.Tx, c Client, ch Change, by audit.Actor)
 		if err := q.UpdateClient(ctx, dbgen.UpdateClientParams{
 			ID: c.ID, Name: in.Name, PostLogoutRedirectUris: nonNil(in.PostLogoutRedirectURIs), AllowedScopes: nonNil(in.AllowedScopes),
 			BackchannelLogoutUri: nullText(in.BackchannelLogoutURI), IntrospectionEnabled: in.IntrospectionEnabled, Enabled: enabled,
+			PkceOptional: in.PKCEOptional, FirstParty: in.FirstParty,
 		}); err != nil {
 			return Client{}, fmt.Errorf("clients: update: %w", err)
 		}
@@ -196,9 +241,27 @@ func Delete(ctx context.Context, tx pgx.Tx, c Client, by audit.Actor) error {
 	})
 }
 
+// revokeGrants revokes the Client's Grants: those of a Platform Client in
+// every Tenant, for which tx must be platform-scoped.
 func revokeGrants(ctx context.Context, tx pgx.Tx, c Client) (int, error) {
-	ids, err := session.RevokeClientGrants(ctx, tx, *c.OwnerTenantID, c.ID, c.ClientID, session.ReasonClientDisabled)
-	return len(ids), err
+	var tenants []uuid.UUID
+	if c.IsPlatform() {
+		var err error
+		if tenants, err = dbgen.New(tx).ListTenantsWithGrants(ctx, c.ID); err != nil {
+			return 0, fmt.Errorf("clients: list tenants with grants: %w", err)
+		}
+	} else {
+		tenants = []uuid.UUID{*c.OwnerTenantID}
+	}
+	n := 0
+	for _, t := range tenants {
+		ids, err := session.RevokeClientGrants(ctx, tx, t, c.ID, c.ClientID, session.ReasonClientDisabled)
+		if err != nil {
+			return 0, err
+		}
+		n += len(ids)
+	}
+	return n, nil
 }
 
 // unassignEverywhere gives every Member with one of these Roles a new

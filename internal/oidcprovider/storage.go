@@ -232,7 +232,7 @@ func (s *Storage) DeleteAuthRequest(ctx context.Context, id string) error {
 
 // SigningKey returns the active key as an opaque signer over our Signer.
 func (s *Storage) SigningKey(context.Context) (op.SigningKey, error) {
-	return signingKey{s.signer}, nil
+	return signingKey{token.Current(s.signer)}, nil
 }
 
 // SignatureAlgorithms lists the algorithms tokens are signed with.
@@ -251,8 +251,8 @@ func (s *Storage) KeySet(ctx context.Context) ([]op.Key, error) {
 
 // keys returns the published public keys, always including the key this
 // instance signs with: until a running instance reloads its Signer after a
-// rotation (123ru7v3kbd), its key may already be retired, or past the
-// retired window, in the database, and its tokens must still verify.
+// rotation (token.SignerReload), its key may be newer than the copy of the
+// set, and its tokens must still verify.
 func (s *Storage) keys(ctx context.Context) (jose.JSONWebKeySet, error) {
 	set, err := s.jwks.Get(ctx)
 	if err != nil {

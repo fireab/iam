@@ -1,0 +1,7 @@
+Subject: You are no longer a Platform Admin
+
+A Platform Admin removed the Platform Admin role from your account. You were signed out everywhere.
+
+Reason given: {{.Reason}}
+
+If you think this is a mistake, contact support.

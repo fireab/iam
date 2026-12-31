@@ -1,0 +1,1 @@
+A Platform Admin changed the name or address of {{.Tenant}}. If you think this is a mistake, contact support.

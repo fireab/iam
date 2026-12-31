@@ -2,7 +2,9 @@ package oidcprovider
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -61,7 +63,7 @@ func (p *Provider) retype(r *http.Request, body []byte) ([]byte, error) {
 	if raw, ok := resp["access_token"]; !ok || json.Unmarshal(raw, &at) != nil || at == "" {
 		return body, nil
 	}
-	payload, err := p.verifyOwn(at)
+	payload, err := p.verifyOwn(r.Context(), at)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +75,7 @@ func (p *Provider) retype(r *http.Request, body []byte) ([]byte, error) {
 
 	var idt string
 	if raw, ok := resp["id_token"]; ok && json.Unmarshal(raw, &idt) == nil && idt != "" {
-		idPayload, err := p.verifyOwn(idt)
+		idPayload, err := p.verifyOwn(r.Context(), idt)
 		if err != nil {
 			return nil, err
 		}
@@ -101,15 +103,23 @@ func (p *Provider) retype(r *http.Request, body []byte) ([]byte, error) {
 	return json.Marshal(resp)
 }
 
-// verifyOwn checks that a token in the library's response was signed by our
-// active key and returns its payload.
-func (p *Provider) verifyOwn(compact string) ([]byte, error) {
+// verifyOwn checks that a token in the library's response was signed by one of
+// our published keys (the active one can change meanwhile) and returns its
+// payload.
+func (p *Provider) verifyOwn(ctx context.Context, compact string) ([]byte, error) {
 	jws, err := jose.ParseSignedCompact(compact, []jose.SignatureAlgorithm{p.storage.signer.Algorithm()})
 	if err != nil {
 		return nil, err
 	}
-	pub := p.storage.signer.PublicKey()
-	return jws.Verify(&pub)
+	set, err := p.storage.keys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	keys := set.Key(jws.Signatures[0].Header.KeyID)
+	if len(keys) != 1 {
+		return nil, errors.New("oidcprovider: token signed with an unknown key")
+	}
+	return jws.Verify(&keys[0])
 }
 
 // recorder buffers a response so it can be rewritten.

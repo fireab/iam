@@ -19,6 +19,7 @@ import (
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/oidcprovider"
+	"github.com/fireab/iam/internal/platformadmin"
 	"github.com/fireab/iam/internal/session"
 )
 
@@ -40,6 +41,10 @@ func (s *stub) GetMember(ctx context.Context, _ apigen.GetMemberRequestObject) (
 // served returns the contract's operations with the named ones served.
 // noSession is the session check of a browser that is not signed in.
 func noSession(*http.Request) (session.Session, error) { return session.Session{}, session.ErrNotFound }
+
+func noConsole(*http.Request) (session.Session, error) {
+	return session.Session{}, platformadmin.ErrNotAdmin
+}
 
 func noCSRF(*http.Request, uuid.UUID) bool { return false }
 
@@ -86,8 +91,12 @@ func TestAuthorize(t *testing.T) {
 		return oidcprovider.ServiceCaller{}, oidcprovider.ErrTokenRefused
 	}
 	s := &stub{err: ErrNotFound}
-	h, err := NewHandler(Config{Issuer: "https://iam.example.com/", Verify: verify, Server: s, Session: noSession, CSRF: noCSRF, Idempotency: NewIdempotency(nil, nil), Operations: served(t,
-		"GET /api/v1/members/{mem}", "DELETE /api/v1/members/{mem}", "GET /api/v1/platform/keys", "GET /api/v1/me")})
+	ops := served(t, "GET /api/v1/members/{mem}", "DELETE /api/v1/members/{mem}", "GET /api/v1/platform/keys", "GET /api/v1/me")
+	const planned = "GET /api/v1/platform/tenants"
+	op := ops[planned]
+	op.Served = false
+	ops[planned] = op
+	h, err := NewHandler(Config{Issuer: "https://iam.example.com/", Verify: verify, Server: s, Session: noSession, CSRF: noCSRF, Platform: noConsole, PlatformCSRF: noCSRF, Idempotency: NewIdempotency(nil, nil), Operations: ops})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +111,8 @@ func TestAuthorize(t *testing.T) {
 		{"refused token", "GET", member, "Bearer nope", 401, "unauthenticated", `Bearer realm="iam", error="invalid_token"`},
 		{"cannot check", "GET", member, "Bearer broken", 500, "internal_error", ""},
 		{"scope missing", "DELETE", member, "Bearer reader", 403, "insufficient_scope", ""},
-		// Before the parameters are read: X-IAM-Reason is missing too.
-		{"platform operation", "GET", "/api/v1/platform/keys", "Bearer all", 403, "insufficient_scope", ""},
+		// No token opens it, whatever its scopes, and X-IAM-Reason is missing too.
+		{"platform operation", "GET", "/api/v1/platform/keys", "Bearer all", 401, "unauthenticated", ""},
 		{"account operation", "GET", "/api/v1/me", "Bearer all", 401, "unauthenticated", ""},
 		{"planned", "GET", "/api/v1/platform/tenants", "Bearer all", 404, "not_found", ""},
 		{"unknown path", "GET", "/api/v1/nope", "Bearer all", 404, "not_found", ""},
@@ -137,7 +146,7 @@ func TestEveryOperationIsGuarded(t *testing.T) {
 		op.Served = true
 		ops[name] = op
 	}
-	h, err := NewHandler(Config{Issuer: "https://iam.example.com", Operations: ops, Server: &stub{}, Session: noSession, CSRF: noCSRF, Idempotency: NewIdempotency(nil, nil),
+	h, err := NewHandler(Config{Issuer: "https://iam.example.com", Operations: ops, Server: &stub{}, Session: noSession, CSRF: noCSRF, Platform: noConsole, PlatformCSRF: noCSRF, Idempotency: NewIdempotency(nil, nil),
 		Verify: func(context.Context, string) (oidcprovider.ServiceCaller, error) {
 			return oidcprovider.ServiceCaller{TenantID: uuid.New()}, nil // valid, no scope
 		}})
@@ -164,7 +173,7 @@ func TestEveryOperationIsGuarded(t *testing.T) {
 // TestBodyIsNotReadWithoutOne: an operation that takes no body ignores one,
 // whatever its size and type.
 func TestBodyIsNotReadWithoutOne(t *testing.T) {
-	h, err := NewHandler(Config{Issuer: "https://iam.example.com", Operations: served(t), Server: &stub{err: ErrNotFound}, Session: noSession, CSRF: noCSRF,
+	h, err := NewHandler(Config{Issuer: "https://iam.example.com", Operations: served(t), Server: &stub{err: ErrNotFound}, Session: noSession, CSRF: noCSRF, Platform: noConsole, PlatformCSRF: noCSRF,
 		Idempotency: NewIdempotency(nil, nil), Verify: func(context.Context, string) (oidcprovider.ServiceCaller, error) {
 			return oidcprovider.ServiceCaller{TenantID: uuid.New(), Scopes: clients.APIScopes}, nil
 		}})
@@ -251,6 +260,7 @@ func TestParseOperationsRefuses(t *testing.T) {
 		"no scope":    "[{managementToken: []}]",
 		"or a cookie": "[{managementToken: [a]}, {sessionCookie: []}]",
 		"unknown":     "[{apiKey: []}]",
+		"or console":  "[{managementToken: [a]}, {platformSession: [a]}]",
 		"optional":    "[{managementToken: [a]}, {}]",
 	} {
 		if ops, err := parseOperations([]byte("paths: {/api/v1/x: {get: {security: " + security + "}}}")); err == nil {

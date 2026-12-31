@@ -31,6 +31,7 @@ import (
 	"github.com/fireab/iam/internal/onboarding"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/redis"
+	"github.com/fireab/iam/internal/platformadmin"
 	"github.com/fireab/iam/internal/ratelimit"
 	"github.com/fireab/iam/internal/recovery"
 	"github.com/fireab/iam/internal/session"
@@ -107,6 +108,8 @@ type LoginConfig struct {
 	Invitations *onboarding.Service
 	// Accounts is what the account portal does; nil serves no portal.
 	Accounts *account.Service
+	// Admin is what the Platform console does; nil serves no console.
+	Admin *platformadmin.Service
 	// PhoneRegion is the country (ISO 3166-1 alpha-2) of phone numbers
 	// typed without a country code.
 	PhoneRegion string
@@ -160,6 +163,13 @@ func NewLogin(cfg LoginConfig) (*Login, error) {
 		}
 		pages[name] = t
 	}
+	for _, name := range consolePages {
+		t, err := template.New(name).Funcs(portalFuncs).ParseFS(templateFS, "templates/layout.html", "templates/platform.html", "templates/"+name+".html")
+		if err != nil {
+			return nil, err
+		}
+		pages[name] = t
+	}
 	sub, err := fs.Sub(staticFS, "static")
 	if err != nil {
 		return nil, err
@@ -170,7 +180,8 @@ func NewLogin(cfg LoginConfig) (*Login, error) {
 	}, nil
 }
 
-// Handler serves /login, /login/*, /invite/* and /account, /account/*.
+// Handler serves /login, /login/*, /invite/*, /account, /account/*, /platform
+// and /platform/*.
 func (l *Login) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+LoginPath, l.identifierPage)
@@ -207,6 +218,9 @@ func (l *Login) Handler() http.Handler {
 	}
 	if l.cfg.Accounts != nil {
 		l.portalRoutes(mux)
+	}
+	if l.cfg.Admin != nil {
+		l.consoleRoutes(mux)
 	}
 	mux.Handle("GET "+staticPrefix, l.static)
 	return mux
@@ -672,6 +686,7 @@ func atClient(id string) loginAt { return loginAt{clientID: id} }
 var (
 	atInvitation = loginAt{via: "invitation"}
 	atPortal     = loginAt{via: account.Via}
+	atConsole    = loginAt{via: platformadmin.Via}
 )
 
 // details adds it to the details of an audit or outbox event.

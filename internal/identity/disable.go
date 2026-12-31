@@ -54,3 +54,34 @@ func DisableAccount(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, reason 
 	}
 	return toAccount(row), nil
 }
+
+// ErrNotDisabled means the Account is not disabled.
+var ErrNotDisabled = errors.New("identity: account is not disabled")
+
+// EnableAccount makes a disabled Account what it was before: active, pending
+// if it never was activated, or still being deleted. What was revoked stays
+// revoked. Audited as account.enabled; the Account is told if a Platform Admin
+// did it, who must give a reason. ErrNotFound, ErrNotDisabled.
+func EnableAccount(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, by audit.Actor) (Account, error) {
+	if err := session.RequireReason(by); err != nil {
+		return Account{}, err
+	}
+	q := dbgen.New(tx)
+	row, err := q.EnableAccount(ctx, accountID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if _, err := q.GetAccount(ctx, accountID); err != nil {
+			return Account{}, dbErr("get account", err)
+		}
+		return Account{}, ErrNotDisabled
+	}
+	if err != nil {
+		return Account{}, dbErr("enable account", err)
+	}
+	if err := record(ctx, tx, by, "account.enabled", "account", accountID, accountID, map[string]any{"status": string(row.Status)}); err != nil {
+		return Account{}, err
+	}
+	if err := session.NotifyAccount(ctx, tx, nil, accountID, session.NoticeAccountEnabled, by, nil); err != nil {
+		return Account{}, err
+	}
+	return toAccount(row), nil
+}

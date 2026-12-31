@@ -213,6 +213,93 @@ func (q *Queries) ListAccountActivity(ctx context.Context, arg ListAccountActivi
 	return items, nil
 }
 
+const listAllAuditEvents = `-- name: ListAllAuditEvents :many
+SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
+       target_type, target_id, subject_account_id, result, reason, ip, user_agent,
+       details, prev_hash, hash, hash_version, origin_salt, origin_hash, reason_salt, reason_hash
+FROM audit_events
+WHERE (occurred_at, id) < ($1::timestamptz, $2::uuid)
+  AND occurred_at >= $3 AND occurred_at < $4
+  AND ($5::uuid IS NULL OR tenant_id = $5::uuid)
+  AND ($6::text = '' OR action = $6)
+  AND ($7::text = '' OR result = $7)
+  AND (cardinality($8::text[]) = 0 OR (actor_id = $9 AND actor_type = ANY ($8)))
+  AND ($10::uuid IS NULL OR subject_account_id = $10::uuid)
+ORDER BY occurred_at DESC, id DESC
+LIMIT $11
+`
+
+type ListAllAuditEventsParams struct {
+	BeforeTime       pgtype.Timestamptz
+	BeforeID         uuid.UUID
+	FromTime         pgtype.Timestamptz
+	ToTime           pgtype.Timestamptz
+	TenantID         uuid.NullUUID
+	Action           string
+	Result           string
+	ActorTypes       []string
+	ActorID          uuid.NullUUID
+	SubjectAccountID uuid.NullUUID
+	PageSize         int32
+}
+
+// A page of every chain together, newest first (platform scope).
+func (q *Queries) ListAllAuditEvents(ctx context.Context, arg ListAllAuditEventsParams) ([]AuditEvent, error) {
+	rows, err := q.db.Query(ctx, listAllAuditEvents,
+		arg.BeforeTime,
+		arg.BeforeID,
+		arg.FromTime,
+		arg.ToTime,
+		arg.TenantID,
+		arg.Action,
+		arg.Result,
+		arg.ActorTypes,
+		arg.ActorID,
+		arg.SubjectAccountID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditEvent{}
+	for rows.Next() {
+		var i AuditEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.OccurredAt,
+			&i.ChainKey,
+			&i.Seq,
+			&i.TenantID,
+			&i.ActorType,
+			&i.ActorID,
+			&i.Action,
+			&i.TargetType,
+			&i.TargetID,
+			&i.SubjectAccountID,
+			&i.Result,
+			&i.Reason,
+			&i.Ip,
+			&i.UserAgent,
+			&i.Details,
+			&i.PrevHash,
+			&i.Hash,
+			&i.HashVersion,
+			&i.OriginSalt,
+			&i.OriginHash,
+			&i.ReasonSalt,
+			&i.ReasonHash,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAuditChain = `-- name: ListAuditChain :many
 SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
        target_type, target_id, subject_account_id, result, reason, ip, user_agent,

@@ -31,6 +31,23 @@ func Cookie(token string, expires time.Time) *http.Cookie {
 	}
 }
 
+// PlatformCookieName is the cookie of a session of the Platform console.
+const PlatformCookieName = "__Host-iam_platform"
+
+// PlatformCookie returns the console's session cookie for a token; an empty
+// one deletes it. No other site's link or form carries it, and it goes when
+// the browser closes: how long it works is decided by the session.
+func PlatformCookie(token string) *http.Cookie {
+	c := &http.Cookie{
+		Name: PlatformCookieName, Value: token, Path: "/",
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	}
+	if token == "" {
+		c.MaxAge = -1
+	}
+	return c
+}
+
 // ClearCookie returns the cookie that deletes the session cookie.
 func ClearCookie() *http.Cookie {
 	c := Cookie("", time.Time{}) // #nosec G124 -- Cookie sets Secure, HttpOnly and SameSite=Lax

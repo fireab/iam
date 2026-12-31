@@ -84,6 +84,27 @@ func (l *Login) passkeySubmit(w http.ResponseWriter, r *http.Request) {
 // checkPasskey checks the form's answer to BeginLogin(request) and returns
 // whose passkey it is. A refused one (mfa.ErrPasskey) is recorded.
 func (l *Login) checkPasskey(r *http.Request, request string, at loginAt) (uuid.UUID, primaryAuth, error) {
+	pk, err := l.passkeyLogin(r, request, at)
+	if err != nil {
+		return uuid.Nil, primaryAuth{}, err
+	}
+	idents, err := l.identifiers(r.Context(), pk.AccountID)
+	if err != nil {
+		return uuid.Nil, primaryAuth{}, err
+	}
+	kind := identity.KindEmail
+	if i, ok := identity.Preferred(idents, identity.KindPhone); ok && i.Verified() {
+		if e, ok := identity.Preferred(idents, identity.KindEmail); !ok || !e.Verified() {
+			kind = identity.KindPhone
+		}
+	}
+	return pk.AccountID, primaryAuth{kind: kind, amr: pk.Method, hold: func(tx pgx.Tx) error {
+		return l.cfg.Passkeys.Hold(r.Context(), tx, pk.ID)
+	}}, nil
+}
+
+// passkeyLogin is checkPasskey without the Account's data.
+func (l *Login) passkeyLogin(r *http.Request, request string, at loginAt) (mfa.Passkey, error) {
 	ctx := r.Context()
 	actor := requestActor(r)
 	pk, err := l.cfg.Passkeys.Login(ctx, passkeyAnswer(r, request), actor)
@@ -95,22 +116,7 @@ func (l *Login) checkPasskey(r *http.Request, request string, at loginAt) (uuid.
 		}
 		l.recordFailure(ctx, actor, subject, at, "bad_passkey")
 	}
-	if err != nil {
-		return uuid.Nil, primaryAuth{}, err
-	}
-	idents, err := l.identifiers(ctx, pk.AccountID)
-	if err != nil {
-		return uuid.Nil, primaryAuth{}, err
-	}
-	kind := identity.KindEmail
-	if i, ok := identity.Preferred(idents, identity.KindPhone); ok && i.Verified() {
-		if e, ok := identity.Preferred(idents, identity.KindEmail); !ok || !e.Verified() {
-			kind = identity.KindPhone
-		}
-	}
-	return pk.AccountID, primaryAuth{kind: kind, amr: pk.Method, hold: func(tx pgx.Tx) error {
-		return l.cfg.Passkeys.Hold(ctx, tx, pk.ID)
-	}}, nil
+	return pk, err
 }
 
 // passkeyStep is the ceremony the step takes a passkey for: one the Account

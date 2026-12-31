@@ -78,6 +78,9 @@ type Session struct {
 	// Identifiers proved with a code during it (Step-up rule 5).
 	LoginKind string      `json:"login_kind"`
 	Verified  []uuid.UUID `json:"verified,omitempty"`
+	// PlatformReason is why the Platform Admin opened the Platform console;
+	// empty for every other session.
+	PlatformReason string `json:"-"`
 }
 
 // New describes a session to create after a successful login.
@@ -93,6 +96,9 @@ type New struct {
 	// Timeouts of the effective Policy, when the Active Tenant is known
 	// at sign-in; zero means the defaults until the first Touch.
 	Timeouts Timeouts
+	// PlatformReason makes it a session of the Platform console, which
+	// LookupPlatform finds and Lookup does not.
+	PlatformReason string
 }
 
 // Store creates and finds IAM Sessions: the durable row in PostgreSQL and a
@@ -132,7 +138,8 @@ func (s *Store) Create(ctx context.Context, tx pgx.Tx, in New) (Session, string,
 		DeviceLabel:  pgtype.Text{String: label, Valid: label != ""},
 		IdleTimeoutS: lt.idleSeconds(), AbsoluteS: lt.absoluteSeconds(),
 		IdleExpiresAt: ts(now.Add(min(lt.Idle, lt.Absolute))), ExpiresAt: ts(in.AuthTime.Add(lt.Absolute)),
-		LoginKind: dbgen.IdentifierKind(in.LoginKind),
+		LoginKind:      dbgen.IdentifierKind(in.LoginKind),
+		PlatformReason: pgtype.Text{String: in.PlatformReason, Valid: in.PlatformReason != ""},
 	})
 	if err != nil {
 		return Session{}, "", fmt.Errorf("session: insert: %w", err)
@@ -288,7 +295,30 @@ func (s *Store) Reauthenticate(ctx context.Context, sessionToken string, account
 	return sess, nil
 }
 
-// Lookup returns the active session for a cookie token, or ErrNotFound.
+// LookupPlatform returns the active session of the Platform console for its
+// cookie token, or ErrNotFound. This is a use, so its idle window starts over.
+// It is never read from the cache: a revocation counts at once.
+func (s *Store) LookupPlatform(ctx context.Context, token string) (Session, error) {
+	if token == "" {
+		return Session{}, ErrNotFound
+	}
+	var row dbgen.IamSession
+	err := s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		row, err = dbgen.New(tx).UsePlatformSession(ctx, tokenHash(token))
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Session{}, ErrNotFound
+	}
+	if err != nil {
+		return Session{}, fmt.Errorf("session: lookup platform session: %w", err)
+	}
+	return fromRow(row), nil
+}
+
+// Lookup returns the active session for a cookie token, or ErrNotFound. One
+// of the Platform console is not found.
 // It reads through the Redis cache: a copy it finds is trusted until the
 // idle expiry, so revoking a session must delete its ses: key as well as
 // mark the row; a row it reads is cached for lookupCacheTTL at most.
@@ -348,7 +378,7 @@ func fromRow(r dbgen.IamSession) Session {
 		ID: r.ID, AccountID: r.AccountID, AuthTime: r.AuthTime.Time, AMR: r.Amr, ACR: r.Acr,
 		IdleUntil: r.IdleExpiresAt.Time, ExpiresAt: r.ExpiresAt.Time,
 		LastSeen: r.LastSeenAt.Time, CreatedAt: r.CreatedAt.Time,
-		LoginKind: string(r.LoginKind), Verified: r.VerifiedIdentifiers,
+		LoginKind: string(r.LoginKind), Verified: r.VerifiedIdentifiers, PlatformReason: r.PlatformReason.String,
 	}
 }
 

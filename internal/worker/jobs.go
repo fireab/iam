@@ -185,6 +185,6 @@ func warnOrphan(ctx context.Context, tx pgx.Tx, id uuid.UUID, now time.Time) (bo
 // (docs/04 F15).
 func purgeTenants(ctx context.Context, r JobRun) (int64, error) {
 	return forEach(ctx, r, tenancy.TenantsToPurge, func(tx pgx.Tx, id uuid.UUID) (bool, error) {
-		return tenancy.PurgeTenant(ctx, tx, id, r.Now)
+		return tenancy.PurgeTenant(ctx, tx, id, r.Now, audit.Actor{Type: audit.ActorSystem})
 	})
 }

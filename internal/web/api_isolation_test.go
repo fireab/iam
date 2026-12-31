@@ -103,6 +103,31 @@ var isolationCases = map[string]func(*testing.T){
 
 	"GET /api/v1/audit-events":        TestIsolationAudit,
 	"GET /api/v1/audit-events:export": TestIsolationAudit,
+
+	"GET /api/v1/platform/tenants":                         TestIsolationPlatform,
+	"POST /api/v1/platform/tenants":                        TestIsolationPlatform,
+	"GET /api/v1/platform/tenants/{ten}":                   TestIsolationPlatform,
+	"PATCH /api/v1/platform/tenants/{ten}":                 TestIsolationPlatform,
+	"POST /api/v1/platform/tenants/{ten}:suspend":          TestIsolationPlatform,
+	"POST /api/v1/platform/tenants/{ten}:restore":          TestIsolationPlatform,
+	"POST /api/v1/platform/tenants/{ten}:delete":           TestIsolationPlatform,
+	"POST /api/v1/platform/tenants/{ten}/members":          TestIsolationPlatform,
+	"GET /api/v1/platform/accounts/{acc}":                  TestIsolationPlatform,
+	"POST /api/v1/platform/accounts/{acc}:disable":         TestIsolationPlatform,
+	"POST /api/v1/platform/accounts/{acc}:enable":          TestIsolationPlatform,
+	"POST /api/v1/platform/accounts/{acc}:reset-mfa":       TestIsolationPlatform,
+	"POST /api/v1/platform/accounts/{acc}:revoke-sessions": TestIsolationPlatform,
+	"GET /api/v1/platform/clients":                         TestIsolationPlatform,
+	"POST /api/v1/platform/clients":                        TestIsolationPlatform,
+	"GET /api/v1/platform/clients/{cli}":                   TestIsolationPlatform,
+	"PATCH /api/v1/platform/clients/{cli}":                 TestIsolationPlatform,
+	"PATCH /api/v1/platform/clients/{cli}/first-party":     TestIsolationPlatform,
+	"GET /api/v1/platform/admins":                          TestIsolationPlatform,
+	"POST /api/v1/platform/admins":                         TestIsolationPlatform,
+	"DELETE /api/v1/platform/admins/{acc}":                 TestIsolationPlatform,
+	"GET /api/v1/platform/keys":                            TestIsolationPlatform,
+	"POST /api/v1/platform/keys:rotate":                    TestIsolationPlatform,
+	"GET /api/v1/platform/audit-events":                    TestIsolationPlatform,
 }
 
 // TestIsolationEveryRouteHasACase is the route coverage guard.

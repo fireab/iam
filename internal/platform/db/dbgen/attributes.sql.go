@@ -217,7 +217,7 @@ func (q *Queries) ListAttributeDefsPage(ctx context.Context, arg ListAttributeDe
 }
 
 const lockActiveMembership = `-- name: LockActiveMembership :one
-SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version FROM memberships m
+SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin FROM memberships m
 WHERE m.tenant_id = $1 AND m.account_id = $2 AND m.status = 'active'
   AND EXISTS (SELECT 1 FROM tenants t WHERE t.id = m.tenant_id AND t.status = 'active')
 FOR UPDATE
@@ -243,6 +243,7 @@ func (q *Queries) LockActiveMembership(ctx context.Context, arg LockActiveMember
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Version,
+		&i.TenantAdmin,
 	)
 	return i, err
 }
@@ -303,7 +304,7 @@ func (q *Queries) LockAttributeDefByID(ctx context.Context, arg LockAttributeDef
 }
 
 const lockMembershipByID = `-- name: LockMembershipByID :one
-SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version FROM memberships WHERE id = $1 AND tenant_id = $2 FOR UPDATE
+SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin FROM memberships WHERE id = $1 AND tenant_id = $2 FOR UPDATE
 `
 
 type LockMembershipByIDParams struct {
@@ -325,6 +326,7 @@ func (q *Queries) LockMembershipByID(ctx context.Context, arg LockMembershipByID
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Version,
+		&i.TenantAdmin,
 	)
 	return i, err
 }
@@ -332,7 +334,7 @@ func (q *Queries) LockMembershipByID(ctx context.Context, arg LockMembershipByID
 const setMembershipAttributes = `-- name: SetMembershipAttributes :one
 UPDATE memberships SET attributes = $1, version = version + 1, updated_at = now()
 WHERE id = $2 AND tenant_id = $3
-RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version
+RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin
 `
 
 type SetMembershipAttributesParams struct {
@@ -355,6 +357,7 @@ func (q *Queries) SetMembershipAttributes(ctx context.Context, arg SetMembership
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Version,
+		&i.TenantAdmin,
 	)
 	return i, err
 }

@@ -70,6 +70,12 @@ func KeepAccountKey(ticketSHA256 [32]byte) string {
 	return Prefix + "keep:" + hex.EncodeToString(ticketSHA256[:])
 }
 
+// PlatformSetupKey names the first Platform Admin's Account, by the SHA-256 of
+// the setup link's token.
+func PlatformSetupKey(tokenSHA256 [32]byte) string {
+	return Prefix + "psetup:" + hex.EncodeToString(tokenSHA256[:])
+}
+
 // RateLimitScope is what a rate limit counts. Only these values build keys.
 type RateLimitScope string
 

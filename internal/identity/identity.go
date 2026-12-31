@@ -58,6 +58,9 @@ type Account struct {
 	Version     int64 // of the Global Profile
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	// For Platform Admins.
+	DisabledReason string
+	LastLoginAt    time.Time // zero: never
 }
 
 // Identifier is a globally unique handle of an Account.
@@ -369,6 +372,7 @@ func toAccount(r dbgen.Account) Account {
 		ID: r.ID, Status: r.Status, DisplayName: r.DisplayName.String, GivenName: r.GivenName.String,
 		FamilyName: r.FamilyName.String, PictureURL: r.PictureUrl.String, Locale: r.Locale,
 		Version: r.Version, CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
+		DisabledReason: r.DisabledReason.String, LastLoginAt: r.LastLoginAt.Time,
 	}
 }
 

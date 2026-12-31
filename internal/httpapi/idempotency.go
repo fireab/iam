@@ -129,6 +129,9 @@ func keyOwner(ctx context.Context) string {
 	if c, ok := AccountFrom(ctx); ok {
 		return "account:" + c.AccountID.String()
 	}
+	if c, ok := PlatformFrom(ctx); ok {
+		return "platform:" + c.AccountID.String()
+	}
 	return ""
 }
 

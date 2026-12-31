@@ -3,6 +3,7 @@
 //	iam serve     HTTP server: OIDC endpoints, htmx UIs, Management API, health
 //	iam worker    background jobs: outbox, webhooks, notifications, purges
 //	iam migrate   database migrations (expand/contract, see docs/11-operations.md)
+//	iam admin     bootstrap: makes the first Platform Admin
 //	iam health    container health check against a running server
 //	iam version   build information
 package main
@@ -41,6 +42,7 @@ import (
 	"github.com/fireab/iam/internal/platform/logging"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/platform/telemetry"
+	"github.com/fireab/iam/internal/platformadmin"
 	"github.com/fireab/iam/internal/ratelimit"
 	"github.com/fireab/iam/internal/recovery"
 	"github.com/fireab/iam/internal/seed"
@@ -86,6 +88,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = migrate(ctx, stdout, stderr, rest)
 	case "seed":
 		err = seedDev(ctx, stdout, stderr, rest)
+	case "admin":
+		err = admin(ctx, stdout, stderr, rest)
 	case "health":
 		err = server.HealthCheck(ctx, rest)
 	case "version":
@@ -124,10 +128,15 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		if err != nil {
 			return err
 		}
-		signer, err := keys.LoadSigner(ctx)
+		// The next one is published well before a rotation makes it sign.
+		if err := keys.EnsureNextKey(ctx); err != nil {
+			return err
+		}
+		signer, err := token.NewRotatingSigner(ctx, keys)
 		if err != nil {
 			return err
 		}
+		go signer.Run(ctx)
 		slog.Info("signing key loaded", "kid", signer.KeyID(), "created", created, "jwks_keys", len(signer.JWKS().Keys))
 
 		sessions := session.NewStore(infra.pool, infra.rdb)
@@ -181,19 +190,22 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 			MinPassword: resets.AccountMinLength, PhoneRegion: cfg.Notify.PhoneRegion,
 			Attempts: account.Attempts{Limiter: limiter, Policy: loginLimits.Failures, Subjects: idKey},
 		})
+		admins := platformadmin.New(platformadmin.Deps{
+			Pool: infra.pool, Redis: infra.rdb, Sessions: sessions, MFA: factors, Passkeys: passkeys, Keys: keys,
+		})
 		login, err := web.NewLogin(web.LoginConfig{
 			Requests: provider, Pool: infra.pool, Passwords: passwords,
 			Sessions: sessions, MFA: factors,
 			Passkeys: passkeys, Issuer: issuer, CSRFKey: csrfKey,
 			Limits: loginLimits, Contact: codes, Recovery: resets, PhoneRegion: cfg.Notify.PhoneRegion,
-			Invitations: people, Accounts: accounts,
+			Invitations: people, Accounts: accounts, Admin: admins,
 		})
 		if err != nil {
 			return err
 		}
 		deps.OIDC = provider.Handler()
 		deps.Login = login.Handler()
-		if deps.API, err = newAPI(issuer, cfg.Env == config.EnvDev, provider, infra, people, login, accounts,
+		if deps.API, err = newAPI(issuer, cfg.Env == config.EnvDev, provider, infra, people, login, accounts, admins,
 			httpapi.Limits{Limiter: limiter, PerClient: rule(rl.APIClient), PerAccount: rule(rl.APIAccount)}); err != nil {
 			return err
 		}
@@ -203,16 +215,17 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 
 // newAPI builds the Management API: the operations of api/openapi.yaml whose
 // x-status is implemented.
-func newAPI(issuer string, dev bool, provider *oidcprovider.Provider, in infra, people *onboarding.Service, login *web.Login, accounts *account.Service, limits httpapi.Limits) (http.Handler, error) {
+func newAPI(issuer string, dev bool, provider *oidcprovider.Provider, in infra, people *onboarding.Service, login *web.Login, accounts *account.Service, admins *platformadmin.Service, limits httpapi.Limits) (http.Handler, error) {
 	ops, err := httpapi.ContractOperations()
 	if err != nil {
 		return nil, err
 	}
 	return httpapi.NewHandler(httpapi.Config{
 		Issuer: issuer, Verify: provider.VerifyServiceToken, Operations: ops,
-		Server:      &httpapi.Server{Onboarding: people, Pool: in.pool, Webhooks: webhooks.New(in.keyring, dev), Account: accounts},
+		Server:      &httpapi.Server{Onboarding: people, Pool: in.pool, Webhooks: webhooks.New(in.keyring, dev), Account: accounts, Admin: admins},
 		Idempotency: httpapi.NewIdempotency(in.pool, in.keyring),
 		Session:     login.RequestSession, CSRF: login.CheckAPICSRF, Limits: limits,
+		Platform: login.PlatformSession, PlatformCSRF: login.CheckPlatformCSRF,
 	})
 }
 
@@ -224,6 +237,34 @@ func newPasskeys(infra infra, issuer string) (*mfa.Passkeys, error) {
 		return nil, fmt.Errorf("IAM_ISSUER: %w", err)
 	}
 	return mfa.NewPasskeys(infra.pool, infra.rdb, mfa.PasskeyConfig{RPID: u.Hostname(), Origin: u.Scheme + "://" + u.Host, Name: mfaIssuer})
+}
+
+// admin runs "iam admin bootstrap --email <address>": it makes that Account the
+// first Platform Admin and prints the link that registers its passkey
+// (docs/11 §4). Nothing else makes a Platform Admin without another one.
+func admin(ctx context.Context, stdout, logOut io.Writer, args []string) error {
+	fs := flag.NewFlagSet("admin bootstrap", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	email := fs.String("email", "", "")
+	if len(args) == 0 || args[0] != "bootstrap" {
+		return fmt.Errorf("%w: admin needs the subcommand bootstrap", errUsage)
+	}
+	if err := fs.Parse(args[1:]); err != nil || *email == "" || fs.NArg() > 0 {
+		return fmt.Errorf("%w: admin bootstrap needs --email <address> and nothing else", errUsage)
+	}
+	return withDeps(ctx, logOut, "iam-admin", func(cfg config.Config, _ server.Deps, infra infra) error {
+		issuer := strings.TrimSuffix(cfg.Issuer, "/")
+		passkeys, err := newPasskeys(infra, issuer)
+		if err != nil {
+			return err
+		}
+		link, err := platformadmin.New(platformadmin.Deps{Pool: infra.pool, Redis: infra.rdb, Passkeys: passkeys}).Bootstrap(ctx, *email)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(stdout, "Open this link within 24 hours to register the passkey. Anyone who has it can take the role until then.\n%s\n", issuer+web.PlatformSetupPath+link)
+		return err
+	})
 }
 
 // runWorker runs the background worker.
@@ -498,6 +539,8 @@ Commands:
   seed      create the dev Tenant and sample Clients (IAM_ENV=dev only;
             --reset-secret prints a new secret for sample-web,
             --conformance and --api-tests create what those tests need)
+  admin     bootstrap --email <address> makes the first Platform Admin and
+            prints the link that registers the passkey
   health    check a running server's health endpoint
   version   print build information
 `)

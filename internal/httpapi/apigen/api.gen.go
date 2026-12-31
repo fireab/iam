@@ -1727,6 +1727,9 @@ type DirectMemberCreate struct {
 	// Examples: {"farmer_group":"G-17","region":"Oromia"}
 	Attributes *TenantAttributes `json:"attributes,omitempty"`
 	Roles      *[]RoleId         `json:"roles,omitempty"`
+
+	// TenantAdmin Makes the Member a Tenant Admin, who is told what Platform Admins do to the Tenant.
+	TenantAdmin *bool `json:"tenant_admin,omitempty"`
 }
 
 // EnablementUpdate defines model for EnablementUpdate.

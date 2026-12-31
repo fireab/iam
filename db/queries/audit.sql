@@ -71,6 +71,22 @@ WHERE chain_key = @chain_key AND tenant_id = @tenant_id AND seq < @before_seq
 ORDER BY seq DESC
 LIMIT @page_size;
 
+-- name: ListAllAuditEvents :many
+-- A page of every chain together, newest first (platform scope).
+SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
+       target_type, target_id, subject_account_id, result, reason, ip, user_agent,
+       details, prev_hash, hash, hash_version, origin_salt, origin_hash, reason_salt, reason_hash
+FROM audit_events
+WHERE (occurred_at, id) < (@before_time::timestamptz, @before_id::uuid)
+  AND occurred_at >= @from_time AND occurred_at < @to_time
+  AND (sqlc.narg(tenant_id)::uuid IS NULL OR tenant_id = sqlc.narg(tenant_id)::uuid)
+  AND (@action::text = '' OR action = @action)
+  AND (@result::text = '' OR result = @result)
+  AND (cardinality(@actor_types::text[]) = 0 OR (actor_id = @actor_id AND actor_type = ANY (@actor_types)))
+  AND (sqlc.narg(subject_account_id)::uuid IS NULL OR subject_account_id = sqlc.narg(subject_account_id)::uuid)
+ORDER BY occurred_at DESC, id DESC
+LIMIT @page_size;
+
 -- name: ListAuditEventsAbout :many
 -- What one action did to these Accounts in a Tenant.
 SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,

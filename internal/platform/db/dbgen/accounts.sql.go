@@ -123,6 +123,40 @@ func (q *Queries) DisableAccount(ctx context.Context, arg DisableAccountParams) 
 	return i, err
 }
 
+const enableAccount = `-- name: EnableAccount :one
+UPDATE accounts a SET disabled_reason = NULL, updated_at = now(), status = CASE
+  WHEN a.deletion_requested_at IS NOT NULL THEN 'pending_deletion'::account_status
+  WHEN a.last_login_at IS NULL AND NOT EXISTS (
+    SELECT 1 FROM account_identifiers i WHERE i.account_id = a.id AND i.verified_at IS NOT NULL) THEN 'pending'::account_status
+  ELSE 'active'::account_status END
+WHERE a.id = $1 AND a.status = 'disabled'
+RETURNING id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version, orphan_warned_at
+`
+
+// Back to what it was: being deleted, never activated, or active. No row when
+// the Account does not exist or is not disabled.
+func (q *Queries) EnableAccount(ctx context.Context, id uuid.UUID) (Account, error) {
+	row := q.db.QueryRow(ctx, enableAccount, id)
+	var i Account
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.DisplayName,
+		&i.GivenName,
+		&i.FamilyName,
+		&i.Locale,
+		&i.PictureUrl,
+		&i.LastLoginAt,
+		&i.DeletionRequestedAt,
+		&i.DisabledReason,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Version,
+		&i.OrphanWarnedAt,
+	)
+	return i, err
+}
+
 const getAccount = `-- name: GetAccount :one
 SELECT id, status, display_name, given_name, family_name, locale, picture_url, last_login_at, deletion_requested_at, disabled_reason, created_at, updated_at, version, orphan_warned_at FROM accounts WHERE id = $1
 `

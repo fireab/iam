@@ -50,3 +50,22 @@ select { width: 100%; padding: 10px 12px; font: inherit; color: inherit; backgro
 .hint { color: var(--muted); font-size: .9em; }
 .locked { padding: 4px 16px; border: 1px solid var(--muted); border-radius: 8px; }
 button.danger { color: var(--err); background: transparent; border: 1px solid var(--err); }
+/* The Platform console: the portal on a wider page, with tables and longer forms. */
+body.console { max-width: 1000px; }
+textarea { width: 100%; padding: 10px 12px; font: inherit; color: inherit; background: transparent; border: 1px solid var(--muted); border-radius: 8px; }
+textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.console input[type=date] { width: 100%; padding: 10px 12px; font: inherit; color: inherit; background: transparent; border: 1px solid var(--muted); border-radius: 8px; }
+.console section form, .console .devices form { max-width: 480px; }
+.console table { width: 100%; border-collapse: collapse; margin: 16px 0; display: block; overflow-x: auto; }
+.console th, .console td { padding: 8px 12px 8px 0; text-align: left; vertical-align: top; border-bottom: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); }
+.console dl { display: grid; grid-template-columns: minmax(120px, max-content) 1fr; gap: 6px 16px; margin: 0 0 16px; }
+.console dt { color: var(--muted); }
+.console dd { margin: 0; overflow-wrap: anywhere; }
+.console code { overflow-wrap: anywhere; }
+.console fieldset { margin: 12px 0; border: 1px solid var(--muted); border-radius: 8px; }
+label.check { font-weight: 400; }
+.status { font-weight: 600; }
+.status.active { color: var(--ok); }
+.status.suspended, .status.disabled, .status.deleted, .status.pending_deletion { color: var(--err); }
+.audit li > span { display: block; }
+.filter { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0 16px; align-items: end; }

@@ -1,0 +1,13 @@
+{{define "content"}}
+<p>{{.M "platform.confirm.intro"}}</p>
+<form method="post" action="{{.Passkey.Action}}" class="passkey" data-options="{{.Passkey.Options}}" hidden>
+  {{template "csrf" .}}
+  <input type="hidden" name="next" value="{{.Next}}">
+  <input type="hidden" name="ceremony">
+  <input type="hidden" name="credential">
+  <p class="error" role="alert" hidden>{{.T.passkey_failed}}</p>
+  <button type="submit">{{.Passkey.Button}}</button>
+</form>
+<p class="passkey-missing">{{.T.passkey_missing}}</p>
+<p class="alt"><a href="{{.Next}}">{{.M "account.back"}}</a></p>
+{{end}}

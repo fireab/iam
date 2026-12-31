@@ -398,7 +398,7 @@ func (q *Queries) LockInvitation(ctx context.Context, arg LockInvitationParams) 
 }
 
 const lockInvitedMembership = `-- name: LockInvitedMembership :one
-SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version FROM memberships m
+SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin FROM memberships m
 WHERE m.tenant_id = $1 AND m.id = (SELECT i.membership_id FROM invitations i WHERE i.id = $2 AND i.tenant_id = $1)
 FOR UPDATE
 `
@@ -424,6 +424,7 @@ func (q *Queries) LockInvitedMembership(ctx context.Context, arg LockInvitedMemb
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Version,
+		&i.TenantAdmin,
 	)
 	return i, err
 }

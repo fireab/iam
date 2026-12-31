@@ -1,0 +1,7 @@
+Subject: Your account works again
+
+An administrator enabled your account. You can sign in again.
+
+Reason given: {{.Reason}}
+
+If you think this is a mistake, contact support.

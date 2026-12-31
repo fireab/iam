@@ -1,0 +1,16 @@
+{{define "content"}}
+<p>{{.M "platform.keys.intro"}}</p>
+<table>
+<thead><tr><th scope="col">kid</th><th scope="col">{{.M "platform.status"}}</th><th scope="col">{{.M "platform.created"}}</th><th scope="col">{{.M "platform.keys.activated"}}</th><th scope="col">{{.M "platform.keys.retired"}}</th></tr></thead>
+<tbody>
+{{range .Data}}<tr><td><code>{{.KID}}</code> {{.Alg}}</td><td>{{$.M (print "platform.keys.status." .Status)}}</td><td>{{.Created}}</td><td>{{.Activated}}</td><td>{{.Retired}}</td></tr>
+{{end}}</tbody></table>
+<section>
+<h2>{{.M "platform.keys.rotate"}}</h2>
+<p>{{.M "platform.keys.rotate_body"}}</p>
+<form method="post" action="/platform/keys/rotate">
+  {{template "reason" args . "rotate"}}
+  <button type="submit" class="danger">{{.M "platform.keys.rotate"}}</button>
+</form>
+</section>
+{{end}}

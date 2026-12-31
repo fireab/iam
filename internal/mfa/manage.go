@@ -162,3 +162,18 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, accountID uuid.UU
 	}
 	return codes, nil
 }
+
+// Kinds names the kinds of second factor there are: totp, passkey, sms.
+func (f Factors) Kinds() []string {
+	var out []string
+	if len(f.TOTP) > 0 {
+		out = append(out, "totp")
+	}
+	if len(f.Passkeys) > 0 {
+		out = append(out, "passkey")
+	}
+	if f.SMS != uuid.Nil {
+		out = append(out, "sms")
+	}
+	return out
+}

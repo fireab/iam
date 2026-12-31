@@ -6,8 +6,8 @@ SELECT * FROM tenants WHERE id = @id;
 
 -- name: InsertMembership :one
 -- No row when the Account is already a Member (the transaction stays usable).
-INSERT INTO memberships (id, tenant_id, account_id, status, added_by, added_via, attributes)
-VALUES (@id, @tenant_id, @account_id, @status, sqlc.narg(added_by), @added_via, @attributes)
+INSERT INTO memberships (id, tenant_id, account_id, status, added_by, added_via, attributes, tenant_admin)
+VALUES (@id, @tenant_id, @account_id, @status, sqlc.narg(added_by), @added_via, @attributes, @tenant_admin)
 ON CONFLICT ON CONSTRAINT memberships_tenant_account DO NOTHING
 RETURNING *;
 
@@ -157,21 +157,21 @@ SELECT tenant_id FROM memberships WHERE account_id = @account_id ORDER BY tenant
 
 -- name: SuspendTenant :one
 -- No row when the Tenant is not active.
-UPDATE tenants SET status = 'suspended', suspended_at = @now::timestamptz, purge_after = @purge_after::timestamptz, updated_at = now()
+UPDATE tenants SET status = 'suspended', suspended_at = @now::timestamptz, purge_after = @purge_after::timestamptz, version = version + 1, updated_at = now()
 WHERE id = @id AND status = 'active'
 RETURNING *;
 
 -- name: RestoreTenant :one
 -- No row when it is not suspended, or its purge is due.
-UPDATE tenants SET status = 'active', suspended_at = NULL, purge_after = NULL, updated_at = now()
+UPDATE tenants SET status = 'active', suspended_at = NULL, purge_after = NULL, version = version + 1, updated_at = now()
 WHERE id = @id AND status = 'suspended' AND purge_after > @now::timestamptz
 RETURNING *;
 
 -- name: ListTenantsToPurge :many
 SELECT id FROM tenants WHERE status = 'suspended' AND purge_after <= @now::timestamptz ORDER BY purge_after LIMIT @batch;
 
--- name: LockTenantToPurge :one
-SELECT * FROM tenants WHERE id = @id AND status = 'suspended' AND purge_after <= @now::timestamptz FOR UPDATE;
+-- name: LockSuspendedTenant :one
+SELECT * FROM tenants WHERE id = @id AND status = 'suspended' FOR UPDATE;
 
 -- name: CountMembers :one
 SELECT count(*) FROM memberships WHERE tenant_id = @tenant_id;
@@ -183,11 +183,30 @@ DELETE FROM tenants WHERE id = @id;
 -- name: InsertDeletedTenant :exec
 -- What stays of a purged Tenant: its audit log needs the name, and nobody
 -- else may take the slug.
-INSERT INTO tenants (id, slug, name, status, suspended_at, purge_after, created_at)
-VALUES (@id, @slug, @name, 'deleted', @suspended_at, @purge_after, @created_at);
+INSERT INTO tenants (id, slug, name, status, suspended_at, purge_after, created_at, version)
+VALUES (@id, @slug, @name, 'deleted', @suspended_at, @purge_after, @created_at, @version);
 
 -- name: LastTenantOf :one
 -- The active Tenant the Account signed in to last (account or platform scope).
 SELECT l.tenant_id FROM last_used_tenants l JOIN tenants t ON t.id = l.tenant_id
 WHERE l.account_id = @account_id AND t.status = 'active'
 ORDER BY l.updated_at DESC LIMIT 1;
+
+-- name: ListTenants :many
+-- A page of all Tenants, by ID (platform scope).
+SELECT * FROM tenants
+WHERE id > @after::uuid AND (sqlc.narg(status)::tenant_status IS NULL OR status = sqlc.narg(status)::tenant_status)
+ORDER BY id LIMIT @page_size;
+
+-- name: LockTenant :one
+SELECT * FROM tenants WHERE id = @id FOR NO KEY UPDATE;
+
+-- name: HoldActiveTenant :one
+-- An active Tenant stays active until the transaction ends.
+SELECT id FROM tenants WHERE id = @id AND status = 'active' FOR SHARE;
+
+-- name: UpdateTenant :one
+UPDATE tenants SET slug = @slug, name = @name, version = version + 1, updated_at = now() WHERE id = @id RETURNING *;
+
+-- name: ListTenantAdmins :many
+SELECT account_id FROM memberships WHERE tenant_id = @tenant_id AND tenant_admin AND status = 'active' ORDER BY account_id;

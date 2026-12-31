@@ -32,6 +32,7 @@ import (
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/platform/telemetry"
 	"github.com/fireab/iam/internal/platform/testenv"
+	"github.com/fireab/iam/internal/platformadmin"
 	"github.com/fireab/iam/internal/ratelimit"
 	"github.com/fireab/iam/internal/recovery"
 	"github.com/fireab/iam/internal/server"
@@ -66,6 +67,9 @@ type env struct {
 	keyring   *iamcrypto.Keyring
 	login     *web.Login
 	accounts  *account.Service
+	admins    *platformadmin.Service
+	passkeys  *mfa.Passkeys
+	rotating  *token.RotatingSigner // signer
 }
 
 // newEnv runs the whole public handler (provider + login UI) over TLS, so
@@ -138,7 +142,10 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 	if _, err := keys.EnsureActiveKey(ctx); err != nil {
 		t.Fatal(err)
 	}
-	signer, err := keys.LoadSigner(ctx)
+	if err := keys.EnsureNextKey(ctx); err != nil {
+		t.Fatal(err)
+	}
+	signer, err := token.NewRotatingSigner(ctx, keys)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,9 +205,10 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		Pool: d.Pool, Redis: rdb, Passwords: passwords, MFA: factors, Passkeys: passkeys, Contact: codes, Sessions: sessions,
 		MinPassword: resets.AccountMinLength, PhoneRegion: "ET",
 	})
+	admins := platformadmin.New(platformadmin.Deps{Pool: d.Pool, Redis: rdb, Sessions: sessions, MFA: factors, Passkeys: passkeys, Keys: keys})
 	login, err := web.NewLogin(web.LoginConfig{
 		Requests: provider, Pool: d.Pool, Passwords: passwords, Recovery: resets, Sessions: sessions,
-		MFA: factors, Passkeys: passkeys, Invitations: onboarding.New(d.Pool, passwords, codes.Sends), Accounts: accounts,
+		MFA: factors, Passkeys: passkeys, Invitations: onboarding.New(d.Pool, passwords, codes.Sends), Accounts: accounts, Admin: admins,
 		Issuer: srv.URL, CSRFKey: csrfKey, Contact: codes, PhoneRegion: "ET",
 		Limits: func() web.LoginLimits {
 			if lim == nil {
@@ -216,7 +224,7 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 		Metrics: telemetry.NewMetrics(), Readiness: telemetry.NewReadiness(time.Second),
 		OIDC: provider.Handler(), Login: login.Handler(),
 	})
-	return &env{login: login, accounts: accounts, keyring: keyring, provider: provider, signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID, out: out, mfa: factors, resets: resets, contact: codes, passwords: passwords}
+	return &env{login: login, admins: admins, passkeys: passkeys, rotating: signer, accounts: accounts, keyring: keyring, provider: provider, signer: signer, clientID: cid, srv: srv, d: d, rdb: rdb, acct: acc, tenantID: tenantID, out: out, mfa: factors, resets: resets, contact: codes, passwords: passwords}
 }
 
 // browser is a client with cookies that does not follow redirects.

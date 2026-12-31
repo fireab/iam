@@ -21,6 +21,9 @@ type Operation struct {
 	// of them. None when the operation takes no token: the /me endpoints use
 	// the IAM Session cookie, and no token opens those.
 	Scopes [][]string
+	// Platform: it takes a session of the Platform console, no token opens it,
+	// and it needs a reason.
+	Platform bool
 	// Accepts are the content types of its body; none when it takes no body.
 	Accepts []string
 }
@@ -29,7 +32,10 @@ type Operation struct {
 // ("GET /api/v1/members/{mem}").
 type Operations map[string]Operation
 
-const pathPrefix = "/api/v1/"
+const (
+	pathPrefix     = "/api/v1/"
+	platformPrefix = pathPrefix + "platform/"
+)
 
 var httpMethods = []string{"get", "post", "put", "patch", "delete"}
 
@@ -67,10 +73,14 @@ func parseOperations(spec []byte) (Operations, error) {
 				return nil, fmt.Errorf("httpapi: %s: %w", key, err)
 			}
 			scopes, err := tokenScopes(op.Security)
+			platform := strings.HasPrefix(path, platformPrefix)
+			if err == nil && platform != usesConsole(op.Security) {
+				err = errors.New("platformSession is for " + platformPrefix + " and only that")
+			}
 			if err != nil {
 				return nil, fmt.Errorf("httpapi: %s: %w", key, err)
 			}
-			ops[key] = Operation{Served: op.Status == "implemented", Scopes: scopes, Accepts: slices.Sorted(maps.Keys(op.Body.Content))}
+			ops[key] = Operation{Served: op.Status == "implemented", Scopes: scopes, Platform: platform, Accepts: slices.Sorted(maps.Keys(op.Body.Content))}
 		}
 	}
 	if len(ops) == 0 {
@@ -80,8 +90,11 @@ func parseOperations(spec []byte) (Operations, error) {
 }
 
 // tokenScopes returns the scopes of an operation's managementToken
-// requirements, one of which must hold, nil when it uses the session cookie.
+// requirements, one of which must hold, nil when it uses a session cookie.
 func tokenScopes(security []map[string][]string) ([][]string, error) {
+	if usesConsole(security) {
+		return nil, nil
+	}
 	if len(security) == 1 {
 		if _, cookie := security[0]["sessionCookie"]; cookie {
 			if _, token := security[0]["managementToken"]; !token {
@@ -103,8 +116,17 @@ func tokenScopes(security []map[string][]string) ([][]string, error) {
 	return out, nil
 }
 
+// usesConsole reports whether a session of the Platform console is all that
+// opens an operation.
+func usesConsole(security []map[string][]string) bool {
+	if len(security) != 1 || security[0]["managementToken"] != nil || security[0]["sessionCookie"] != nil {
+		return false
+	}
+	return len(security[0]["platformSession"]) > 0
+}
+
 // forAccount reports whether the operation is for the signed-in Account.
-func (o Operation) forAccount() bool { return len(o.Scopes) == 0 }
+func (o Operation) forAccount() bool { return len(o.Scopes) == 0 && !o.Platform }
 
 // allows reports whether a token with these scopes may call the operation.
 func (o Operation) allows(granted []string) bool {

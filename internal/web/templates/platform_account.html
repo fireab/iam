@@ -1,0 +1,51 @@
+{{define "content"}}{{$url := print "/platform/accounts/" .Data.ID}}
+<dl>
+  <dt>{{.M "platform.name"}}</dt><dd>{{if .Data.Name}}{{.Data.Name}}{{else}}{{.M "account.unnamed"}}{{end}}</dd>
+  <dt>{{.M "platform.id"}}</dt><dd><code>{{.Data.ID}}</code></dd>
+  <dt>{{.M "platform.status"}}</dt><dd>{{template "status" args . .Data.Status}}{{if .Data.DisabledReason}} · {{.Data.DisabledReason}}{{end}}{{if .Data.Admin}} · {{.M "platform.account.is_admin"}}{{end}}</dd>
+  <dt>{{.M "platform.created"}}</dt><dd>{{.Data.Created}}</dd>
+  {{if .Data.LastLogin}}<dt>{{.M "platform.account.last_login"}}</dt><dd>{{.Data.LastLogin}}</dd>{{end}}
+  <dt>{{.M "platform.account.identifiers"}}</dt><dd>{{range .Data.Identifiers}}{{.Value}}{{if not .Verified}} ({{$.M "platform.account.unverified"}}){{end}}<br>{{end}}</dd>
+  <dt>{{.M "platform.account.factors"}}</dt><dd>{{range $i, $f := .Data.Factors}}{{if $i}}, {{end}}{{$.M (print "platform.factor." $f)}}{{else}}{{.M "platform.none"}}{{end}}</dd>
+</dl>
+<p><a href="{{.Filter "subject" .Data.ID}}">{{.M "platform.audit.of"}}</a></p>
+<section>
+<h2>{{.M "platform.account.memberships"}}</h2>
+{{if .Data.Memberships}}<table>
+<thead><tr><th scope="col">{{.M "platform.tenant"}}</th><th scope="col">{{.M "platform.status"}}</th><th scope="col">{{.M "platform.roles"}}</th></tr></thead>
+<tbody>
+{{range .Data.Memberships}}<tr><td><a href="/platform/tenants/{{.TenantID}}">{{.Tenant}}</a></td><td>{{template "status" args $ .Status}}</td><td>{{.Roles}}</td></tr>
+{{end}}</tbody></table>{{else}}<p>{{.M "platform.none"}}</p>{{end}}
+</section>
+{{if eq .Data.Status "active"}}<section>
+<h2>{{.M "platform.account.end_sessions"}}</h2>
+<p>{{.M "platform.account.end_sessions_body"}}</p>
+<form method="post" action="{{$url}}/end-sessions">
+  {{template "reason" args . "sessions"}}
+  <button type="submit">{{.M "platform.account.end_sessions"}}</button>
+</form>
+</section>
+{{if .Data.Admin}}<p class="hint">{{.M "platform.account.admin_hint"}}</p>{{else}}{{if .Data.Factors}}<section>
+<h2>{{.M "platform.account.reset_mfa"}}</h2>
+<p>{{.M "platform.account.reset_mfa_body"}}</p>
+<form method="post" action="{{$url}}/reset-mfa">
+  {{template "reason" args . "mfa"}}
+  <button type="submit" class="danger">{{.M "platform.account.reset_mfa"}}</button>
+</form>
+</section>{{end}}
+<section>
+<h2>{{.M "platform.account.disable"}}</h2>
+<p>{{.M "platform.account.disable_body"}}</p>
+<form method="post" action="{{$url}}/disable">
+  {{template "reason" args . "disable"}}
+  <button type="submit" class="danger">{{.M "platform.account.disable"}}</button>
+</form>
+</section>{{end}}{{end}}
+{{if eq .Data.Status "disabled"}}<section>
+<h2>{{.M "platform.account.enable"}}</h2>
+<form method="post" action="{{$url}}/enable">
+  {{template "reason" args . "enable"}}
+  <button type="submit">{{.M "platform.account.enable"}}</button>
+</form>
+</section>{{end}}
+{{end}}

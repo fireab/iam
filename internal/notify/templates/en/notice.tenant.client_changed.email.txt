@@ -1,0 +1,7 @@
+Subject: An application of {{.Tenant}} was changed
+
+A Platform Admin changed an application that {{.Tenant}} uses.
+
+Reason given: {{.Reason}}
+
+If you think this is a mistake, contact support.

@@ -1,0 +1,7 @@
+Subject: {{.Tenant}} works again
+
+A Platform Admin restored {{.Tenant}}. Its members can sign in again.
+
+Reason given: {{.Reason}}
+
+If you think this is a mistake, contact support.

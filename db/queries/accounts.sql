@@ -45,6 +45,17 @@ UPDATE accounts SET status = 'disabled', disabled_reason = @reason, updated_at =
 WHERE id = @id AND status <> 'disabled'
 RETURNING *;
 
+-- name: EnableAccount :one
+-- Back to what it was: being deleted, never activated, or active. No row when
+-- the Account does not exist or is not disabled.
+UPDATE accounts a SET disabled_reason = NULL, updated_at = now(), status = CASE
+  WHEN a.deletion_requested_at IS NOT NULL THEN 'pending_deletion'::account_status
+  WHEN a.last_login_at IS NULL AND NOT EXISTS (
+    SELECT 1 FROM account_identifiers i WHERE i.account_id = a.id AND i.verified_at IS NOT NULL) THEN 'pending'::account_status
+  ELSE 'active'::account_status END
+WHERE a.id = @id AND a.status = 'disabled'
+RETURNING *;
+
 -- name: LockAccountStatus :one
 -- The status stays as it is until the transaction ends. Lock order: the
 -- Account, then its Credentials, then its IAM Sessions.

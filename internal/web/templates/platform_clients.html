@@ -1,0 +1,34 @@
+{{define "content"}}
+<p>{{.M "platform.clients.intro"}}</p>
+{{if .Data.Rows}}<table>
+<thead><tr><th scope="col">{{.M "platform.name"}}</th><th scope="col">client_id</th><th scope="col">{{.M "platform.client.type"}}</th><th scope="col">{{.M "platform.status"}}</th></tr></thead>
+<tbody>
+{{range .Data.Rows}}<tr><td><a href="/platform/clients/{{.ID}}">{{.Name}}</a></td><td><code>{{.ClientID}}</code></td><td>{{$.M (print "platform.client.type." .Type)}}{{if .FirstParty}} · {{$.M "platform.client.first_party"}}{{end}}</td><td>{{if .Enabled}}{{template "status" args $ "active"}}{{else}}{{template "status" args $ "disabled"}}{{end}}</td></tr>
+{{end}}</tbody></table>
+{{else}}<p>{{.M "platform.none"}}</p>{{end}}
+{{if .Data.Next}}<p class="alt"><a href="/platform/clients?after={{.Data.Next}}">{{.M "platform.next"}}</a></p>{{end}}
+<section>
+<h2>{{.M "platform.client.find"}}</h2>
+<p>{{.M "platform.client.find_body"}}</p>
+<form method="post" action="/platform/clients/find">{{template "csrf" .}}
+  <label for="client_id">client_id</label>
+  <input id="client_id" name="client_id" type="text" autocapitalize="none" spellcheck="false" required>
+  <button type="submit" class="secondary">{{.M "platform.find"}}</button>
+</form>
+</section>
+<section>
+<h2>{{.M "platform.client.create"}}</h2>
+<form method="post" action="/platform/clients">
+  <label for="name">{{.M "platform.name"}}</label>
+  <input id="name" name="name" type="text" required>
+  <label for="type">{{.M "platform.client.type"}}</label>
+  <select id="type" name="type"><option value="confidential">{{.M "platform.client.type.confidential"}}</option><option value="public">{{.M "platform.client.type.public"}}</option></select>
+  <label for="auth_method">{{.M "platform.client.auth_method"}}</label>
+  <select id="auth_method" name="auth_method"><option>private_key_jwt</option><option>client_secret_basic</option><option>client_secret_post</option><option>none</option></select>
+  {{template "client_fields" args . false}}
+  <label class="check"><input type="checkbox" name="development" value="1"> {{.M "platform.client.development"}}</label>
+  {{template "reason" args . "create"}}
+  <button type="submit">{{.M "platform.client.create"}}</button>
+</form>
+</section>
+{{end}}

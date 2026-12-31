@@ -1,0 +1,1 @@
+A Platform Admin added a member to {{.Tenant}} directly, without an invitation. The audit log shows whom. If you think this is a mistake, contact support.

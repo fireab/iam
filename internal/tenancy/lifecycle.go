@@ -91,20 +91,29 @@ func TenantsToPurge(ctx context.Context, tx pgx.Tx, now time.Time, limit int32) 
 	return ids, nil
 }
 
-// PurgeTenant deletes everything a suspended Tenant has, once its
-// SuspensionGrace is over at now: Memberships, Attributes, Roles, its Clients,
+// PurgeTenant deletes everything a suspended Tenant has: Memberships, Attributes, Roles, its Clients,
 // policies, webhooks. What stays, with status deleted, is its ID, name and
 // slug, which its audit log needs and no other Tenant can take. Accounts are
 // never deleted with a Tenant (ADR 0002). tx is platform-scoped. Audited as
-// tenant.purged. false: it was restored meanwhile, or is purged already.
-func PurgeTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, now time.Time) (bool, error) {
+// tenant.purged.
+//
+// The system purges at now only what is due: a Tenant whose SuspensionGrace is
+// not over is left (false). A Platform Admin, with a reason, need not wait for
+// that. false also stands for a Tenant that is not suspended.
+func PurgeTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, now time.Time, by audit.Actor) (bool, error) {
+	if err := session.RequireReason(by); err != nil {
+		return false, err
+	}
 	q := dbgen.New(tx)
-	t, err := q.LockTenantToPurge(ctx, dbgen.LockTenantToPurgeParams{ID: tenantID, Now: db.At(now)})
+	t, err := q.LockSuspendedTenant(ctx, tenantID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("tenancy: lock tenant: %w", err)
+	}
+	if by.Type != audit.ActorPlatformAdmin && t.PurgeAfter.Time.After(now) {
+		return false, nil
 	}
 	members, err := q.CountMembers(ctx, tenantID)
 	if err != nil {
@@ -116,11 +125,11 @@ func PurgeTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, now time.Ti
 		return false, fmt.Errorf("tenancy: purge tenant: %w", err)
 	}
 	if err := q.InsertDeletedTenant(ctx, dbgen.InsertDeletedTenantParams{
-		ID: t.ID, Slug: t.Slug, Name: t.Name, SuspendedAt: t.SuspendedAt, PurgeAfter: t.PurgeAfter, CreatedAt: t.CreatedAt,
+		ID: t.ID, Slug: t.Slug, Name: t.Name, SuspendedAt: t.SuspendedAt, PurgeAfter: t.PurgeAfter, CreatedAt: t.CreatedAt, Version: t.Version + 1,
 	}); err != nil {
 		return false, fmt.Errorf("tenancy: keep deleted tenant: %w", err)
 	}
-	return true, recordTenant(ctx, tx, tenantID, "tenant.purged", map[string]any{"members": members}, audit.Actor{Type: audit.ActorSystem})
+	return true, recordTenant(ctx, tx, tenantID, "tenant.purged", map[string]any{"members": members}, by)
 }
 
 func recordTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, action string, details map[string]any, by audit.Actor) error {

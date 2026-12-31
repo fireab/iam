@@ -1,14 +1,25 @@
 -- name: InsertSession :one
 INSERT INTO iam_sessions (id, token_hash, account_id, auth_time, amr, acr, user_agent, ip, device_label,
-                          idle_timeout_s, absolute_s, idle_expires_at, expires_at, login_kind)
+                          idle_timeout_s, absolute_s, idle_expires_at, expires_at, login_kind, platform_reason)
 VALUES (@id, @token_hash, @account_id, @auth_time, @amr, @acr, sqlc.narg(user_agent), sqlc.narg(ip), sqlc.narg(device_label),
-        @idle_timeout_s, @absolute_s, @idle_expires_at, @expires_at, @login_kind)
+        @idle_timeout_s, @absolute_s, @idle_expires_at, @expires_at, @login_kind, sqlc.narg(platform_reason))
 RETURNING *;
 
 -- name: GetActiveSessionByTokenHash :one
+-- Not one of the Platform console.
 SELECT * FROM iam_sessions
-WHERE token_hash = @token_hash AND status = 'active'
+WHERE token_hash = @token_hash AND status = 'active' AND platform_reason IS NULL
   AND idle_expires_at > now() AND expires_at > now();
+
+-- name: UsePlatformSession :one
+-- An active session of the Platform console. A use: its idle window starts
+-- over.
+UPDATE iam_sessions
+SET last_seen_at    = now(),
+    idle_expires_at = least(now() + make_interval(secs => idle_timeout_s), expires_at)
+WHERE token_hash = @token_hash AND status = 'active' AND platform_reason IS NOT NULL
+  AND idle_expires_at > now() AND expires_at > now()
+RETURNING *;
 
 -- name: GetSessionStatus :one
 SELECT status FROM iam_sessions WHERE id = @id;

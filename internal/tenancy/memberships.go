@@ -70,6 +70,9 @@ type NewMembership struct {
 	// Attributes are checked against the Tenant's definitions: a required
 	// one must be there, whatever adds the Membership.
 	Attributes Attributes
+	// TenantAdmin makes the Member a Tenant Admin. Only the Platform console
+	// sets it.
+	TenantAdmin bool
 }
 
 // AddMember creates a Membership in tx, which must be scoped to the Tenant
@@ -95,7 +98,7 @@ func AddMember(ctx context.Context, tx pgx.Tx, in NewMembership, by audit.Actor)
 	row, err := q.InsertMembership(ctx, dbgen.InsertMembershipParams{
 		ID: uuid.Must(uuid.NewV7()), TenantID: in.TenantID, AccountID: in.AccountID,
 		Status: in.Status, AddedBy: nullUUID(in.AddedBy), AddedVia: string(in.AddedVia),
-		Attributes: attributes,
+		Attributes: attributes, TenantAdmin: in.TenantAdmin,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Membership{}, ErrAlreadyMember

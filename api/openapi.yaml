@@ -15,8 +15,9 @@ info:
     served yet and answers `404`.
 
     **Callers.** Tenant endpoints take an access token of a Service Client or of
-    the tenant console. `/api/v1/platform` takes the Platform Admin console's
-    token and a reason in `X-IAM-Reason` on every call, reads included.
+    the tenant console. `/api/v1/platform` takes the session cookie of the
+    Platform console, a CSRF token on every write, and a reason in `X-IAM-Reason`
+    on every call, reads included. No access token opens it.
     `/api/v1/me` takes the IAM Session cookie, and a CSRF token on every write.
 
     **Tenant.** `tenant_id` comes from the token only. Tenant endpoints have no
@@ -3291,10 +3292,10 @@ paths:
       operationId: listTenants
       summary: List Tenants
       description: 'Works across Tenants: no `tenant_id` applies.'
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:tenants']
+        - platformSession: ['platform:tenants']
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
@@ -3337,10 +3338,11 @@ paths:
         Errors of its own:
 
         - `409 already_exists`: the slug is taken.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:tenants']
+        - platformSession: ['platform:tenants']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/Reason'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -3396,10 +3398,10 @@ paths:
       operationId: getTenant
       summary: Get a Tenant
       description: 'Works across Tenants: the path names the Tenant, not the token.'
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:tenants']
+        - platformSession: ['platform:tenants']
       parameters:
         - $ref: '#/components/parameters/TenantIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -3444,10 +3446,11 @@ paths:
         Errors of its own:
 
         - `409 already_exists`: the slug is taken.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:tenants']
+        - platformSession: ['platform:tenants']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/TenantIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -3514,10 +3517,11 @@ paths:
         Errors of its own:
 
         - `409 invalid_state`: the Tenant is not `active`.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:tenants']
+        - platformSession: ['platform:tenants']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/TenantIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -3570,10 +3574,11 @@ paths:
         Errors of its own:
 
         - `409 invalid_state`: the Tenant is not `suspended`.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:tenants']
+        - platformSession: ['platform:tenants']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/TenantIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -3626,11 +3631,13 @@ paths:
 
         Errors of its own:
 
+        - `403 reauthentication_required`: the passkey sign-in is too long ago: sign in again first.
         - `409 invalid_state`: the Tenant is not `suspended`.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:tenants']
+        - platformSession: ['platform:tenants']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/TenantIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -3684,12 +3691,16 @@ paths:
         Errors of its own:
 
         - `403 reauthentication_required`: the passkey sign-in is too long ago: sign in again first.
+        - `403 reauthentication_required`: the passkey sign-in is too long ago: sign in again first.
         - `409 already_member`: the Account already has a Membership in the Tenant.
+        - `409 invalid_state`: the Tenant is not active.
+        - `422 account_not_eligible`: the Account does not exist or is not active.
         - `422 role_not_assignable`: the Role belongs to a Client this Tenant cannot use, or does not exist.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:tenants']
+        - platformSession: ['platform:tenants']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/TenantIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -3746,10 +3757,10 @@ paths:
       operationId: getAccount
       summary: Get an Account
       description: 'Works across Tenants: no `tenant_id` applies.'
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:accounts']
+        - platformSession: ['platform:accounts']
       parameters:
         - $ref: '#/components/parameters/AccountIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -3794,11 +3805,12 @@ paths:
 
         Errors of its own:
 
-        - `409 invalid_state`: the Account is already disabled or being deleted.
-      x-status: planned
+        - `409 invalid_state`: the Account is already disabled, is being deleted, or is a Platform Admin: remove the role first.
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:accounts']
+        - platformSession: ['platform:accounts']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/AccountIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -3847,10 +3859,11 @@ paths:
         Errors of its own:
 
         - `409 invalid_state`: the Account is not `disabled`.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:accounts']
+        - platformSession: ['platform:accounts']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/AccountIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -3898,10 +3911,15 @@ paths:
         Session (docs/04 F12). The person enrolls again at the next sign-in.
 
         Works across Tenants: no `tenant_id` applies.
-      x-status: planned
+
+        Errors of its own:
+
+        - `409 invalid_state`: the Account is a Platform Admin, who could not sign in to the console any more: remove the role first.
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:accounts']
+        - platformSession: ['platform:accounts']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/AccountIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -3948,10 +3966,11 @@ paths:
         Also revokes the Grants of those sessions in every Tenant.
 
         Works across Tenants: no `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:accounts']
+        - platformSession: ['platform:accounts']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/AccountIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -3998,10 +4017,10 @@ paths:
         Lists the Clients the Platform owns.
 
         Works across Tenants: no `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:clients']
+        - platformSession: ['platform:clients']
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
@@ -4042,10 +4061,11 @@ paths:
         secret, when `auth_method` uses one, is in this answer only.
 
         Works across Tenants: no `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:clients']
+        - platformSession: ['platform:clients']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/Reason'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -4104,10 +4124,10 @@ paths:
         Any Client, Tenant Clients included.
 
         Works across Tenants: no `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:clients']
+        - platformSession: ['platform:clients']
       parameters:
         - $ref: '#/components/parameters/ClientIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -4150,10 +4170,11 @@ paths:
         Platform Clients only; a Tenant Client answers `404`.
 
         Works across Tenants: no `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:clients']
+        - platformSession: ['platform:clients']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/ClientIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -4214,10 +4235,11 @@ paths:
         scopes without Consent.
 
         Works across Tenants: no `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:clients']
+        - platformSession: ['platform:clients']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/ClientIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -4274,10 +4296,10 @@ paths:
       operationId: listPlatformAdmins
       summary: List Platform Admins
       description: 'Works across Tenants: no `tenant_id` applies.'
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:admins']
+        - platformSession: ['platform:admins']
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
@@ -4320,12 +4342,14 @@ paths:
 
         Errors of its own:
 
+        - `403 reauthentication_required`: the passkey sign-in is too long ago: sign in again first.
         - `409 already_exists`: the Account already is one.
         - `422 account_not_eligible`: the Account does not exist, is not active or has no passkey.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:admins']
+        - platformSession: ['platform:admins']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/Reason'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -4384,10 +4408,11 @@ paths:
         Errors of its own:
 
         - `409 last_platform_admin`: it is the only one left.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:admins']
+        - platformSession: ['platform:admins']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/AccountIdPath'
         - $ref: '#/components/parameters/Reason'
@@ -4421,10 +4446,10 @@ paths:
       operationId: listSigningKeys
       summary: List signing keys
       description: 'Works across Tenants: no `tenant_id` applies.'
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:keys']
+        - platformSession: ['platform:keys']
       parameters:
         - $ref: '#/components/parameters/Reason'
       responses:
@@ -4468,10 +4493,11 @@ paths:
         Errors of its own:
 
         - `409 invalid_state`: the `next` key was published too recently for every Client to have it.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:keys']
+        - platformSession: ['platform:keys']
+          csrfToken: []
       parameters:
         - $ref: '#/components/parameters/Reason'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -4515,10 +4541,10 @@ paths:
         The global audit log, newest first. Reading it is itself audited.
 
         Works across Tenants: no `tenant_id` applies.
-      x-status: planned
+      x-status: implemented
       x-ticket: 123ru7v3che
       security:
-        - managementToken: ['platform:audit']
+        - platformSession: ['platform:audit']
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
@@ -6181,18 +6207,28 @@ components:
         lists.
 
         - A Service Client gets one at `POST /oauth/token` with `grant_type=client_credentials` (`api/oidc.yaml`), `private_key_jwt` preferred. It carries the Service Client's `tenant_id`, the issuer as `aud`, and only tenant scopes. The Client, its scopes and its Tenant are read on every call: once the Client is disabled or the Tenant suspended the answer is `401`, and a scope taken away is `403`, also for tokens issued before.
-        - The consoles use internal tokens bound to the admin's IAM Session (M6; refused until then). Only those of a Platform Admin carry `platform:*` scopes.
+        - The tenant console uses internal tokens bound to the admin's IAM Session (refused until it is built).
+        - No access token has a `platform:*` scope: see `platformSession`.
     sessionCookie:
       type: apiKey
       in: cookie
       name: __Host-iam_session
       description: The IAM Session cookie of the signed-in Account.
+    platformSession:
+      type: apiKey
+      in: cookie
+      name: __Host-iam_platform
+      description: |
+        The session cookie of the Platform console. Only a passkey sign-in at
+        `/platform/sign-in` gives it, to an active Platform Admin. It ends after 15
+        minutes without use and after 1 hour (docs/06 §4). The role is read on every
+        call. It has every `platform:*` scope an operation lists.
     csrfToken:
       type: apiKey
       in: header
       name: X-CSRF-Token
-      description: The CSRF token the account portal's pages carry. Every write under `/api/v1/me` needs it,
-        and an `Origin` of the IAM.
+      description: The CSRF token the pages of the account portal and of the Platform console carry. Every
+        write under `/api/v1/me` and `/api/v1/platform` needs it, and an `Origin` of the IAM.
   parameters:
     Limit:
       name: limit
@@ -8778,6 +8814,10 @@ components:
           maxItems: 100
         attributes:
           $ref: '#/components/schemas/TenantAttributes'
+        tenant_admin:
+          type: boolean
+          default: false
+          description: Makes the Member a Tenant Admin, who is told what Platform Admins do to the Tenant.
     TenantSummary:
       type: object
       required: [id, slug, name]

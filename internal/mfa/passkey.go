@@ -287,7 +287,43 @@ func (p *Passkeys) verify(ctx context.Context, kind Ceremony, accountID uuid.UUI
 // reset or a disabled Account ends it. label names the passkey for its
 // owner.
 func (p *Passkeys) Enroll(ctx context.Context, accountID, sessionID uuid.UUID, a Answer, label string, by audit.Actor) (Passkey, error) {
-	out, err := p.enroll(ctx, accountID, sessionID, a, label, by)
+	return p.enrollIf(ctx, accountID, a, label, by, func(ctx context.Context, tx pgx.Tx) error {
+		switch sess, err := dbgen.New(tx).GetActiveSession(ctx, sessionID); {
+		case errors.Is(err, pgx.ErrNoRows) || (err == nil && sess.AccountID != accountID):
+			return fmt.Errorf("%w: the session ended", ErrPasskey)
+		case err != nil:
+			return fmt.Errorf("mfa: get session: %w", err)
+		}
+		return nil
+	})
+}
+
+// EnrollFirst is Enroll for an Account that cannot sign in yet: its first
+// passkey, with no IAM Session. allowed decides, in the transaction that
+// stores the passkey. ErrPasskey if the Account has a passkey already.
+func (p *Passkeys) EnrollFirst(ctx context.Context, accountID uuid.UUID, a Answer, label string, by audit.Actor, allowed func(context.Context, pgx.Tx) error) (Passkey, error) {
+	return p.enrollIf(ctx, accountID, a, label, by, func(ctx context.Context, tx pgx.Tx) error {
+		if has, err := HasPasskey(ctx, tx, accountID); err != nil || has {
+			if has {
+				err = fmt.Errorf("%w: not the first one", ErrPasskey)
+			}
+			return err
+		}
+		return allowed(ctx, tx)
+	})
+}
+
+// HasPasskey reports whether the Account has a passkey.
+func HasPasskey(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) (bool, error) {
+	rows, err := dbgen.New(tx).ListPasskeys(ctx, accountID)
+	if err != nil {
+		return false, fmt.Errorf("mfa: list passkeys: %w", err)
+	}
+	return len(rows) > 0, nil
+}
+
+func (p *Passkeys) enrollIf(ctx context.Context, accountID uuid.UUID, a Answer, label string, by audit.Actor, allowed func(context.Context, pgx.Tx) error) (Passkey, error) {
+	out, err := p.enroll(ctx, accountID, a, label, by, allowed)
 	if errors.Is(err, ErrPasskey) {
 		if rerr := p.refused(ctx, by, accountID, ActionEnrolled); rerr != nil {
 			return Passkey{}, rerr
@@ -296,7 +332,7 @@ func (p *Passkeys) Enroll(ctx context.Context, accountID, sessionID uuid.UUID, a
 	return out, err
 }
 
-func (p *Passkeys) enroll(ctx context.Context, accountID, sessionID uuid.UUID, a Answer, label string, by audit.Actor) (Passkey, error) {
+func (p *Passkeys) enroll(ctx context.Context, accountID uuid.UUID, a Answer, label string, by audit.Actor, allowed func(context.Context, pgx.Tx) error) (Passkey, error) {
 	data, err := p.take(ctx, CeremonyEnroll, accountID, a)
 	if err != nil {
 		return Passkey{}, err
@@ -325,11 +361,8 @@ func (p *Passkeys) enroll(ctx context.Context, accountID, sessionID uuid.UUID, a
 		if _, err := q.LockAccountStatus(ctx, accountID); err != nil {
 			return fmt.Errorf("mfa: lock account: %w", err)
 		}
-		switch sess, err := q.GetActiveSession(ctx, sessionID); {
-		case errors.Is(err, pgx.ErrNoRows) || (err == nil && sess.AccountID != accountID):
-			return fmt.Errorf("%w: the session ended", ErrPasskey)
-		case err != nil:
-			return fmt.Errorf("mfa: get session: %w", err)
+		if err := allowed(ctx, tx); err != nil {
+			return err
 		}
 		n, err := q.InsertPasskey(ctx, row)
 		if err != nil {
