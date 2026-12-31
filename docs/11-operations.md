@@ -108,7 +108,7 @@ SAMPLE_RP_CLIENT_SECRET=... make sample-rp
 - The IAM runs behind Caddy as `https://iam.conformance.test` (self-signed). The suite (pinned release, `SUITE_REF` in `run.sh` and the image tags in `compose.yml`) is `https://localhost.emobix.co.uk:8443`. Both names resolve inside the Compose network only; the host needs no `/etc/hosts` change.
 - `iam seed --conformance <redirect URI>` creates the Clients `conformance-1`, `conformance-2` (`client_secret_basic`) and `conformance-post` (`client_secret_post`) and the Account `conformance@example.com` with a verified phone, with fresh secrets on every run. It prints them as JSON, and the runner puts them into the suite's configuration (`basic-op.json` is a template). They never touch the repository.
 - The suite's headless browser signs in through the real login pages: the `browser` tasks in `basic-op.json` fill in the identifier and password forms.
-- CI runs it on every pull request and push to `main` (job `conformance`, after lint and tests). Any unexpected failure, warning or skip fails the build. Intended deviations are listed with a reason in `expected-failures.json` and `expected-skips.json`.
+- CI runs it on every pull request and push to `main` (job `conformance`). Any unexpected failure, warning or skip fails the build. Intended deviations are listed with a reason in `expected-failures.json` and `expected-skips.json`.
 
 **Rerun and read the report:**
 
