@@ -713,30 +713,6 @@ func (q *Queries) ListTenantsUsingClient(ctx context.Context, clientID uuid.UUID
 	return items, nil
 }
 
-const listTenantsWithGrants = `-- name: ListTenantsWithGrants :many
-SELECT DISTINCT tenant_id FROM grants WHERE client_id = $1 AND status = 'active' ORDER BY tenant_id
-`
-
-func (q *Queries) ListTenantsWithGrants(ctx context.Context, clientID uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listTenantsWithGrants, clientID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []uuid.UUID{}
-	for rows.Next() {
-		var tenant_id uuid.UUID
-		if err := rows.Scan(&tenant_id); err != nil {
-			return nil, err
-		}
-		items = append(items, tenant_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockClient = `-- name: LockClient :one
 SELECT id, client_id, version, owner, owner_tenant_id, type, name, first_party, development, token_endpoint_auth, backchannel_logout_uri, post_logout_redirect_uris, audience, introspection_enabled, allowed_scopes, enabled, created_at, updated_at, pkce_optional FROM clients WHERE id = $1 FOR NO KEY UPDATE
 `

@@ -12,3 +12,6 @@ RETURNING *;
 
 -- name: DeletePlatformAdmin :execrows
 DELETE FROM platform_admins WHERE account_id = @account_id;
+
+-- name: DeleteOtherPlatformAdmins :many
+DELETE FROM platform_admins WHERE account_id <> @keep RETURNING account_id;

@@ -20,7 +20,7 @@
 <section>
   <h2>{{.M "account.totp"}}</h2>
   <p>{{.M "account.totp.intro"}}</p>
-  {{template "factors" (args . .Data.Factors.TOTP "/account/security/totp/remove")}}
+  {{template "factors" (args . .Data.Factors.TOTP "/account/security/totp/remove" false)}}
   {{if not .Locked}}<form method="post" action="/account/security/totp">{{template "csrf" .}}<button type="submit"{{if .Data.Factors.TOTP}} class="secondary"{{end}}>{{.M "account.totp.add"}}</button></form>{{end}}
 </section>
 {{if .Data.Factors.TOTP}}<section>
@@ -32,8 +32,8 @@
 <section>
   <h2>{{.M "account.passkeys"}}</h2>
   <p>{{.M "account.passkeys.intro"}}</p>
-  {{template "factors" (args . .Data.Factors.Passkeys "/account/security/passkey/remove")}}
-  {{if not .Locked}}{{template "passkey" .}}{{end}}
+  {{template "factors" (args . .Data.Factors.Passkeys "/account/security/passkey/remove" .Data.AtConsole)}}
+  {{if .Data.AtConsole}}<p>{{.M "account.error.admin_passkeys"}} <a href="/platform/passkeys">{{.M "platform.title"}}</a></p>{{else if not .Locked}}{{template "passkey" .}}{{end}}
 </section>
 <section>
   <h2>{{.M "account.sms"}}</h2>
@@ -46,10 +46,10 @@
 </section>
 {{end}}
 {{end}}
-{{define "factors"}}{{$p := index . 0}}{{$action := index . 2}}{{with index . 1}}<ul class="devices">
+{{define "factors"}}{{$p := index . 0}}{{$action := index . 2}}{{$fixed := index . 3}}{{with index . 1}}<ul class="devices">
 {{range .}}  <li>
     <span class="device">{{if .Label}}{{.Label}}{{else}}{{$p.M "account.unnamed"}}{{end}}</span>
     <span class="device-meta">{{$p.M "account.added"}} {{.CreatedAt.UTC.Format "2006-01-02"}}</span>
-    {{if not $p.Locked}}<form method="post" action="{{$action}}">{{template "csrf" $p}}<input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="secondary" aria-label="{{$p.M "account.remove"}} {{.Label}}">{{$p.M "account.remove"}}</button></form>{{end}}
+    {{if not (or $p.Locked $fixed)}}<form method="post" action="{{$action}}">{{template "csrf" $p}}<input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="secondary" aria-label="{{$p.M "account.remove"}} {{.Label}}">{{$p.M "account.remove"}}</button></form>{{end}}
   </li>
 {{end}}</ul>{{end}}{{end}}

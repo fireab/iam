@@ -19,7 +19,6 @@ import (
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 	"github.com/fireab/iam/internal/platform/redis"
 	"github.com/fireab/iam/internal/session"
-	"github.com/fireab/iam/internal/tenancy"
 )
 
 // Admin is a Platform Admin.
@@ -136,10 +135,11 @@ func (s *Service) RevokeAdmin(ctx context.Context, c Caller, id uuid.UUID) error
 		case !left:
 			return ErrLastAdmin
 		}
-		if err := record(ctx, tx, c.Actor, "platform_admin.revoked", target{kind: "account", id: &id, account: &id}, nil); err != nil {
+		// Before the audit chain is locked, as everywhere (docs/04 F10).
+		if _, err := s.endSessions(ctx, tx, id, c.Actor); err != nil {
 			return err
 		}
-		if _, err := s.endSessions(ctx, tx, id, c.Actor); err != nil {
+		if err := record(ctx, tx, c.Actor, "platform_admin.revoked", target{kind: "account", id: &id, account: &id}, nil); err != nil {
 			return err
 		}
 		return session.NotifyAccount(ctx, tx, nil, id, session.NoticeAdminRevoked, c.Actor, nil)
@@ -156,7 +156,7 @@ func usable(ctx context.Context, tx pgx.Tx, id uuid.UUID) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return mfa.HasPasskey(ctx, tx, id)
+	return mfa.HasSignInPasskey(ctx, tx, id)
 }
 
 // anyUsable reports whether some Platform Admin can open the console.
@@ -204,6 +204,60 @@ func (s *Service) MayLeave(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 	return nil
 }
 
+// MayChangePasskeys returns ErrIsAdmin for a Platform Admin, whose passkeys are
+// managed in the console only: everywhere else a password can be enough to add
+// one, and with it whoever stole the password would open the console.
+func (s *Service) MayChangePasskeys(ctx context.Context, id uuid.UUID) error {
+	return s.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		is, err := isAdmin(ctx, tx, id)
+		if err == nil && is {
+			err = ErrIsAdmin
+		}
+		return err
+	})
+}
+
+// OwnPasskeys lists the caller's passkeys.
+func (s *Service) OwnPasskeys(ctx context.Context, c Caller) ([]mfa.Stored, error) {
+	f, err := s.MFA.Factors(ctx, c.AccountID)
+	return f.Passkeys, err
+}
+
+// BeginPasskey starts the registration of another passkey of the caller. It
+// needs a recent sign-in (ErrReauthenticate).
+func (s *Service) BeginPasskey(ctx context.Context, c Caller, name string) (mfa.Options, error) {
+	if err := s.recent(c); err != nil {
+		return mfa.Options{}, err
+	}
+	return s.Passkeys.BeginEnrollVerified(ctx, c.AccountID, name, c.request())
+}
+
+// AddPasskey stores the passkey made for BeginPasskey, which tells the
+// Account. ErrReauthenticate, mfa.ErrPasskey.
+func (s *Service) AddPasskey(ctx context.Context, c Caller, ceremony string, credential []byte, label string) error {
+	if err := session.RequireReason(c.Actor); err != nil {
+		return err
+	}
+	if err := s.recent(c); err != nil {
+		return err
+	}
+	_, err := s.Passkeys.Enroll(ctx, c.AccountID, c.SessionID, mfa.Answer{Request: c.request(), ID: ceremony, JSON: credential}, label, c.Actor)
+	return err
+}
+
+// RemovePasskey removes one of the caller's passkeys, but not the last, and
+// ends the caller's other sessions. ErrReauthenticate, mfa.ErrLastPasskey,
+// mfa.ErrNotFound.
+func (s *Service) RemovePasskey(ctx context.Context, c Caller, id uuid.UUID) error {
+	if err := session.RequireReason(c.Actor); err != nil {
+		return err
+	}
+	if err := s.recent(c); err != nil {
+		return err
+	}
+	return s.MFA.RemoveSparePasskey(ctx, c.AccountID, id, c.SessionID, c.Actor)
+}
+
 // setupTTL is how long the first Platform Admin's setup link works.
 const setupTTL = 24 * time.Hour
 
@@ -213,20 +267,23 @@ var ErrBootstrapped = errors.New("platformadmin: there is a Platform Admin alrea
 // Bootstrap makes the Account with this email the first Platform Admin,
 // creating the Account if there is none, and returns the token of a link that
 // registers its passkey (docs/11 §4). The operator vouches for the address, so
-// it counts as verified. Run again it replaces the link, until somebody can
-// open the console: then ErrBootstrapped. ErrNotEligible if the Account exists
-// and is not active.
+// it counts as verified. Run again it starts over: whoever had the role before
+// loses it, and with it their link. Once somebody can open the console it
+// returns ErrBootstrapped. No link is needed, and "" returned, if the Account
+// has a passkey that can sign in. ErrNotEligible if the Account exists and is
+// not active.
 func (s *Service) Bootstrap(ctx context.Context, email string) (string, error) {
 	by := audit.Actor{Type: audit.ActorSystem}
 	var id uuid.UUID
+	ready := false
 	err := s.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		if err := lockAdmins(ctx, tx); err != nil {
 			return err
 		}
-		switch any, err := anyUsable(ctx, tx, uuid.Nil); {
+		switch usable, err := anyUsable(ctx, tx, uuid.Nil); {
 		case err != nil:
 			return err
-		case any:
+		case usable:
 			return ErrBootstrapped
 		}
 		ident, err := identity.LookupEmail(ctx, tx, email)
@@ -249,9 +306,19 @@ func (s *Service) Bootstrap(ctx context.Context, email string) (string, error) {
 		if _, err := grant(ctx, tx, id, nil, by); err != nil && !errors.Is(err, ErrAlreadyAdmin) {
 			return err
 		}
-		return nil
+		others, err := dbgen.New(tx).DeleteOtherPlatformAdmins(ctx, id)
+		if err != nil {
+			return fmt.Errorf("platformadmin: start over: %w", err)
+		}
+		for _, other := range others {
+			if err := record(ctx, tx, by, "platform_admin.revoked", target{kind: "account", id: &other, account: &other}, nil); err != nil {
+				return err
+			}
+		}
+		ready, err = mfa.HasSignInPasskey(ctx, tx, id)
+		return err
 	})
-	if err != nil {
+	if err != nil || ready {
 		return "", err
 	}
 	raw := make([]byte, 32)
@@ -294,11 +361,11 @@ func (s *Service) maySetUp(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 	if err := mayOpen(ctx, tx, id); err != nil {
 		return err
 	}
-	if any, err := anyUsable(ctx, tx, uuid.Nil); err != nil || any {
-		if any {
-			err = ErrNotAdmin
-		}
+	switch usable, err := anyUsable(ctx, tx, uuid.Nil); {
+	case err != nil:
 		return err
+	case usable:
+		return ErrNotAdmin
 	}
 	return nil
 }
@@ -313,25 +380,12 @@ func (s *Service) FinishSetup(ctx context.Context, link string, a mfa.Answer, la
 	}
 	by.Type, by.ID = audit.ActorAccount, &id
 	if _, err := s.Passkeys.EnrollFirst(ctx, id, a, label, by, func(ctx context.Context, tx pgx.Tx) error {
-		return s.maySetUp(ctx, tx, id)
+		if err := s.maySetUp(ctx, tx, id); err != nil {
+			return err
+		}
+		return session.PublishNotice(ctx, tx, nil, id, session.NoticeAdminGranted, "", nil)
 	}); err != nil {
 		return err
 	}
 	return s.Redis.Del(ctx, setupKey(link)).Err()
-}
-
-// assigned audits platform.membership.assigned on the Tenant's chain.
-func assigned(ctx context.Context, tx pgx.Tx, in DirectMember, membershipID uuid.UUID, by audit.Actor) error {
-	roles := in.Roles
-	if roles == nil {
-		roles = []uuid.UUID{}
-	}
-	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
-		TenantID: &in.TenantID, Action: "platform.membership.assigned", TargetType: "membership", TargetID: &membershipID,
-		SubjectAccountID: &in.AccountID, Result: audit.Success,
-		Details: map[string]any{"roles": roles, "tenant_admin": in.TenantAdmin, "added_via": string(tenancy.AddedViaPlatformAdmin)},
-	}); err != nil {
-		return fmt.Errorf("platformadmin: %w", err)
-	}
-	return nil
 }

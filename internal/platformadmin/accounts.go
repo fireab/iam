@@ -88,19 +88,9 @@ func (s *Service) FindAccount(ctx context.Context, c Caller, kind identity.Kind,
 // (ErrIsAdmin): who may open the console is changed by RevokeAdmin only.
 func (s *Service) change(ctx context.Context, c Caller, id uuid.UUID, f func(tx pgx.Tx, acc identity.Account) error) (AccountView, error) {
 	err := s.do(ctx, c, func(tx pgx.Tx) error {
-		if err := lockAdmins(ctx, tx); err != nil {
-			return err
-		}
-		acc, err := identity.GetAccount(ctx, tx, id)
+		acc, err := ordinary(ctx, tx, id)
 		if err != nil {
 			return err
-		}
-		is, err := isAdmin(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		if is {
-			return ErrIsAdmin
 		}
 		return f(tx, acc)
 	})
@@ -136,12 +126,10 @@ func (s *Service) EnableAccount(ctx context.Context, c Caller, id uuid.UUID) (Ac
 // (docs/04 F12, mfa.Service.Reset), which tells the Account. ErrIsAdmin,
 // identity.ErrNotFound.
 func (s *Service) ResetMFA(ctx context.Context, c Caller, id uuid.UUID) (AccountView, error) {
-	// The Service has its own transaction. Only a grant between the two could
-	// leave a Platform Admin without a passkey, who then cannot sign in.
-	if _, err := s.change(ctx, c, id, func(pgx.Tx, identity.Account) error { return nil }); err != nil {
-		return AccountView{}, err
-	}
-	if err := s.MFA.Reset(ctx, id, uuid.Nil, c.Actor); err != nil {
+	if err := s.MFA.ResetIf(ctx, id, uuid.Nil, c.Actor, func(tx pgx.Tx) error {
+		_, err := ordinary(ctx, tx, id)
+		return err
+	}); err != nil {
 		return AccountView{}, err
 	}
 	return s.view(ctx, id)
@@ -177,4 +165,21 @@ func (s *Service) endSessions(ctx context.Context, tx pgx.Tx, id uuid.UUID, by a
 	}
 	// Also when there was none: the Platform Admin did it.
 	return len(ended), record(ctx, tx, by, "platform.sessions.revoked", target{kind: "account", id: &id, account: &id}, map[string]any{"sessions": len(ended)})
+}
+
+// ordinary returns the Account unless it is a Platform Admin's (ErrIsAdmin).
+// It does not become one until tx ends.
+func ordinary(ctx context.Context, tx pgx.Tx, id uuid.UUID) (identity.Account, error) {
+	if err := lockAdmins(ctx, tx); err != nil {
+		return identity.Account{}, err
+	}
+	acc, err := identity.GetAccount(ctx, tx, id)
+	if err != nil {
+		return acc, err
+	}
+	is, err := isAdmin(ctx, tx, id)
+	if err == nil && is {
+		err = ErrIsAdmin
+	}
+	return acc, err
 }

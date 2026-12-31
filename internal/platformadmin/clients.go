@@ -27,23 +27,19 @@ func (s *Service) Clients(ctx context.Context, c Caller, after uuid.UUID, limit 
 
 // Client returns any Client, Tenant Clients included. clients.ErrNotFound.
 func (s *Service) Client(ctx context.Context, c Caller, id uuid.UUID) (clients.Client, error) {
-	var out clients.Client
-	err := s.do(ctx, c, func(tx pgx.Tx) error {
-		var err error
-		if out, err = clients.LookupByID(ctx, tx, id); err != nil {
-			return err
-		}
-		return record(ctx, tx, c.Actor, "platform.clients.viewed", target{kind: "client", id: &id}, nil)
-	})
-	return out, err
+	return s.client(ctx, c, func(tx pgx.Tx) (clients.Client, error) { return clients.LookupByID(ctx, tx, id) })
 }
 
 // ClientByPublicID is Client by its OAuth client_id.
 func (s *Service) ClientByPublicID(ctx context.Context, c Caller, clientID string) (clients.Client, error) {
+	return s.client(ctx, c, func(tx pgx.Tx) (clients.Client, error) { return clients.Lookup(ctx, tx, clientID) })
+}
+
+func (s *Service) client(ctx context.Context, c Caller, find func(pgx.Tx) (clients.Client, error)) (clients.Client, error) {
 	var out clients.Client
 	err := s.do(ctx, c, func(tx pgx.Tx) error {
 		var err error
-		if out, err = clients.Lookup(ctx, tx, clientID); err != nil {
+		if out, err = find(tx); err != nil {
 			return err
 		}
 		return record(ctx, tx, c.Actor, "platform.clients.viewed", target{kind: "client", id: &out.ID}, nil)
@@ -100,7 +96,7 @@ func (s *Service) updateClient(ctx context.Context, c Caller, id uuid.UUID, vers
 			return err
 		}
 		for _, t := range tenants {
-			if err := tellAdmins(ctx, tx, t, session.NoticeTenantClientChanged, c.Actor); err != nil {
+			if err := tellAdmins(ctx, tx, t, session.NoticeTenantClientChanged, c.Actor, uuid.Nil); err != nil {
 				return err
 			}
 		}
@@ -139,6 +135,8 @@ func (s *Service) RotateKeys(ctx context.Context, c Caller) ([]token.KeyInfo, er
 // AuditEvents returns a page of the global audit log. Reading it is audited as
 // platform.audit.viewed with the filters, after the page is read.
 func (s *Service) AuditEvents(ctx context.Context, c Caller, q audit.GlobalQuery) ([]audit.Entry, error) {
+	ctx, cancel := context.WithTimeout(ctx, auditReadTimeout)
+	defer cancel()
 	var out []audit.Entry
 	err := s.do(ctx, c, func(tx pgx.Tx) error {
 		var err error

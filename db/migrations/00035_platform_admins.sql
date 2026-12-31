@@ -27,11 +27,16 @@ CREATE INDEX memberships_tenant_admins ON memberships (tenant_id) WHERE tenant_a
 -- The ETag of a Tenant.
 ALTER TABLE tenants ADD COLUMN version bigint NOT NULL DEFAULT 1;
 
+-- Whether a passkey has asked for a PIN, fingerprint or face. Only such a one
+-- signs in without a password, and so opens the console.
+ALTER TABLE webauthn_credentials ADD COLUMN user_verified boolean NOT NULL DEFAULT false;
+
 -- The global audit log is read by time.
 CREATE INDEX audit_events_time ON audit_events (occurred_at DESC, id DESC);
 
 -- +goose Down
 DROP INDEX audit_events_time;
+ALTER TABLE webauthn_credentials DROP COLUMN user_verified;
 ALTER TABLE tenants DROP COLUMN version;
 DROP INDEX memberships_tenant_admins;
 ALTER TABLE memberships DROP COLUMN tenant_admin;

@@ -22,6 +22,7 @@ import (
 	"github.com/fireab/iam/internal/onboarding"
 	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/telemetry"
+	"github.com/fireab/iam/internal/platformadmin"
 )
 
 const (
@@ -197,9 +198,10 @@ func NewHandler(deps Deps) http.Handler {
 		// trace and only link to theirs, so callers cannot force sampling.
 		otelhttp.WithPublicEndpointFn(func(*http.Request) bool { return true }),
 		// Health probes every few seconds would drown real traces.
-		// The path of an Invitation's link is a secret, and traces record paths.
+		// The paths of the links of an Invitation and of the first Platform
+		// Admin are secrets, and traces record paths.
 		otelhttp.WithFilter(func(r *http.Request) bool {
-			return r.URL.Path != LivenessPath && r.URL.Path != ReadinessPath && !strings.HasPrefix(r.URL.Path, onboarding.InvitePath)
+			return r.URL.Path != LivenessPath && r.URL.Path != ReadinessPath && !strings.HasPrefix(r.URL.Path, onboarding.InvitePath) && !strings.HasPrefix(r.URL.Path, platformadmin.SetupPath)
 		}),
 	)
 }

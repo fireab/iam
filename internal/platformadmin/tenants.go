@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/session"
@@ -39,15 +40,24 @@ func (s *Service) Tenant(ctx context.Context, c Caller, id uuid.UUID) (tenancy.T
 	return out, err
 }
 
-// AssignableRoles lists the Roles AddMember can give in the Tenant.
-func (s *Service) AssignableRoles(ctx context.Context, c Caller, tenantID uuid.UUID) ([]clients.AssignableRole, error) {
-	var out []clients.AssignableRole
+// TenantAndRoles is Tenant with the Roles AddMember can give in it, none if it
+// is not active.
+func (s *Service) TenantAndRoles(ctx context.Context, c Caller, id uuid.UUID) (tenancy.Tenant, []clients.AssignableRole, error) {
+	var out tenancy.Tenant
+	var roles []clients.AssignableRole
 	err := s.do(ctx, c, func(tx pgx.Tx) error {
 		var err error
-		out, err = clients.AssignableRoles(ctx, tx, tenantID)
-		return err
+		if out, err = tenancy.GetTenant(ctx, tx, id); err != nil {
+			return err
+		}
+		if out.Status == tenancy.TenantActive {
+			if roles, err = clients.AssignableRoles(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		return record(ctx, tx, c.Actor, "platform.tenants.viewed", target{kind: "tenant", id: &id}, nil)
 	})
-	return out, err
+	return out, roles, err
 }
 
 // CreateTenant creates a Tenant. It has no Members yet.
@@ -94,7 +104,7 @@ func (s *Service) UpdateTenant(ctx context.Context, c Caller, id uuid.UUID, ch T
 		if out, err = tenancy.RenameTenant(ctx, tx, t, slug, name, c.Actor); err != nil || out.Version == t.Version {
 			return err
 		}
-		return tellAdmins(ctx, tx, id, session.NoticeTenantUpdated, c.Actor)
+		return tellAdmins(ctx, tx, id, session.NoticeTenantUpdated, c.Actor, uuid.Nil)
 	})
 	return out, err
 }
@@ -122,7 +132,7 @@ func (s *Service) changeStatus(ctx context.Context, c Caller, id uuid.UUID, noti
 		if err := change(tx); err != nil {
 			return err
 		}
-		if err := tellAdmins(ctx, tx, id, notice, c.Actor); err != nil {
+		if err := tellAdmins(ctx, tx, id, notice, c.Actor, uuid.Nil); err != nil {
 			return err
 		}
 		var err error
@@ -227,20 +237,27 @@ func (s *Service) AddMember(ctx context.Context, c Caller, in DirectMember) (ten
 		if err := session.NotifyAccount(ctx, tx, &in.TenantID, in.AccountID, session.NoticeMembershipAssigned, c.Actor, nil); err != nil {
 			return err
 		}
-		admins, err := tenancy.TenantAdmins(ctx, tx, in.TenantID)
-		if err != nil {
+		if err := tellAdmins(ctx, tx, in.TenantID, session.NoticeTenantMemberAdded, c.Actor, in.AccountID); err != nil {
 			return err
-		}
-		for _, a := range admins {
-			if a == in.AccountID {
-				continue
-			}
-			if err := session.NotifyAccount(ctx, tx, &in.TenantID, a, session.NoticeTenantMemberAdded, c.Actor, nil); err != nil {
-				return err
-			}
 		}
 		out, err = tenancy.GetMember(ctx, tx, in.TenantID, m.ID)
 		return err
 	})
 	return out, err
+}
+
+// assigned audits platform.membership.assigned on the Tenant's chain.
+func assigned(ctx context.Context, tx pgx.Tx, in DirectMember, membershipID uuid.UUID, by audit.Actor) error {
+	roles := in.Roles
+	if roles == nil {
+		roles = []uuid.UUID{}
+	}
+	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
+		TenantID: &in.TenantID, Action: "platform.membership.assigned", TargetType: "membership", TargetID: &membershipID,
+		SubjectAccountID: &in.AccountID, Result: audit.Success,
+		Details: map[string]any{"roles": roles, "tenant_admin": in.TenantAdmin, "added_via": string(tenancy.AddedViaPlatformAdmin)},
+	}); err != nil {
+		return fmt.Errorf("platformadmin: %w", err)
+	}
+	return nil
 }

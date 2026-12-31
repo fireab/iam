@@ -37,9 +37,16 @@ const (
 	// RecentSignIn is how old the passkey sign-in may be for the actions that
 	// give access or cannot be undone.
 	RecentSignIn = 10 * time.Minute
+	// auditReadTimeout bounds the search for a page of the audit log: a filter
+	// that matches little goes through the whole log.
+	auditReadTimeout = 15 * time.Second
 	// MaxReason is the longest reason, in characters.
 	MaxReason = 500
 )
+
+// SetupPath is where the link of Bootstrap leads, followed by its token, which
+// is a secret.
+const SetupPath = "/platform/setup/"
 
 // Errors of this package; those of the modules it uses pass through.
 var (
@@ -174,6 +181,10 @@ func (s *Service) SignIn(ctx context.Context, tx pgx.Tx, pk mfa.Passkey, by audi
 	if err := mayOpen(ctx, tx, pk.AccountID); err != nil {
 		return session.Session{}, "", err
 	}
+	// It counts as a login: an Account nobody uses is purged (docs/04 F15).
+	if err := identity.RecordLogin(ctx, tx, pk.AccountID); err != nil {
+		return session.Session{}, "", err
+	}
 	if err := s.Passkeys.Hold(ctx, tx, pk.ID); err != nil {
 		return session.Session{}, "", err
 	}
@@ -226,13 +237,17 @@ func record(ctx context.Context, tx pgx.Tx, by audit.Actor, action string, t tar
 	return nil
 }
 
-// tellAdmins sends the Tenant's Tenant Admins a notice, in tx.
-func tellAdmins(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, notice string, by audit.Actor) error {
+// tellAdmins sends the Tenant's Tenant Admins a notice, in tx, but not the
+// Account except.
+func tellAdmins(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, notice string, by audit.Actor, except uuid.UUID) error {
 	ids, err := tenancy.TenantAdmins(ctx, tx, tenantID)
 	if err != nil {
 		return err
 	}
 	for _, id := range ids {
+		if id == except {
+			continue
+		}
 		if err := session.NotifyAccount(ctx, tx, &tenantID, id, notice, by, nil); err != nil {
 			return err
 		}

@@ -11,6 +11,30 @@ import (
 	"github.com/google/uuid"
 )
 
+const deleteOtherPlatformAdmins = `-- name: DeleteOtherPlatformAdmins :many
+DELETE FROM platform_admins WHERE account_id <> $1 RETURNING account_id
+`
+
+func (q *Queries) DeleteOtherPlatformAdmins(ctx context.Context, keep uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, deleteOtherPlatformAdmins, keep)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var account_id uuid.UUID
+		if err := rows.Scan(&account_id); err != nil {
+			return nil, err
+		}
+		items = append(items, account_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deletePlatformAdmin = `-- name: DeletePlatformAdmin :execrows
 DELETE FROM platform_admins WHERE account_id = $1
 `

@@ -78,10 +78,18 @@ type Deps struct {
 	// PhoneRegion is the country of phone numbers typed without one.
 	PhoneRegion string
 	Attempts    Attempts
-	// MayLeave refuses the deletion of an Account the Platform cannot do
-	// without, such as the last Platform
-	// Admin's; its error is returned as it is. nil refuses none.
-	MayLeave func(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) error
+	// Admins protects the Accounts of Platform Admins. nil protects none.
+	Admins PlatformAdmins
+}
+
+// PlatformAdmins refuses changes to the Account of a Platform Admin. Its
+// errors are returned as they are.
+type PlatformAdmins interface {
+	// MayLeave refuses the deletion of the last one's Account.
+	MayLeave(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) error
+	// MayChangePasskeys refuses to add or remove their passkeys here, where a
+	// password can be enough: a passkey opens the Platform console.
+	MayChangePasskeys(ctx context.Context, accountID uuid.UUID) error
 }
 
 // Service changes an Account for its owner.
@@ -163,6 +171,13 @@ func (s *Service) factorPassed(ctx context.Context, c Caller) error {
 		return ErrReauthenticate
 	}
 	return nil
+}
+
+func (s *Service) mayChangePasskeys(ctx context.Context, c Caller) error {
+	if s.Admins == nil {
+		return nil
+	}
+	return s.Admins.MayChangePasskeys(ctx, c.AccountID)
 }
 
 // Identifiers lists those of the caller. Until it has passed the second
@@ -479,8 +494,8 @@ func (s *Service) Delete(ctx context.Context, c Caller) (time.Time, error) {
 	err = s.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		// Before the Account is locked: it takes the Platform Admins' lock,
 		// which others take first too.
-		if s.MayLeave != nil {
-			if err := s.MayLeave(ctx, tx, c.AccountID); err != nil {
+		if s.Admins != nil {
+			if err := s.Admins.MayLeave(ctx, tx, c.AccountID); err != nil {
 				return err
 			}
 		}

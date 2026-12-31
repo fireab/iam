@@ -23,6 +23,18 @@ func (q *Queries) CountPasskeys(ctx context.Context, accountID uuid.UUID) (int64
 	return count, err
 }
 
+const countSignInPasskeys = `-- name: CountSignInPasskeys :one
+SELECT count(*) FROM webauthn_credentials WHERE account_id = $1 AND user_verified
+`
+
+// Those that can sign in without a password.
+func (q *Queries) CountSignInPasskeys(ctx context.Context, accountID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countSignInPasskeys, accountID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteAllPasskeys = `-- name: DeleteAllPasskeys :execrows
 DELETE FROM webauthn_credentials WHERE account_id = $1
 `
@@ -65,8 +77,8 @@ func (q *Queries) HoldPasskey(ctx context.Context, id uuid.UUID) (uuid.UUID, err
 }
 
 const insertPasskey = `-- name: InsertPasskey :execrows
-INSERT INTO webauthn_credentials (id, account_id, credential_id, public_key, sign_count, aaguid, transports, backup_eligible, label)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO webauthn_credentials (id, account_id, credential_id, public_key, sign_count, aaguid, transports, backup_eligible, user_verified, label)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 ON CONFLICT (credential_id) DO NOTHING
 `
 
@@ -79,6 +91,7 @@ type InsertPasskeyParams struct {
 	Aaguid         uuid.NullUUID
 	Transports     []string
 	BackupEligible bool
+	UserVerified   bool
 	Label          pgtype.Text
 }
 
@@ -93,6 +106,7 @@ func (q *Queries) InsertPasskey(ctx context.Context, arg InsertPasskeyParams) (i
 		arg.Aaguid,
 		arg.Transports,
 		arg.BackupEligible,
+		arg.UserVerified,
 		arg.Label,
 	)
 	if err != nil {
@@ -102,7 +116,7 @@ func (q *Queries) InsertPasskey(ctx context.Context, arg InsertPasskeyParams) (i
 }
 
 const listPasskeys = `-- name: ListPasskeys :many
-SELECT id, account_id, credential_id, public_key, sign_count, aaguid, transports, backup_eligible, label, last_used_at, created_at FROM webauthn_credentials WHERE account_id = $1 ORDER BY created_at
+SELECT id, account_id, credential_id, public_key, sign_count, aaguid, transports, backup_eligible, label, last_used_at, created_at, user_verified FROM webauthn_credentials WHERE account_id = $1 ORDER BY created_at
 `
 
 func (q *Queries) ListPasskeys(ctx context.Context, accountID uuid.UUID) ([]WebauthnCredential, error) {
@@ -126,6 +140,7 @@ func (q *Queries) ListPasskeys(ctx context.Context, accountID uuid.UUID) ([]Weba
 			&i.Label,
 			&i.LastUsedAt,
 			&i.CreatedAt,
+			&i.UserVerified,
 		); err != nil {
 			return nil, err
 		}
@@ -138,7 +153,7 @@ func (q *Queries) ListPasskeys(ctx context.Context, accountID uuid.UUID) ([]Weba
 }
 
 const lockPasskey = `-- name: LockPasskey :one
-SELECT id, account_id, credential_id, public_key, sign_count, aaguid, transports, backup_eligible, label, last_used_at, created_at FROM webauthn_credentials WHERE credential_id = $1 FOR UPDATE
+SELECT id, account_id, credential_id, public_key, sign_count, aaguid, transports, backup_eligible, label, last_used_at, created_at, user_verified FROM webauthn_credentials WHERE credential_id = $1 FOR UPDATE
 `
 
 // By the authenticator's ID; locked, so parallel uses compare their
@@ -158,20 +173,22 @@ func (q *Queries) LockPasskey(ctx context.Context, credentialID []byte) (Webauth
 		&i.Label,
 		&i.LastUsedAt,
 		&i.CreatedAt,
+		&i.UserVerified,
 	)
 	return i, err
 }
 
 const usePasskey = `-- name: UsePasskey :exec
-UPDATE webauthn_credentials SET sign_count = $1, last_used_at = now() WHERE id = $2
+UPDATE webauthn_credentials SET sign_count = $1, last_used_at = now(), user_verified = user_verified OR $2::boolean WHERE id = $3
 `
 
 type UsePasskeyParams struct {
-	SignCount int64
-	ID        uuid.UUID
+	SignCount    int64
+	UserVerified bool
+	ID           uuid.UUID
 }
 
 func (q *Queries) UsePasskey(ctx context.Context, arg UsePasskeyParams) error {
-	_, err := q.db.Exec(ctx, usePasskey, arg.SignCount, arg.ID)
+	_, err := q.db.Exec(ctx, usePasskey, arg.SignCount, arg.UserVerified, arg.ID)
 	return err
 }

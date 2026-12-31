@@ -1,0 +1,24 @@
+{{define "content"}}
+<p>{{.M "platform.passkeys.intro"}}</p>
+<ul class="devices">
+{{range .Data}}  <li>
+    <span class="device">{{if .Label}}{{.Label}}{{else}}{{$.M "account.unnamed"}}{{end}}</span>
+    <span class="device-meta">{{$.M "account.added"}} {{.CreatedAt.UTC.Format "2006-01-02"}}</span>
+    {{if $.Recent}}<form method="post" action="/platform/passkeys/{{.ID}}/remove">
+      {{template "reason" args $ .ID}}
+      <button type="submit" class="danger" aria-label="{{$.M "account.remove"}} {{.Label}}">{{$.M "account.remove"}}</button>
+    </form>{{end}}
+  </li>
+{{end}}</ul>
+<section>
+<h2>{{.M "platform.passkeys.add"}}</h2>
+{{if .Recent}}<form method="post" action="{{.Passkey.Action}}" class="passkey" data-options="{{.Passkey.Options}}" hidden>
+  {{template "reason" args . "add"}}
+  <input type="hidden" name="ceremony">
+  <input type="hidden" name="credential">
+  <p class="error" role="alert" hidden>{{.T.passkey_failed}}</p>
+  <button type="submit">{{.Passkey.Button}}</button>
+</form>
+<p class="passkey-missing">{{.T.passkey_missing}}</p>{{else}}{{template "confirm" args . "/platform/passkeys"}}{{end}}
+</section>
+{{end}}

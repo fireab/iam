@@ -657,8 +657,6 @@ func (s *Server) ListAllAuditEvents(ctx context.Context, r apigen.ListAllAuditEv
 			return nil, errBadCursor
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, auditReadTimeout)
-	defer cancel()
 	rows, err := s.Admin.AuditEvents(ctx, c, q)
 	if err != nil {
 		return nil, platformError(err)

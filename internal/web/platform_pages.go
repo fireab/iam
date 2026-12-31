@@ -15,6 +15,7 @@ import (
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/platformadmin"
+	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
 	"github.com/fireab/iam/internal/token"
 )
@@ -120,17 +121,15 @@ func (l *Login) showTenant(v consoleView, errText string) {
 	ctx := v.r.Context()
 	id, err := v.pathID("ten_")
 	var t tenancy.Tenant
+	var d tenantData
 	if err == nil {
-		t, err = l.cfg.Admin.Tenant(ctx, v.c, id)
-	}
-	d := tenantData{tenantInfo: tenantInfoOf(t)}
-	if err == nil && t.Status == tenancy.TenantActive {
-		d.Roles, err = l.cfg.Admin.AssignableRoles(ctx, v.c, id)
+		t, d.Roles, err = l.cfg.Admin.TenantAndRoles(ctx, v.c, id)
 	}
 	if err != nil {
 		l.consoleRefused(v, err, nil)
 		return
 	}
+	d.tenantInfo = tenantInfoOf(t)
 	l.consoleSection(v, consoleTenants, "tenant", "platform.tenant.title", errText, d)
 }
 
@@ -525,7 +524,7 @@ func (l *Login) showKeys(v consoleView, errText string) {
 }
 
 func keyRowOf(k token.KeyInfo) keyRow {
-	return keyRow{KID: k.KID, Alg: k.Alg, Status: string(k.Status), Created: shownTime(k.CreatedAt), Activated: shownTime(k.ActivatedAt), Retired: shownTime(k.RetiredAt)}
+	return keyRow{KID: k.KID, Alg: k.Alg, Status: k.Status, Created: shownTime(k.CreatedAt), Activated: shownTime(k.ActivatedAt), Retired: shownTime(k.RetiredAt)}
 }
 
 func (l *Login) keysRotate(v consoleView, by platformadmin.Caller) (string, error) {
@@ -636,4 +635,41 @@ func auditRowOf(e audit.Entry) auditRow {
 // Filter is the audit log's address for one filter, for links to it.
 func (p consolePage) Filter(name, value string) string {
 	return consoleURL(consoleAudit) + "?" + url.Values{name: {value}}.Encode()
+}
+
+// The Platform Admin's own passkeys. They are managed here and nowhere else
+// (platformadmin.MayChangePasskeys).
+
+func (l *Login) showOwnPasskeys(v consoleView, errText string) {
+	passkeys, err := l.cfg.Admin.OwnPasskeys(v.r.Context(), v.c)
+	if err != nil {
+		l.consoleRefused(v, err, nil)
+		return
+	}
+	p := l.consolePage(v, "platform.nav.passkeys", errText)
+	p.Section, p.Data = consolePasskeys, passkeys
+	p.Passkey = &passkeyForm{Action: consoleURL(consolePasskeys), Options: consoleURL(consolePasskeys) + passkeyOptionsSuffix, Button: p.T["passkey_create"], Only: true}
+	l.showConsole(v, "platform_passkeys", p)
+}
+
+func (l *Login) ownPasskeyOptions(v consoleView) {
+	o, err := l.cfg.Admin.BeginPasskey(v.r.Context(), v.c, v.name)
+	if err != nil {
+		l.consoleRefused(v, err, l.showOwnPasskeys)
+		return
+	}
+	writeJSON(v.w, o)
+}
+
+func (l *Login) ownPasskeyAdd(v consoleView, by platformadmin.Caller) (string, error) {
+	a := passkeyAnswer(v.r, "")
+	return consoleURL(consolePasskeys) + "?done=passkey_added", l.cfg.Admin.AddPasskey(v.r.Context(), by, a.ID, a.JSON, session.DeviceLabel(v.r.UserAgent()))
+}
+
+func (l *Login) ownPasskeyRemove(v consoleView, by platformadmin.Caller) (string, error) {
+	id, err := uuid.Parse(v.r.PathValue("id"))
+	if err != nil {
+		return "", errBadID
+	}
+	return consoleURL(consolePasskeys) + "?done=passkey_removed", l.cfg.Admin.RemovePasskey(v.r.Context(), by, id)
 }

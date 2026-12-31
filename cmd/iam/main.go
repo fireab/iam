@@ -190,7 +190,7 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		})
 		accounts := account.New(account.Deps{
 			Pool: infra.pool, Redis: infra.rdb, Passwords: passwords, MFA: factors, Passkeys: passkeys, Contact: codes, Sessions: sessions,
-			MinPassword: resets.AccountMinLength, PhoneRegion: cfg.Notify.PhoneRegion, MayLeave: admins.MayLeave,
+			MinPassword: resets.AccountMinLength, PhoneRegion: cfg.Notify.PhoneRegion, Admins: admins,
 			Attempts: account.Attempts{Limiter: limiter, Policy: loginLimits.Failures, Subjects: idKey},
 		})
 		login, err := web.NewLogin(web.LoginConfig{
@@ -262,7 +262,11 @@ func admin(ctx context.Context, stdout, logOut io.Writer, args []string) error {
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(stdout, "Open this link within 24 hours to register the passkey. Anyone who has it can take the role until then.\n%s\n", issuer+web.PlatformSetupPath+link)
+		if link == "" {
+			_, err = fmt.Fprintf(stdout, "%s is a Platform Admin now and has a passkey already. Sign in here:\n%s\n", *email, issuer+web.PlatformSignInPath)
+			return err
+		}
+		_, err = fmt.Fprintf(stdout, "Open this link within 24 hours to register the passkey. Anyone who has it can take the role until then.\n%s\n", issuer+platformadmin.SetupPath+link)
 		return err
 	})
 }

@@ -1,7 +1,7 @@
 -- name: InsertPasskey :execrows
 -- No row for a credential that is registered already, by any Account.
-INSERT INTO webauthn_credentials (id, account_id, credential_id, public_key, sign_count, aaguid, transports, backup_eligible, label)
-VALUES (@id, @account_id, @credential_id, @public_key, @sign_count, sqlc.narg(aaguid), @transports, @backup_eligible, sqlc.narg(label))
+INSERT INTO webauthn_credentials (id, account_id, credential_id, public_key, sign_count, aaguid, transports, backup_eligible, user_verified, label)
+VALUES (@id, @account_id, @credential_id, @public_key, @sign_count, sqlc.narg(aaguid), @transports, @backup_eligible, @user_verified, sqlc.narg(label))
 ON CONFLICT (credential_id) DO NOTHING;
 
 -- name: ListPasskeys :many
@@ -17,7 +17,11 @@ SELECT * FROM webauthn_credentials WHERE credential_id = @credential_id FOR UPDA
 SELECT id FROM webauthn_credentials WHERE id = @id FOR SHARE;
 
 -- name: UsePasskey :exec
-UPDATE webauthn_credentials SET sign_count = @sign_count, last_used_at = now() WHERE id = @id;
+UPDATE webauthn_credentials SET sign_count = @sign_count, last_used_at = now(), user_verified = user_verified OR @user_verified::boolean WHERE id = @id;
+
+-- name: CountSignInPasskeys :one
+-- Those that can sign in without a password.
+SELECT count(*) FROM webauthn_credentials WHERE account_id = @account_id AND user_verified;
 
 -- name: CountPasskeys :one
 SELECT count(*) FROM webauthn_credentials WHERE account_id = @account_id;

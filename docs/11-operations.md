@@ -67,8 +67,10 @@ Match the path after decoding and normalising it, as nginx does, so that `/%70la
 
 `iam admin bootstrap --email ops@example.com` makes that Account the first Platform Admin and prints a link, `/platform/setup/{token}`, which registers its passkey. It creates the Account if there is none with this address.
 
-- The link works for 24 hours, until a passkey is registered with it. Treat it as a password: who opens it first gets the console. Running the command again makes another link; registering a passkey ends them all.
-- It refuses to run once a Platform Admin can sign in to the console (active, with a passkey). The next ones are added in the console.
+- The link works for 24 hours, until a passkey is registered with it. Treat it as a password: who opens it first gets the console. Registering a passkey ends it.
+- Running the command again starts over, for example after a typing mistake in the address: whoever had the role before loses it, and with it their link.
+- An Account that already has a passkey with PIN, fingerprint or face gets the role at once, and the command prints the address of the sign-in page instead.
+- It refuses to run once a Platform Admin can sign in to the console (active, with a passkey). The next ones are added in the console. Add a second Platform Admin soon, and a second passkey for each: if the only one loses their only passkey, an operator has to delete the row from `platform_admins` in the database first.
 - `iam serve` creates the signing keys it needs when it starts, and the notification templates (en, am) are part of the program: neither has to be seeded.
 
 ## 5. Backups & disaster recovery

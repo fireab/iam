@@ -3691,7 +3691,6 @@ paths:
         Errors of its own:
 
         - `403 reauthentication_required`: the passkey sign-in is too long ago: sign in again first.
-        - `403 reauthentication_required`: the passkey sign-in is too long ago: sign in again first.
         - `409 already_member`: the Account already has a Membership in the Tenant.
         - `409 invalid_state`: the Tenant is not active.
         - `422 account_not_eligible`: the Account does not exist or is not active.
@@ -5290,6 +5289,7 @@ paths:
         Errors of its own:
 
         - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
+        - `409 invalid_state`: you are a Platform Admin. Their passkeys are managed in the Platform console.
       x-status: implemented
       x-ticket: 123ru7v3chc
       security:
@@ -5342,6 +5342,7 @@ paths:
 
         - `403 reauthentication_required`: the Account got a second factor meanwhile, and this IAM Session has not passed it.
         - `422 passkey_refused`: the answer does not fit the options, or they expired.
+        - `409 invalid_state`: you are a Platform Admin. Their passkeys are managed in the Platform console.
       x-status: implemented
       x-ticket: 123ru7v3chc
       security:
@@ -5404,6 +5405,7 @@ paths:
         Errors of its own:
 
         - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
+        - `409 invalid_state`: you are a Platform Admin. Their passkeys are managed in the Platform console.
       x-status: implemented
       x-ticket: 123ru7v3chc
       security:
@@ -5429,6 +5431,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -7026,7 +7030,7 @@ components:
         | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
         | 401 | `unauthenticated` | No valid token or session |
         | 403 | `insufficient_scope` | The token lacks the scope |
-        | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+        | 403 | `csrf_invalid` | A write with a session cookie (`/me`, `/platform`) without a valid CSRF token |
         | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
         | 403 | `not_owner` | The Platform defines this, not the Tenant |
         | 404 | `not_found` | No such resource, or it belongs to another Tenant |
@@ -7054,7 +7058,7 @@ components:
         | 422 | `claim_reserved` | The IAM sets this claim itself |
         | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
         | 422 | `url_not_allowed` | Not HTTPS, or a private address |
-        | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+        | 422 | `account_not_eligible` | The Account cannot be given the Platform Admin role or a direct Membership |
         | 422 | `code_invalid` | The code is wrong or expired |
         | 422 | `password_incorrect` | The current password is wrong |
         | 422 | `password_refused` | The password is too short or breached |

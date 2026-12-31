@@ -352,6 +352,30 @@ func (q *Queries) ListAccountSessions(ctx context.Context, accountID uuid.UUID) 
 	return items, nil
 }
 
+const listTenantsWithGrants = `-- name: ListTenantsWithGrants :many
+SELECT DISTINCT tenant_id FROM grants WHERE client_id = $1 AND status = 'active' ORDER BY tenant_id
+`
+
+func (q *Queries) ListTenantsWithGrants(ctx context.Context, clientID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listTenantsWithGrants, clientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var tenant_id uuid.UUID
+		if err := rows.Scan(&tenant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockActiveSessionOfAccount = `-- name: LockActiveSessionOfAccount :one
 SELECT id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind, platform_reason FROM iam_sessions
 WHERE token_hash = $1 AND account_id = $2 AND status = 'active'
@@ -418,9 +442,9 @@ const reauthenticateSession = `-- name: ReauthenticateSession :one
 UPDATE iam_sessions
 SET auth_time       = $1,
     last_seen_at    = now(),
-    expires_at      = greatest(expires_at, $1::timestamptz + make_interval(secs => absolute_s)),
+    expires_at      = CASE WHEN platform_reason IS NULL THEN greatest(expires_at, $1::timestamptz + make_interval(secs => absolute_s)) ELSE expires_at END,
     idle_expires_at = least(now() + make_interval(secs => idle_timeout_s),
-                            greatest(expires_at, $1::timestamptz + make_interval(secs => absolute_s)))
+                            CASE WHEN platform_reason IS NULL THEN greatest(expires_at, $1::timestamptz + make_interval(secs => absolute_s)) ELSE expires_at END)
 WHERE token_hash = $2 AND account_id = $3 AND status = 'active'
   AND idle_expires_at > now() AND expires_at > now()
 RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind, platform_reason
@@ -435,7 +459,7 @@ type ReauthenticateSessionParams struct {
 // A fresh primary authentication (Step-up rule 1): auth_time moves on, and
 // with it the absolute end (counted from auth_time); the idle window starts
 // over. The factors stay: the session's other Grants keep the level they
-// reached.
+// reached. A session of the Platform console keeps its absolute end.
 func (q *Queries) ReauthenticateSession(ctx context.Context, arg ReauthenticateSessionParams) (IamSession, error) {
 	row := q.db.QueryRow(ctx, reauthenticateSession, arg.AuthTime, arg.TokenHash, arg.AccountID)
 	var i IamSession

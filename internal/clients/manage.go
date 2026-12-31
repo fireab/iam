@@ -247,8 +247,8 @@ func revokeGrants(ctx context.Context, tx pgx.Tx, c Client) (int, error) {
 	var tenants []uuid.UUID
 	if c.IsPlatform() {
 		var err error
-		if tenants, err = dbgen.New(tx).ListTenantsWithGrants(ctx, c.ID); err != nil {
-			return 0, fmt.Errorf("clients: list tenants with grants: %w", err)
+		if tenants, err = session.TenantsWithGrants(ctx, tx, c.ID); err != nil {
+			return 0, err
 		}
 	} else {
 		tenants = []uuid.UUID{*c.OwnerTenantID}

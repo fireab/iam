@@ -950,6 +950,7 @@ type WebauthnCredential struct {
 	Label          pgtype.Text
 	LastUsedAt     pgtype.Timestamptz
 	CreatedAt      pgtype.Timestamptz
+	UserVerified   bool
 }
 
 type WebhookDelivery struct {

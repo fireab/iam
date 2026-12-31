@@ -27,11 +27,10 @@ import (
 // own session, opened with a passkey and a reason for the visit, which is the
 // reason of everything read in it. Every change has a reason of its own.
 const (
-	consolePath        = "/platform"
-	consoleSignInPath  = "/platform/sign-in"
+	consolePath = "/platform"
+	// PlatformSignInPath is the sign-in page of the console.
+	PlatformSignInPath = "/platform/sign-in"
 	consoleConfirmPath = "/platform/confirm"
-	// PlatformSetupPath and a token make the link of iam admin bootstrap.
-	PlatformSetupPath = "/platform/setup/"
 )
 
 // The sections of the console.
@@ -42,17 +41,18 @@ const (
 	consoleAdmins   = "admins"
 	consoleKeys     = "keys"
 	consoleAudit    = "audit"
+	consolePasskeys = "passkeys" // the Platform Admin's own
 )
 
-var consoleNav = []string{consoleTenants, consoleAccounts, consoleClients, consoleAdmins, consoleKeys, consoleAudit}
+var consoleNav = []string{consoleTenants, consoleAccounts, consoleClients, consoleAdmins, consoleKeys, consoleAudit, consolePasskeys}
 
 // consolePages are the templates.
 var consolePages = []string{"platform_sign_in", "platform_confirm", "platform_setup", "platform_tenants", "platform_tenant", "platform_accounts",
-	"platform_account", "platform_clients", "platform_client", "platform_secret", "platform_admins", "platform_keys", "platform_audit"}
+	"platform_account", "platform_clients", "platform_client", "platform_secret", "platform_admins", "platform_keys", "platform_audit", "platform_passkeys"}
 
 // consoleDone are the outcomes a page can report after a form (?done=).
 var consoleDone = []string{"signed_out", "setup", "confirmed", "tenant_created", "tenant_updated", "tenant_suspended", "tenant_restored", "tenant_deleted",
-	"member_added", "account_disabled", "account_enabled", "mfa_reset", "sessions_ended", "client_updated", "admin_granted", "admin_revoked", "keys_rotated"}
+	"member_added", "account_disabled", "account_enabled", "mfa_reset", "sessions_ended", "client_updated", "admin_granted", "admin_revoked", "keys_rotated", "passkey_added", "passkey_removed"}
 
 func consoleURL(section string) string { return consolePath + "/" + section }
 
@@ -64,12 +64,12 @@ func (l *Login) consoleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+consolePath, func(w http.ResponseWriter, r *http.Request) {
 		seeOther(w, r, l.origin+consoleURL(consoleTenants))
 	})
-	mux.HandleFunc("GET "+consoleSignInPath, l.consoleSignIn)
-	mux.HandleFunc("POST "+consoleSignInPath+passkeyOptionsSuffix, l.consoleSignInOptions)
-	mux.HandleFunc("POST "+consoleSignInPath+"/passkey", l.consoleSignInSubmit)
-	mux.HandleFunc("GET "+PlatformSetupPath+"{token}", l.consoleSetup)
-	mux.HandleFunc("POST "+PlatformSetupPath+"{token}"+passkeyOptionsSuffix, l.consoleSetupOptions)
-	mux.HandleFunc("POST "+PlatformSetupPath+"{token}/passkey", l.consoleSetupSubmit)
+	mux.HandleFunc("GET "+PlatformSignInPath, l.consoleSignIn)
+	mux.HandleFunc("POST "+PlatformSignInPath+passkeyOptionsSuffix, l.consoleSignInOptions)
+	mux.HandleFunc("POST "+PlatformSignInPath+"/passkey", l.consoleSignInSubmit)
+	mux.HandleFunc("GET "+platformadmin.SetupPath+"{token}", l.consoleSetup)
+	mux.HandleFunc("POST "+platformadmin.SetupPath+"{token}"+passkeyOptionsSuffix, l.consoleSetupOptions)
+	mux.HandleFunc("POST "+platformadmin.SetupPath+"{token}/passkey", l.consoleSetupSubmit)
 
 	page := func(path string, show consoleShow) {
 		mux.HandleFunc("GET "+consolePath+path, func(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +88,7 @@ func (l *Login) consoleRoutes(mux *http.ServeMux) {
 	page("/admins", l.showAdmins)
 	page("/keys", l.showKeys)
 	page("/audit", l.showAudit)
+	page("/passkeys", l.showOwnPasskeys)
 
 	// Forms of a signed-in Platform Admin without a reason: they change nothing
 	// on the Platform. Their reason is that of the visit.
@@ -101,6 +102,7 @@ func (l *Login) consoleRoutes(mux *http.ServeMux) {
 	plain("/sign-out", l.consoleSignOut)
 	plain("/confirm"+passkeyOptionsSuffix, l.consoleConfirmOptions)
 	plain("/confirm/passkey", l.consoleConfirm)
+	plain("/passkeys"+passkeyOptionsSuffix, l.ownPasskeyOptions)
 	plain("/accounts", l.accountSearch)
 	plain("/clients/find", l.clientFind)
 
@@ -139,6 +141,8 @@ func (l *Login) consoleRoutes(mux *http.ServeMux) {
 	change("/admins", l.showAdmins, l.adminGrant)
 	change("/admins/{id}/remove", l.showAdmins, l.adminRevoke)
 	change("/keys/rotate", l.showKeys, l.keysRotate)
+	change("/passkeys", l.showOwnPasskeys, l.ownPasskeyAdd)
+	change("/passkeys/{id}/remove", l.showOwnPasskeys, l.ownPasskeyRemove)
 }
 
 // consoleView is one request of a signed-in Platform Admin.
@@ -206,7 +210,7 @@ func (l *Login) console(w http.ResponseWriter, r *http.Request) (consoleView, bo
 		if r.Method != http.MethodGet {
 			next = consolePath
 		}
-		seeOther(w, r, l.origin+consoleSignInPath+"?next="+url.QueryEscape(next))
+		seeOther(w, r, l.origin+PlatformSignInPath+"?next="+url.QueryEscape(next))
 		return v, false
 	}
 	if err == nil {
@@ -279,7 +283,7 @@ func (l *Login) consoleRefused(v consoleView, err error, show consoleShow) {
 // the form is about.
 func consoleBack(r *http.Request) string {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, consolePath+"/"), "/")
-	if len(parts) > 2 && parts[0] != consoleAdmins {
+	if len(parts) > 2 && parts[0] != consoleAdmins && parts[0] != consolePasskeys {
 		return consoleURL(parts[0]) + "/" + parts[1]
 	}
 	return consoleURL(parts[0])
@@ -325,6 +329,8 @@ func consoleError(lc *i18n.Localizer, err error) string {
 		{platformadmin.ErrNotAdmin, "platform.error.changed"},
 		{token.ErrNextKeyTooNew, "platform.error.key_too_new"},
 		{mfa.ErrPasskey, "login.error.passkey"},
+		{mfa.ErrNotFound, "platform.error.changed"},
+		{mfa.ErrLastPasskey, "platform.error.last_passkey"},
 	} {
 		if errors.Is(err, m.err) {
 			return msg(lc, m.id, nil)
@@ -338,7 +344,7 @@ func consoleError(lc *i18n.Localizer, err error) string {
 func consoleNext(r *http.Request) string {
 	next := r.FormValue("next")
 	if u, err := url.Parse(next); err != nil || u.IsAbs() || u.Host != "" || !strings.HasPrefix(u.Path, consolePath+"/") ||
-		u.Path == consoleSignInPath || u.Path == consoleConfirmPath {
+		u.Path == PlatformSignInPath || u.Path == consoleConfirmPath {
 		return consoleURL(consoleTenants)
 	}
 	return next
@@ -369,7 +375,7 @@ func (l *Login) consoleSignInForm(v consoleView, errID string) {
 	p := l.consolePage(v, "platform.sign_in.title", errText)
 	p.Card, p.Next, p.Data = true, consoleNext(v.r), v.r.PostFormValue("reason")
 	p.CSRF = l.csrfToken(l.csrfCookieValue(v.w, v.r), consoleSignInCSRF)
-	p.Passkey = &passkeyForm{Action: consoleSignInPath + "/passkey", Options: consoleSignInPath + passkeyOptionsSuffix, Button: p.T["passkey_login"], Only: true}
+	p.Passkey = &passkeyForm{Action: PlatformSignInPath + "/passkey", Options: PlatformSignInPath + passkeyOptionsSuffix, Button: p.T["passkey_login"], Only: true}
 	l.showConsole(v, "platform_sign_in", p)
 }
 
@@ -440,7 +446,7 @@ func (l *Login) consoleSignOut(v consoleView) {
 		return
 	}
 	http.SetCookie(v.w, session.PlatformCookie(""))
-	seeOther(v.w, v.r, l.origin+consoleSignInPath+"?done=signed_out")
+	seeOther(v.w, v.r, l.origin+PlatformSignInPath+"?done=signed_out")
 }
 
 // showConsoleConfirm asks for the passkey again before the forms that need a
@@ -515,7 +521,7 @@ func (l *Login) showSetup(v consoleView, errText string) {
 	p := l.consolePage(v, "platform.setup.title", errText)
 	p.Card = true
 	p.CSRF = l.csrfToken(l.csrfCookieValue(v.w, v.r), consoleSetupCSRF)
-	base := PlatformSetupPath + url.PathEscape(v.r.PathValue("token"))
+	base := platformadmin.SetupPath + url.PathEscape(v.r.PathValue("token"))
 	p.Passkey = &passkeyForm{Action: base + "/passkey", Options: base + passkeyOptionsSuffix, Button: p.T["passkey_create"], Only: true}
 	l.showConsole(v, "platform_setup", p)
 }
@@ -532,7 +538,7 @@ func (l *Login) consoleSetupOptions(w http.ResponseWriter, r *http.Request) {
 	name, err := l.accountName(r.Context(), id)
 	var o mfa.Options
 	if err == nil {
-		o, err = l.cfg.Passkeys.BeginEnroll(r.Context(), id, name, consoleRequest(r))
+		o, err = l.cfg.Passkeys.BeginEnrollVerified(r.Context(), id, name, consoleRequest(r))
 	}
 	if err != nil {
 		l.serverError(w, r, v.lc, "begin passkey", err)
@@ -556,6 +562,6 @@ func (l *Login) consoleSetupSubmit(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		l.serverError(w, r, v.lc, "platform setup", err)
 	default:
-		seeOther(w, r, l.origin+consoleSignInPath+"?done=setup")
+		seeOther(w, r, l.origin+PlatformSignInPath+"?done=setup")
 	}
 }

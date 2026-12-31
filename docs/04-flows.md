@@ -353,7 +353,7 @@ Passkeys (decided in 123ru7v3chq, `internal/mfa/passkey.go`):
   - An enrollment begun before the Account got a second factor cannot be completed by an IAM Session that has not passed it.
   - The phone that receives the codes cannot be removed as an Identifier before the SMS factor is turned off.
   - SMS codes are sent on the account of a Tenant of the Account that allows them. If none does any more, an Account whose only factor is SMS cannot pass it and needs an MFA reset (F12).
-- **Platform Admins** sign in with a passkey only (docs/08 §6). The Platform console has its own sign-in, which takes nothing else, and its own IAM Sessions.
+- **Platform Admins** sign in with a passkey only (docs/08 §6). The Platform console has its own sign-in, which takes nothing else, and its own IAM Sessions. Their passkeys are added and removed in the console only.
 
 ---
 
@@ -368,6 +368,7 @@ Decided in 123ru7v3che (`internal/platformadmin`):
 
 - **The first Tenant Admin.** A new Tenant has nobody who could invite anybody. So the direct assignment can also mark the Member as a **Tenant Admin** (`memberships.tenant_admin`). Only the Platform console sets it today: neither an Invitation nor a Service Client can. The Tenant console (123ru7v3chd) builds on it.
 - **Who is told.** The Account, and every active Tenant Admin of the Tenant except the Account itself, each by `account.security_notice` with the reason. A Tenant without Tenant Admins has nobody to tell; its webhooks still hear of the Membership.
+- **Who is not.** What changes an Account as a whole (disabled, enabled, MFA reset, sessions ended) is told to the Account alone. Its Tenants learn what concerns them from the `grant.revoked` events of their own Grants (F10); more would tell each Tenant about the person's life outside it (ADR 0002).
 - **Only active ones.** The Tenant and the Account must be active. The Account is named by its ID, which the console finds from a full email address, phone number or username; there is no search by a part of one.
 
 ---

@@ -42,6 +42,8 @@ func accountError(err error) error {
 		return &Error{Status: http.StatusConflict, Code: "in_use", Title: "SMS codes go to this phone", Detail: "Turn the SMS factor off first"}
 	case errors.Is(err, identity.ErrNotVerified):
 		return &Error{Status: http.StatusConflict, Code: "invalid_state", Title: "The Identifier is not verified"}
+	case errors.Is(err, platformadmin.ErrIsAdmin):
+		return &Error{Status: http.StatusConflict, Code: "invalid_state", Title: "A Platform Admin manages passkeys in the Platform console"}
 	case errors.Is(err, platformadmin.ErrLastAdmin):
 		return &Error{Status: http.StatusConflict, Code: "last_platform_admin", Title: "You are the only Platform Admin"}
 	case errors.Is(err, identity.ErrNotActive):

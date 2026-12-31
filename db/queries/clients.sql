@@ -67,9 +67,6 @@ SELECT * FROM clients WHERE id = @id FOR NO KEY UPDATE;
 -- Where a Platform Client is enabled.
 SELECT tenant_id FROM tenant_client_enablements WHERE client_id = @client_id AND enabled ORDER BY tenant_id;
 
--- name: ListTenantsWithGrants :many
-SELECT DISTINCT tenant_id FROM grants WHERE client_id = @client_id AND status = 'active' ORDER BY tenant_id;
-
 -- name: LockTenantClient :one
 -- For any change of a Client or of what it defines (Roles, Permissions): one
 -- at a time. Members keep signing in meanwhile (their Grants only need the

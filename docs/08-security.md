@@ -83,11 +83,13 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
 How it is built (123ru7v3che, `internal/platformadmin`):
 
 - **A session of its own.** The console has its own sign-in page, cookie (`__Host-iam_platform`, `SameSite=Strict`) and IAM Sessions. An ordinary IAM Session never opens the console, not even a Platform Admin's, and a console session opens nothing else. So a stolen everyday session gives no power over the Platform.
+- **Passkeys of Platform Admins** are added and removed in the console only, after a recent sign-in there. The account portal, `/api/v1/me` and the sign-in pages refuse it: a stolen password could otherwise add a passkey and open the console with it. The last one that can sign in cannot be removed. Only a passkey that asked for a PIN, fingerprint or face counts, since the console's sign-in requires it.
 - **Checked on every request.** The session, that the Account is active and that it still has the role. Removing the role also ends its sessions.
 - **The reason of the visit** is asked at the sign-in and is recorded with everything the Platform Admin looks at. Each change asks for its own. The service refuses to work without one, whatever the page or the API lets through.
+- **One hour, whatever happens.** Using the passkey again makes the sign-in recent but does not move the end of the session.
 - **A recent passkey sign-in** (10 min) is needed to give the role, add a Member directly or delete a Tenant.
 - **Not from a Tenant.** `platform:*` is not among the scopes a Client can have, and the role is a row that only a Platform transaction can write (RLS).
-- **Nobody is locked out.** The last Platform Admin who can sign in cannot lose the role or delete their Account. If that one loses the passkey, `iam admin bootstrap` works again ([11](11-operations.md) §4), which needs access to the servers.
+- **Nobody is locked out.** The last Platform Admin who can sign in cannot lose the role or delete their Account. A Platform Admin who loses every passkey gets back in through another one, who removes the role, resets the MFA and gives the role again. If there is no other one, the role has to be removed in the database before `iam admin bootstrap` works again ([11](11-operations.md) §4): the IAM cannot know that a device is lost.
 
 ## 7. Threat model (STRIDE summary)
 

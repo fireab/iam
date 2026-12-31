@@ -54,6 +54,8 @@ type Querier interface {
 	CountDeadOutbox(ctx context.Context) (int64, error)
 	CountMembers(ctx context.Context, tenantID uuid.UUID) (int64, error)
 	CountPasskeys(ctx context.Context, accountID uuid.UUID) (int64, error)
+	// Those that can sign in without a password.
+	CountSignInPasskeys(ctx context.Context, accountID uuid.UUID) (int64, error)
 	CountUnusedRecoveryCodes(ctx context.Context, accountID uuid.UUID) (int64, error)
 	CountWebhookEndpoints(ctx context.Context, tenantID uuid.UUID) (int64, error)
 	// The RLS scope and Active Tenant of the current transaction (for tests and
@@ -75,6 +77,7 @@ type Querier interface {
 	DeleteMembership(ctx context.Context, arg DeleteMembershipParams) (Membership, error)
 	// Whatever state they are in: the Account is gone.
 	DeleteNoticesOf(ctx context.Context, accountID string) error
+	DeleteOtherPlatformAdmins(ctx context.Context, keep uuid.UUID) ([]uuid.UUID, error)
 	DeletePasskey(ctx context.Context, arg DeletePasskeyParams) (int64, error)
 	// An Account has at most one unconfirmed enrollment: starting a new one
 	// (or confirming) drops the others.
@@ -477,7 +480,7 @@ type Querier interface {
 	// A fresh primary authentication (Step-up rule 1): auth_time moves on, and
 	// with it the absolute end (counted from auth_time); the idle window starts
 	// over. The factors stay: the session's other Grants keep the level they
-	// reached.
+	// reached. A session of the Platform console keeps its absolute end.
 	ReauthenticateSession(ctx context.Context, arg ReauthenticateSessionParams) (IamSession, error)
 	RecordJobRun(ctx context.Context, name string) error
 	// No row when the Account is not active.

@@ -125,6 +125,7 @@ CREATE TABLE webauthn_credentials (
   aaguid           uuid,
   transports       text[] NOT NULL DEFAULT '{}',
   backup_eligible  boolean NOT NULL,          -- synced (amr swk) or device-bound (hwk)
+  user_verified    boolean NOT NULL DEFAULT false, -- 00035: has asked for a PIN, fingerprint or face
   label            text,
   last_used_at     timestamptz,
   created_at       timestamptz NOT NULL DEFAULT now()

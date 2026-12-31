@@ -338,3 +338,13 @@ func finishRevoke(ctx context.Context, tx pgx.Tx, grants []grantRevoked) error {
 	}
 	return nil
 }
+
+// TenantsWithGrants lists the Tenants in which a Client has an active Grant;
+// tx must be platform-scoped to see more than one.
+func TenantsWithGrants(ctx context.Context, tx pgx.Tx, clientID uuid.UUID) ([]uuid.UUID, error) {
+	ids, err := dbgen.New(tx).ListTenantsWithGrants(ctx, clientID)
+	if err != nil {
+		return nil, fmt.Errorf("session: list tenants with grants: %w", err)
+	}
+	return ids, nil
+}

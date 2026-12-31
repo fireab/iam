@@ -147,11 +147,24 @@ func (p *Passkeys) BeginVerify(ctx context.Context, kind Ceremony, accountID uui
 // that holds none of the Account's yet. name labels it there (e.g. the
 // email).
 func (p *Passkeys) BeginEnroll(ctx context.Context, accountID uuid.UUID, name, request string) (Options, error) {
+	return p.beginEnroll(ctx, accountID, name, request, protocol.VerificationPreferred)
+}
+
+// BeginEnrollVerified is BeginEnroll for a passkey that must be able to sign
+// in alone: the authenticator has to ask for a PIN, fingerprint or face.
+func (p *Passkeys) BeginEnrollVerified(ctx context.Context, accountID uuid.UUID, name, request string) (Options, error) {
+	return p.beginEnroll(ctx, accountID, name, request, protocol.VerificationRequired)
+}
+
+func (p *Passkeys) beginEnroll(ctx context.Context, accountID uuid.UUID, name, request string, verification protocol.UserVerificationRequirement) (Options, error) {
 	u, err := p.user(ctx, accountID, name)
 	if err != nil {
 		return Options{}, err
 	}
-	o, data, err := p.wa.BeginRegistration(u, webauthn.WithExclusions(webauthn.Credentials(u.WebAuthnCredentials()).CredentialDescriptors()))
+	selection := p.wa.Config.AuthenticatorSelection
+	selection.UserVerification = verification
+	o, data, err := p.wa.BeginRegistration(u, webauthn.WithAuthenticatorSelection(selection),
+		webauthn.WithExclusions(webauthn.Credentials(u.WebAuthnCredentials()).CredentialDescriptors()))
 	if err != nil {
 		return Options{}, fmt.Errorf("mfa: begin passkey enrollment: %w", err)
 	}
@@ -252,7 +265,7 @@ func (p *Passkeys) verify(ctx context.Context, kind Ceremony, accountID uuid.UUI
 		if err != nil {
 			return refusal(err)
 		}
-		if err := q.UsePasskey(ctx, dbgen.UsePasskeyParams{ID: row.ID, SignCount: int64(used.Authenticator.SignCount)}); err != nil {
+		if err := q.UsePasskey(ctx, dbgen.UsePasskeyParams{ID: row.ID, SignCount: int64(used.Authenticator.SignCount), UserVerified: parsed.Response.AuthenticatorData.Flags.UserVerified()}); err != nil {
 			return fmt.Errorf("mfa: use passkey: %w", err)
 		}
 		if err := passed(ctx, q, row.AccountID); err != nil {
@@ -288,6 +301,11 @@ func (p *Passkeys) verify(ctx context.Context, kind Ceremony, accountID uuid.UUI
 // owner.
 func (p *Passkeys) Enroll(ctx context.Context, accountID, sessionID uuid.UUID, a Answer, label string, by audit.Actor) (Passkey, error) {
 	return p.enrollIf(ctx, accountID, a, label, by, func(ctx context.Context, tx pgx.Tx) error {
+		// An MFA reset takes the lock too, so it finds the passkey or ends the
+		// session first.
+		if err := lockAccount(ctx, tx, accountID); err != nil {
+			return err
+		}
 		switch sess, err := dbgen.New(tx).GetActiveSession(ctx, sessionID); {
 		case errors.Is(err, pgx.ErrNoRows) || (err == nil && sess.AccountID != accountID):
 			return fmt.Errorf("%w: the session ended", ErrPasskey)
@@ -298,28 +316,34 @@ func (p *Passkeys) Enroll(ctx context.Context, accountID, sessionID uuid.UUID, a
 	})
 }
 
-// EnrollFirst is Enroll for an Account that cannot sign in yet: its first
-// passkey, with no IAM Session. allowed decides, in the transaction that
-// stores the passkey. ErrPasskey if the Account has a passkey already.
+// EnrollFirst is Enroll for an Account that cannot sign in with a passkey yet,
+// so there is no IAM Session. allowed decides, in the transaction that stores
+// the passkey.
 func (p *Passkeys) EnrollFirst(ctx context.Context, accountID uuid.UUID, a Answer, label string, by audit.Actor, allowed func(context.Context, pgx.Tx) error) (Passkey, error) {
 	return p.enrollIf(ctx, accountID, a, label, by, func(ctx context.Context, tx pgx.Tx) error {
-		if has, err := HasPasskey(ctx, tx, accountID); err != nil || has {
-			if has {
-				err = fmt.Errorf("%w: not the first one", ErrPasskey)
-			}
+		// allowed may take locks that come before the Account's.
+		if err := allowed(ctx, tx); err != nil {
 			return err
 		}
-		return allowed(ctx, tx)
+		return lockAccount(ctx, tx, accountID)
 	})
 }
 
-// HasPasskey reports whether the Account has a passkey.
-func HasPasskey(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) (bool, error) {
-	rows, err := dbgen.New(tx).ListPasskeys(ctx, accountID)
-	if err != nil {
-		return false, fmt.Errorf("mfa: list passkeys: %w", err)
+func lockAccount(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	if _, err := dbgen.New(tx).LockAccountStatus(ctx, id); err != nil {
+		return fmt.Errorf("mfa: lock account: %w", err)
 	}
-	return len(rows) > 0, nil
+	return nil
+}
+
+// HasSignInPasskey reports whether the Account has a passkey that can sign in
+// without a password: one that has asked for a PIN, fingerprint or face.
+func HasSignInPasskey(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) (bool, error) {
+	n, err := dbgen.New(tx).CountSignInPasskeys(ctx, accountID)
+	if err != nil {
+		return false, fmt.Errorf("mfa: count passkeys: %w", err)
+	}
+	return n > 0, nil
 }
 
 func (p *Passkeys) enrollIf(ctx context.Context, accountID uuid.UUID, a Answer, label string, by audit.Actor, allowed func(context.Context, pgx.Tx) error) (Passkey, error) {
@@ -347,7 +371,7 @@ func (p *Passkeys) enroll(ctx context.Context, accountID uuid.UUID, a Answer, la
 	}
 	row := dbgen.InsertPasskeyParams{
 		ID: uuid.Must(uuid.NewV7()), AccountID: accountID, CredentialID: cred.ID, PublicKey: cred.PublicKey,
-		SignCount: int64(cred.Authenticator.SignCount), BackupEligible: cred.Flags.BackupEligible,
+		SignCount: int64(cred.Authenticator.SignCount), BackupEligible: cred.Flags.BackupEligible, UserVerified: cred.Flags.UserVerified,
 		Transports: make([]string, len(cred.Transport)), Label: pgtype.Text{String: label, Valid: label != ""},
 	}
 	for i, t := range cred.Transport {
@@ -358,9 +382,6 @@ func (p *Passkeys) enroll(ctx context.Context, accountID uuid.UUID, a Answer, la
 	}
 	err = p.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		if _, err := q.LockAccountStatus(ctx, accountID); err != nil {
-			return fmt.Errorf("mfa: lock account: %w", err)
-		}
 		if err := allowed(ctx, tx); err != nil {
 			return err
 		}

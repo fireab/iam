@@ -138,38 +138,69 @@ func TestNothingWithoutAReason(t *testing.T) {
 	}
 }
 
-// TestBootstrap: the link is for the first Platform Admin only, and a new one
-// can be made until somebody has a passkey.
+// TestBootstrap: the link is for the first Platform Admin only. Until somebody
+// can open the console, running it again starts over.
 func TestBootstrap(t *testing.T) {
 	s := newService(t)
 	ctx := t.Context()
-	first, err := s.Bootstrap(ctx, "root@example.com")
+	wrong, err := s.Bootstrap(ctx, "rooot@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.Bootstrap(ctx, "root@example.com")
-	if err != nil || second == first {
+	link, err := s.Bootstrap(ctx, "root@example.com")
+	if err != nil {
 		t.Fatalf("again = %v", err)
 	}
-	if _, err := s.Setup(ctx, second); err != nil {
-		t.Error(err)
+	for _, dead := range []string{wrong, "nope"} {
+		if _, err := s.Setup(ctx, dead); !errors.Is(err, ErrNotAdmin) {
+			t.Errorf("a dead link = %v", err)
+		}
 	}
-	if _, err := s.Setup(ctx, "nope"); !errors.Is(err, ErrNotAdmin) {
-		t.Errorf("an unknown link = %v", err)
-	}
-	other := s.account(t, "other@example.com", true)
-	if err := s.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
-		_, err := grant(ctx, tx, other, nil, audit.Actor{Type: audit.ActorSystem})
-		return err
-	}); err != nil {
+	id, err := s.Setup(ctx, link)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, link := range []string{first, second} {
-		if _, err := s.Setup(ctx, link); !errors.Is(err, ErrNotAdmin) {
-			t.Errorf("a link once somebody can open the console = %v", err)
+
+	enroll := func(noUV bool) error {
+		o, err := s.Passkeys.BeginEnrollVerified(ctx, id, "root", "setup")
+		if err != nil {
+			t.Fatal(err)
 		}
+		key := passkeytest.New(origin, rpID)
+		key.NoUV = noUV
+		return s.FinishSetup(ctx, link, mfa.Answer{Request: "setup", ID: o.ID, JSON: key.Create(t, o.PublicKey)}, "Key", audit.Actor{})
+	}
+	if err := enroll(true); !errors.Is(err, mfa.ErrPasskey) {
+		t.Errorf("a passkey without a PIN = %v", err)
+	}
+	// Submitted twice at once, with the command run again: one passkey.
+	var wg sync.WaitGroup
+	var errs [2]error
+	for i := range errs {
+		wg.Go(func() { errs[i] = enroll(false) })
+	}
+	wg.Go(func() {
+		if _, err := s.Bootstrap(ctx, "root@example.com"); err != nil && !errors.Is(err, ErrBootstrapped) {
+			t.Errorf("bootstrap meanwhile = %v", err)
+		}
+	})
+	wg.Wait()
+	if (errs[0] == nil) == (errs[1] == nil) || !errors.Is(errors.Join(errs[:]...), ErrNotAdmin) {
+		t.Errorf("setups = %v, want one of them ErrNotAdmin", errs)
+	}
+	if _, err := s.Setup(ctx, link); !errors.Is(err, ErrNotAdmin) {
+		t.Errorf("the used link = %v", err)
 	}
 	if _, err := s.Bootstrap(ctx, "root@example.com"); !errors.Is(err, ErrBootstrapped) {
 		t.Errorf("bootstrap = %v", err)
+	}
+}
+
+// TestBootstrapWithPasskey: an Account that can sign in already needs no link.
+func TestBootstrapWithPasskey(t *testing.T) {
+	s := newService(t)
+	s.account(t, "root@example.com", true)
+	if link, err := s.Bootstrap(t.Context(), "root@example.com"); err != nil || link != "" {
+		t.Errorf("bootstrap = %q %v", link, err)
 	}
 }

@@ -130,7 +130,7 @@ func (e *env) notices(t *testing.T) []string {
 	return out
 }
 
-var consolePaths = []string{"/platform/tenants", "/platform/accounts", "/platform/clients", "/platform/admins", "/platform/keys", "/platform/audit"}
+var consolePaths = []string{"/platform/tenants", "/platform/accounts", "/platform/clients", "/platform/admins", "/platform/keys", "/platform/audit", "/platform/passkeys"}
 
 // TestConsoleSignIn: only a passkey and a reason open the console, only for a
 // Platform Admin, for 15 minutes without use and one hour.
@@ -224,7 +224,7 @@ func TestConsoleNeedsAReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	forms := regexp.MustCompile(`\tchange\("([^"]+)"`).FindAllStringSubmatch(string(raw), -1)
-	if len(forms) != 16 {
+	if len(forms) != 18 {
 		t.Fatalf("%d forms", len(forms))
 	}
 	state := func() string {
@@ -233,7 +233,7 @@ func TestConsoleNeedsAReason(t *testing.T) {
 	csrf := csrfOf(t, c.do(t, "GET", "/platform/accounts", nil, nil).body)
 	before := state()
 	for _, f := range forms {
-		id := map[string]string{"tenants": ten, "accounts": acc, "admins": "acc_" + c.id.String(), "clients": cli}[strings.Split(f[1], "/")[1]]
+		id := map[string]string{"tenants": ten, "accounts": acc, "admins": "acc_" + c.id.String(), "clients": cli, "passkeys": uuid.NewString()}[strings.Split(f[1], "/")[1]]
 		path := "/platform" + strings.Replace(f[1], "{id}", id, 1)
 		form := url.Values{"csrf": {csrf}, "name": {"New"}, "slug": {"login"}, "account": {acc}, "version": {"1"}, "first_party": {"no"}}
 		for _, reason := range []string{"", "  ", "two\nlines", strings.Repeat("x", 501)} {
@@ -504,6 +504,11 @@ func TestConsoleAdmins(t *testing.T) {
 	c := e.console(t)
 	second := "acc_" + e.acct.ID.String()
 	c.change(t, "/admins", because("account", second)).refused(t, "have a passkey")
+	// One that never asked for a PIN cannot sign in to the console.
+	weak := passkeytest.New(e.srv.URL, rpID)
+	weak.NoUV = true
+	e.givePasskey(t, e.acct.ID, weak)
+	c.change(t, "/admins", because("account", second)).refused(t, "have a passkey")
 	key := passkeytest.New(e.srv.URL, rpID)
 	e.givePasskey(t, e.acct.ID, key)
 	c.change(t, "/admins/acc_"+c.id.String()+"/remove", because()).refused(t, "Nobody else could open")
@@ -523,7 +528,11 @@ func TestConsoleAdmins(t *testing.T) {
 	if r := confirm(key); r.status != 422 {
 		t.Errorf("another Account's passkey = %d", r.status)
 	}
+	ends := e.query(t, `SELECT max(expires_at)::text FROM iam_sessions WHERE platform_reason IS NOT NULL`)
 	c.goes(t, confirm(c.key), "/platform/admins?done=confirmed", "Confirmed.")
+	if got := e.query(t, `SELECT max(expires_at)::text FROM iam_sessions WHERE platform_reason IS NOT NULL`); got != ends {
+		t.Errorf("confirming moved the end from %s to %s", ends, got)
+	}
 
 	e.notices(t)
 	c.goes(t, c.change(t, "/admins", because("account", second)), "/platform/admins?done=admin_granted", userEmail)
@@ -587,5 +596,61 @@ func TestLastPlatformAdminStays(t *testing.T) {
 	e.exec(t, `INSERT INTO platform_admins (account_id) VALUES ($1)`, e.acct.ID)
 	if err := leave(); err != nil {
 		t.Errorf("one of two = %v", err)
+	}
+}
+
+// TestConsolePasskeys: a Platform Admin manages passkeys in the console, after
+// a recent sign-in there, and nowhere else: a stolen password must not lead to
+// a passkey that opens the console.
+func TestConsolePasskeys(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	c := e.console(t)
+	if e.query(t, `SELECT (last_login_at IS NOT NULL)::text FROM accounts WHERE id = $1`, c.id) != "true" {
+		t.Error("the sign-in does not count as a login")
+	}
+	first := e.query(t, `SELECT id::text FROM webauthn_credentials WHERE account_id = $1`, c.id)
+	c.change(t, "/passkeys/"+first+"/remove", because()).refused(t, "You need this passkey")
+
+	add := func(key *passkeytest.Authenticator) response {
+		t.Helper()
+		csrf := csrfOf(t, c.do(t, "GET", "/platform/passkeys", nil, nil).body)
+		ceremony, o := c.passkeyOptions(t, "/platform/passkeys/passkey/options", "", csrf)
+		return c.change(t, "/passkeys", because("ceremony", ceremony, "credential", string(key.Create(t, o))))
+	}
+	weak, spare := passkeytest.New(e.srv.URL, rpID), passkeytest.New(e.srv.URL, rpID)
+	weak.NoUV = true
+	add(weak).refused(t, "")
+	c.goes(t, add(spare), "/platform/passkeys?done=passkey_added", "The passkey is added")
+	if n := c.events(t, "mfa.enrolled", "TICKET-2 asked by the customer"); n != 2 {
+		t.Errorf("%d additions audited, want the refused one and the other", n)
+	}
+	c.goes(t, c.change(t, "/passkeys/"+first+"/remove", because()), "/platform/passkeys?done=passkey_removed", "The passkey is removed")
+	b := e.browser(t)
+	b.goes(t, b.openConsole(t, spare, visit, ""), "/platform/tenants", visit)
+
+	e.exec(t, `UPDATE iam_sessions SET auth_time = now() - interval '11 minutes' WHERE platform_reason IS NOT NULL`)
+	if r := c.do(t, "GET", "/platform/passkeys", nil, nil); strings.Contains(r.body, "data-options") || !strings.Contains(r.body, "Confirm with your passkey first") {
+		t.Errorf("the form is offered\n%s", r.body)
+	}
+	c.goes(t, c.change(t, "/passkeys", because()), "/platform/confirm?next=%2Fplatform%2Fpasskeys", "")
+
+	// The account portal, for the everyday Account made a Platform Admin.
+	e.givePasskey(t, e.acct.ID, passkeytest.New(e.srv.URL, rpID))
+	mine := account.Caller{AccountID: e.acct.ID, AuthTime: time.Now(), ACR: token.ACRPhishingResistant, Actor: audit.Actor{Type: audit.ActorAccount, ID: &e.acct.ID}}
+	if _, err := e.accounts.BeginPasskey(t.Context(), mine); err != nil {
+		t.Fatalf("an ordinary Account = %v", err)
+	}
+	e.exec(t, `INSERT INTO platform_admins (account_id) VALUES ($1)`, e.acct.ID)
+	_, begin := e.accounts.BeginPasskey(t.Context(), mine)
+	_, done := e.accounts.AddPasskey(t.Context(), mine, "x", nil, "")
+	for what, err := range map[string]error{"begin": begin, "add": done, "remove": e.accounts.RemovePasskey(t.Context(), mine, uuid.New())} {
+		if !errors.Is(err, platformadmin.ErrIsAdmin) {
+			t.Errorf("%s in the portal = %v", what, err)
+		}
+	}
+	p := e.browser(t)
+	p.openPortal(t, "", userPassword)
+	if r := p.do(t, "GET", "/account/security", nil, nil); !strings.Contains(r.body, "Manage your passkeys in the Platform console") || strings.Contains(r.body, "/account/security/passkey") {
+		t.Errorf("security page\n%s", r.body)
 	}
 }
