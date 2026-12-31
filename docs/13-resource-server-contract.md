@@ -120,7 +120,7 @@ After step 9 a verifier exposes to the application the **Principal**, the authen
 
 ## 6. Revocation and introspection (optional, opt-in)
 
-An access token stays valid until `exp` even after logout or revocation. A service that needs cut-off in seconds registers a confidential Client with `introspection_enabled` and, **in addition to** §3, asks the IAM about each token:
+An access token stays valid until `exp` even after logout or revocation (only the IAM's own userinfo endpoint refuses it at once). A service that needs cut-off in seconds registers a confidential Client with `introspection_enabled` and, **in addition to** §3, asks the IAM about each token:
 
 - `POST` to `introspection_endpoint` (in discovery), form-encoded `token=<access token>`, authenticated as that Client with the one method it is registered with, as at the token endpoint (docs/03 §4; `private_key_jwt` preferred).
 - Accept the request only if the answer is `200` with `"active": true`. `"active": false` is `401 invalid_token`. **Anything else is a failure of the check, answered `503`, and the request is not served:** a network error, timeout, `429`, `5xx`, an unparseable answer, and also `400`, `401 invalid_client` or `403 unauthorized_client`, which mean the service's own registration is wrong (alert on them). **An error is never a yes.**

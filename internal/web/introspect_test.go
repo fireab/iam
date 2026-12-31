@@ -370,6 +370,9 @@ func TestIntrospectionFailsClosed(t *testing.T) {
 	if status != 500 || body["error"] != "server_error" || len(body) != 1 {
 		t.Fatalf("grants unreadable = %d %v", status, body)
 	}
+	if status, body, _ := e.browser(t).userinfo(t, http.MethodGet, at); status != 500 || body["error"] != "server_error" || len(body) != 1 {
+		t.Fatalf("userinfo, grants unreadable = %d %v", status, body)
+	}
 }
 
 func (e *env) exec(t *testing.T, sql string, args ...any) {
@@ -381,7 +384,8 @@ func (e *env) exec(t *testing.T, sql string, args ...any) {
 }
 
 // TestIntrospectionFollowsRevocation: whatever ends a token's right to
-// enter the Tenant turns it inactive in the very next answer.
+// enter the Tenant turns it inactive in the very next answer, and userinfo
+// refuses it.
 func TestIntrospectionFollowsRevocation(t *testing.T) {
 	ctx := context.Background()
 	for name, revoke := range map[string]func(t *testing.T, a api, b *browser, tr tokenResponse){
@@ -439,9 +443,16 @@ func TestIntrospectionFollowsRevocation(t *testing.T) {
 			if !a.active(t, tr.AccessToken) {
 				t.Fatal("a fresh token is not active")
 			}
+			if status, body, _ := b.userinfo(t, http.MethodGet, tr.AccessToken); status != http.StatusOK {
+				t.Fatalf("userinfo with a fresh token = %d %v", status, body)
+			}
 			revoke(t, a, b, tr)
 			if a.active(t, tr.AccessToken) {
-				t.Fatal("still active after the revocation")
+				t.Error("still active after the revocation")
+			}
+			status, body, h := b.userinfo(t, http.MethodGet, tr.AccessToken)
+			if status != http.StatusUnauthorized || body["error"] != "invalid_token" || len(body) != 1 || !strings.Contains(h.Get("WWW-Authenticate"), "invalid_token") {
+				t.Errorf("userinfo after the revocation = %d %v", status, body)
 			}
 		})
 	}
@@ -465,6 +476,9 @@ func TestIntrospectionAfterGrantRenewal(t *testing.T) {
 	}
 	if a.active(t, before.AccessToken) {
 		t.Error("the revoked token came back with the renewed Grant")
+	}
+	if status, _, _ := b.userinfo(t, http.MethodGet, before.AccessToken); status != http.StatusUnauthorized {
+		t.Errorf("userinfo with the revoked token = %d", status)
 	}
 	if !a.active(t, after.AccessToken) {
 		t.Error("the new token is not active")

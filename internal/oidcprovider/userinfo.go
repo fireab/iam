@@ -18,6 +18,7 @@ import (
 
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/token"
 )
 
@@ -53,6 +54,13 @@ func (p *Provider) userinfoAuth(next http.Handler) http.Handler {
 			return
 		}
 		claims, err := p.storage.verifyAccessToken(r.Context(), raw, p.issuer)
+		if err != nil && !errors.Is(err, errTokenRefused) {
+			// Not 401: the Client would throw a good token away.
+			_ = serverError(r.Context(), "userinfo token", err)
+			w.Header().Set("Access-Control-Allow-Origin", "*") // as unauthorized
+			oauthError(w, http.StatusInternalServerError, "server_error", "")
+			return
+		}
 		if err != nil {
 			slog.DebugContext(r.Context(), "userinfo token refused", "err", err)
 			unauthorized(w, `Bearer realm="iam", error="invalid_token"`, "invalid_token")
@@ -155,26 +163,46 @@ func (s *Storage) parseSessionToken(ctx context.Context, raw, issuer string) (*a
 // (parseSessionToken), and
 //   - aud contains the token's own client_id, or the issuer (tokens minted
 //     for another API with resource are refused unless they name us);
-//   - its Client is still enabled and its IAM Session (sid, required) not
-//     revoked.
+//   - its Client is still enabled;
+//   - what it was issued for still stands (accessStands), read from
+//     PostgreSQL every time, as for introspection.
+//
+// Anything else is errTokenRefused; other errors are failures to check.
 func (s *Storage) verifyAccessToken(ctx context.Context, raw, issuer string) (*accessClaims, error) {
 	c, sid, err := s.parseSessionToken(ctx, raw, issuer)
 	if err != nil {
 		return nil, err
 	}
 	if aud := []string(c.Audience); !slices.Contains(aud, c.ClientID) && !slices.Contains(aud, issuer) {
-		return nil, errors.New("token is meant for another audience")
+		return nil, refused(errors.New("meant for another audience"))
+	}
+	accountID, err := identity.ParseSubject(c.Subject)
+	if err != nil {
+		return nil, refused(err)
+	}
+	tenantID, ok := token.ParseTenantClaim(c.TenantID)
+	if !ok || c.IssuedAt == nil {
+		return nil, refused(errors.New("malformed tenant_id or no iat"))
 	}
 	client, err := s.registry.Get(ctx, c.ClientID)
-	if err != nil || !client.Enabled {
-		return nil, errors.New("client unknown or disabled")
+	if errors.Is(err, clients.ErrNotFound) || (err == nil && !client.Enabled) {
+		return nil, refused(errors.New("client unknown or disabled"))
 	}
-	revoked, err := s.sessions.Revoked(ctx, sid)
+	if err != nil {
+		return nil, fmt.Errorf("token's client: %w", err)
+	}
+	stands := false
+	err = s.pool.InAccountTx(ctx, func(tx pgx.Tx) (err error) {
+		stands, err = accessStands(ctx, tx, client, session.AccessGrant{
+			SessionID: sid, AccountID: accountID, ClientID: client.ID, TenantID: tenantID, IssuedAt: c.IssuedAt.Time(),
+		})
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	if revoked {
-		return nil, errors.New("session revoked")
+	if !stands {
+		return nil, refused(errors.New("access revoked"))
 	}
 	return c, nil
 }
@@ -182,9 +210,9 @@ func (s *Storage) verifyAccessToken(ctx context.Context, raw, issuer string) (*a
 // SetUserinfoFromToken answers /oidc/userinfo with the claims the token's
 // scopes allow (OIDC Core §5.4): the profile fields of the profile, email
 // and phone scopes, and the Client's Claim Mapping. Mapped claims come from
-// the Membership as it is now; once the Member may not enter the Tenant
-// with the Client any more, there are none. A Third-party Client gets no
-// answer once the Account withdrew its Consent.
+// the Membership as it is now. verifyAccessToken has refused a token whose
+// access was revoked; access lost since then gets no answer either, nor does
+// a Third-party Client without the Account's Consent.
 func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserInfo, _, subject, _ string) error {
 	c, ok := ctx.Value(accessClaimsKey{}).(*accessClaims)
 	if !ok || c.Subject != subject {
@@ -216,12 +244,9 @@ func (s *Storage) SetUserinfoFromToken(ctx context.Context, userinfo *oidc.UserI
 			return err
 		}
 		member, _, err = resolveMember(ctx, tx, client, tenantID, accountID, scopes)
-		if errors.Is(err, errNotEligible) {
-			return nil
-		}
 		return err
 	})
-	if errors.Is(err, identity.ErrNotFound) {
+	if errors.Is(err, identity.ErrNotFound) || errors.Is(err, errNotEligible) {
 		return oidc.ErrAccessDenied()
 	}
 	if err != nil {

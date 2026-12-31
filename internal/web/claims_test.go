@@ -178,14 +178,11 @@ func TestClaimMapping(t *testing.T) {
 	tr = c.refresh(t, tr.RefreshToken)
 	check("refresh", tr, "E-2", 2.5)
 
-	// Once the Member may not enter the Tenant, userinfo has no more of it.
+	// Once the Member may not enter the Tenant, userinfo says nothing.
 	c.exec(t, `UPDATE memberships SET status = 'suspended' WHERE account_id = $1`, c.acct.ID)
 	status, ui, _ := c.b.userinfo(t, http.MethodGet, tr.AccessToken)
-	if status != http.StatusOK || ui["email"] != userEmail {
+	if status != http.StatusUnauthorized || ui["error"] != "invalid_token" || len(ui) != 1 {
 		t.Errorf("userinfo of a suspended Member = %d %v", status, ui)
-	}
-	for _, name := range []string{"in_userinfo", "hectares", "groups", "plan"} {
-		wantClaim(t, "userinfo of a suspended Member", ui, name, nil)
 	}
 }
 
