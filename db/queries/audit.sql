@@ -4,28 +4,44 @@
 SELECT pg_advisory_xact_lock(@namespace::int, hashtext(@chain_key::text));
 
 -- name: GetAuditChainHead :one
-SELECT seq, hash
-FROM audit_events
-WHERE chain_key = @chain_key
-ORDER BY seq DESC
+-- The last event, or where the chain continues if retention dropped it.
+SELECT h.seq, h.hash FROM (
+  (SELECT e.seq, e.hash FROM audit_events e WHERE e.chain_key = @chain_key ORDER BY e.seq DESC LIMIT 1)
+  UNION ALL
+  SELECT k.seq, k.hash FROM audit_chain_checkpoints k WHERE k.chain_key = @chain_key
+) h
+ORDER BY h.seq DESC
 LIMIT 1;
+
+-- name: GetAuditCheckpoint :one
+SELECT seq, hash FROM audit_chain_checkpoints WHERE chain_key = @chain_key;
+
+-- name: GetLegacyChainEnd :one
+-- The last event that may have hash_version 0 or 1; 0 for none.
+SELECT coalesce(max(last_seq), 0)::bigint AS last_seq FROM audit_legacy_chains WHERE chain_key = @chain_key;
+
+-- name: ScrubAuditAccount :one
+SELECT audit_scrub_account(@account_id::uuid) AS changes;
+
+-- name: DropAuditPartitions :one
+SELECT audit_drop_partitions(@keep_months::int) AS dropped;
 
 -- name: InsertAuditEvent :exec
 INSERT INTO audit_events (
   id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
   target_type, target_id, subject_account_id, result, reason, ip, user_agent,
-  details, prev_hash, hash
+  details, prev_hash, hash, hash_version, origin_salt, origin_hash, reason_salt, reason_hash
 ) VALUES (
   @id, @occurred_at, @chain_key, @seq, @tenant_id, @actor_type, @actor_id, @action,
   @target_type, @target_id, @subject_account_id, @result, @reason, @ip, @user_agent,
-  @details, @prev_hash, @hash
+  @details, @prev_hash, @hash, @hash_version, @origin_salt, @origin_hash, @reason_salt, @reason_hash
 );
 
 -- name: ListAuditChain :many
 -- One page of a chain in sequence order, for verification.
 SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
        target_type, target_id, subject_account_id, result, reason, ip, user_agent,
-       details, prev_hash, hash
+       details, prev_hash, hash, hash_version, origin_salt, origin_hash, reason_salt, reason_hash
 FROM audit_events
 WHERE chain_key = @chain_key AND seq > @after_seq
 ORDER BY seq
@@ -37,7 +53,7 @@ LIMIT @page_size;
 -- the actor always does.
 SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
        target_type, target_id, subject_account_id, result, reason, ip, user_agent,
-       details, prev_hash, hash
+       details, prev_hash, hash, hash_version, origin_salt, origin_hash, reason_salt, reason_hash
 FROM audit_events
 WHERE chain_key = @chain_key AND tenant_id = @tenant_id AND seq < @before_seq
   AND occurred_at >= @from_time AND occurred_at < @to_time
@@ -59,7 +75,7 @@ LIMIT @page_size;
 -- What one action did to these Accounts in a Tenant.
 SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
        target_type, target_id, subject_account_id, result, reason, ip, user_agent,
-       details, prev_hash, hash
+       details, prev_hash, hash, hash_version, origin_salt, origin_hash, reason_salt, reason_hash
 FROM audit_events
 WHERE tenant_id = @tenant_id AND action = @action AND subject_account_id = ANY (@accounts::uuid[]);
 
@@ -68,7 +84,7 @@ WHERE tenant_id = @tenant_id AND action = @action AND subject_account_id = ANY (
 -- given actions. Account scope: the filter on the subject is what limits it.
 SELECT id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,
        target_type, target_id, subject_account_id, result, reason, ip, user_agent,
-       details, prev_hash, hash
+       details, prev_hash, hash, hash_version, origin_salt, origin_hash, reason_salt, reason_hash
 FROM audit_events
 WHERE subject_account_id = @account_id AND action = ANY (@actions::text[])
   AND (occurred_at, id) < (@before_time, @before_id::uuid)

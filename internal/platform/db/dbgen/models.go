@@ -507,6 +507,7 @@ type Account struct {
 	CreatedAt           pgtype.Timestamptz
 	UpdatedAt           pgtype.Timestamptz
 	Version             int64
+	OrphanWarnedAt      pgtype.Timestamptz
 }
 
 type AccountIdentifier struct {
@@ -525,6 +526,13 @@ type Asset struct {
 	ContentType string
 	Bytes       []byte
 	CreatedAt   pgtype.Timestamptz
+}
+
+type AuditChainCheckpoint struct {
+	ChainKey  string
+	Seq       int64
+	Hash      []byte
+	DroppedAt pgtype.Timestamptz
 }
 
 type AuditEvent struct {
@@ -546,6 +554,11 @@ type AuditEvent struct {
 	Details          []byte
 	PrevHash         []byte
 	Hash             []byte
+	HashVersion      int16
+	OriginSalt       []byte
+	OriginHash       []byte
+	ReasonSalt       []byte
+	ReasonHash       []byte
 }
 
 type AuditEventsDefault struct {
@@ -567,6 +580,11 @@ type AuditEventsDefault struct {
 	Details          []byte
 	PrevHash         []byte
 	Hash             []byte
+}
+
+type AuditLegacyChain struct {
+	ChainKey string
+	LastSeq  int64
 }
 
 type ClaimMapping struct {

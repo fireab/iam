@@ -540,7 +540,7 @@ func (s *Service) Keep(ctx context.Context, ticket string, by audit.Actor) error
 		return fmt.Errorf("account: ticket: %w", err)
 	}
 	by.ID = &id
-	return s.Pool.InAccountTx(ctx, func(tx pgx.Tx) error { return identity.CancelDeletion(ctx, tx, id, by) })
+	return s.Pool.InAccountTx(ctx, func(tx pgx.Tx) error { return identity.CancelDeletion(ctx, tx, id, time.Now(), by) })
 }
 
 // randomID is an unguessable name for something kept in Redis.

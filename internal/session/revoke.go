@@ -51,6 +51,7 @@ const (
 	ReasonAccountDisabled     = "account_disabled"
 	ReasonAccountDeleted      = "account_deleted"
 	ReasonClientDisabled      = "client_disabled"
+	ReasonTenantSuspended     = "tenant_suspended"
 )
 
 // RefreshOwner reports which Client and Account a refresh token belongs to,
@@ -245,7 +246,7 @@ const ReasonSessionEnded = "session_ended"
 func tenantReason(reason string) string {
 	switch reason {
 	case ReasonLogout, ReasonClientRevoked, ReasonRevokedByAdmin, ReasonMembershipSuspended, ReasonMembershipRemoved,
-		ReasonClientDisabled, ReasonConsentWithdrawn, ReasonSessionLimit:
+		ReasonClientDisabled, ReasonTenantSuspended, ReasonConsentWithdrawn, ReasonSessionLimit:
 		return reason
 	}
 	return ReasonSessionEnded

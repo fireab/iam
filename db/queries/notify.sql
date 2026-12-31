@@ -20,3 +20,6 @@ ON CONFLICT ON CONSTRAINT notification_templates_unique DO UPDATE
 SET subject = EXCLUDED.subject, body = EXCLUDED.body, version = nt.version + 1, updated_at = now()
 WHERE nt.version = @based_on::bigint
 RETURNING version, updated_at;
+
+-- name: PurgeSMSUsage :execrows
+DELETE FROM sms_usage WHERE day < @before::date;

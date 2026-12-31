@@ -5,7 +5,7 @@
 -- withdrew its Consent: the user signed in to that Client again, and the
 -- limit and the Consent were checked for this new Grant.
 -- A Grant revoked in its Tenant (an admin, the Membership suspended or
--- removed, the Client disabled: F10) is renewed only once the session has
+-- removed, the Client disabled, the Tenant suspended: F10) is renewed only once the session has
 -- authenticated again since (Step-up rule 1 asks for it). Grants revoked
 -- for any other reason (logout, refresh token reuse) are never revived (no
 -- row comes back). The caller also checks the session is still active.
@@ -18,7 +18,7 @@ SET scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, last_used_at = n
     renewed_at = CASE WHEN grants.status = 'active' THEN grants.renewed_at ELSE sqlc.arg(renewed_at)::timestamptz END,
     status = 'active', revoked_at = NULL, revoked_reason = NULL
 WHERE grants.status = 'active' OR grants.revoked_reason IN ('revoked_by_client', 'session_limit', 'consent_withdrawn')
-   OR (grants.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
+   OR (grants.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled', 'tenant_suspended')
        AND (SELECT auth_time FROM iam_sessions s WHERE s.id = grants.session_id) > grants.revoked_at)
 RETURNING *;
 
@@ -163,7 +163,7 @@ RETURNING id, session_id;
 -- reasons as the UpsertGrant renewal above.
 SELECT max(revoked_at)::timestamptz AS revoked_at FROM grants
 WHERE session_id = @session_id AND tenant_id = @tenant_id AND status = 'revoked'
-  AND revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled');
+  AND revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled', 'tenant_suspended');
 
 -- name: RevokedInTenantSinceAuth :one
 -- Whether any of the session's Grants in the Tenant was revoked there (see
@@ -172,7 +172,7 @@ SELECT EXISTS (
   SELECT 1 FROM grants g
   JOIN iam_sessions s ON s.id = g.session_id
   WHERE g.session_id = @session_id AND g.tenant_id = @tenant_id AND g.status = 'revoked'
-    AND g.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled')
+    AND g.revoked_reason IN ('revoked_by_admin', 'membership_suspended', 'membership_removed', 'client_disabled', 'tenant_suspended')
     AND g.revoked_at >= s.auth_time);
 
 -- name: ListAccountGrantsInTenant :many
@@ -185,3 +185,26 @@ WHERE g.tenant_id = @tenant_id AND g.account_id = @account_id AND g.status = 'ac
   AND g.id > @after
 ORDER BY g.id
 LIMIT @page_size;
+
+-- name: RevokeTenantGrants :many
+-- Every active Grant in one Tenant: it is being suspended (F15).
+UPDATE grants g SET status = 'revoked', revoked_at = now(), revoked_reason = @reason
+FROM clients c
+WHERE c.id = g.client_id AND g.tenant_id = @tenant_id AND g.status = 'active'
+RETURNING g.id, g.account_id, g.session_id, g.client_id, c.client_id AS client_ref;
+
+-- name: PurgeRefreshTokens :execrows
+-- Retention (docs/05 §5): used, revoked or expired before the given time.
+-- Grants are locked before their tokens, and one in use is left for the next
+-- run, so this never waits for a refresh or a revocation.
+DELETE FROM refresh_tokens
+WHERE id IN (
+  SELECT rt.id FROM refresh_tokens rt JOIN grants g ON g.id = rt.grant_id
+  WHERE least(rt.used_at, rt.revoked_at, rt.idle_expires_at, rt.expires_at) <= @before::timestamptz
+  FOR NO KEY UPDATE OF g SKIP LOCKED);
+
+-- name: PurgeGrants :execrows
+DELETE FROM grants
+WHERE id IN (
+  SELECT g.id FROM grants g WHERE least(g.revoked_at, g.expires_at) <= @before::timestamptz
+  FOR UPDATE SKIP LOCKED);

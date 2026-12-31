@@ -55,12 +55,9 @@ func TestDefaultJobsRunAsAppRole(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Both jobs run with the application role (no DDL rights of its own).
+	// The jobs run with the application role (no DDL rights of its own).
 	for _, job := range defaultJobs() {
-		err := d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error { return job.Run(ctx, tx) })
-		if err != nil {
-			t.Fatalf("job %s: %v", job.Name, err)
-		}
+		runAt(t, d, job.Name, time.Now())
 	}
 
 	_ = d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
@@ -105,7 +102,7 @@ func TestJobLockSkipsConcurrentRun(t *testing.T) {
 	d := dbtest.New(t)
 	ctx := context.Background()
 	runs := 0
-	job := Job{Name: "test", LockKey: db.LockJobOutboxPurge, Run: func(context.Context, pgx.Tx) error { runs++; return nil }}
+	job := Job{Name: "test", LockKey: db.LockJobOutboxPurge, Run: func(context.Context, JobRun) (int64, error) { runs++; return 0, nil }}
 
 	// Another worker holds the job's lock: this worker skips the run.
 	held := make(chan struct{})
@@ -123,7 +120,7 @@ func TestJobLockSkipsConcurrentRun(t *testing.T) {
 		})
 	}()
 	<-held
-	runJob(ctx, d.Pool, job)
+	newScheduler(d.Pool, []Job{job}).run(ctx, job, time.Now())
 	if runs != 0 {
 		t.Fatalf("job ran while another worker held its lock")
 	}
@@ -131,7 +128,7 @@ func TestJobLockSkipsConcurrentRun(t *testing.T) {
 	<-gone
 
 	// Once released, it runs.
-	runJob(ctx, d.Pool, job)
+	newScheduler(d.Pool, []Job{job}).run(ctx, job, time.Now())
 	if runs != 1 {
 		t.Fatalf("job ran %d times after release, want 1", runs)
 	}
@@ -141,10 +138,10 @@ func TestJobRunsOncePerInterval(t *testing.T) {
 	d := dbtest.New(t)
 	ctx := context.Background()
 	runs := 0
-	job := Job{Name: "hourly", LockKey: db.LockJobOutboxPurge, Interval: time.Hour, Run: func(context.Context, pgx.Tx) error { runs++; return nil }}
+	job := Job{Name: "hourly", LockKey: db.LockJobOutboxPurge, Interval: time.Hour, Run: func(context.Context, JobRun) (int64, error) { runs++; return 0, nil }}
 	// Two workers starting one after the other: only the first runs it.
-	runJob(ctx, d.Pool, job)
-	runJob(ctx, d.Pool, job)
+	newScheduler(d.Pool, []Job{job}).run(ctx, job, time.Now())
+	newScheduler(d.Pool, []Job{job}).run(ctx, job, time.Now())
 	if runs != 1 {
 		t.Fatalf("job ran %d times within one interval, want 1", runs)
 	}

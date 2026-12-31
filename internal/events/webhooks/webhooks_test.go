@@ -642,7 +642,7 @@ func TestPurge(t *testing.T) {
 	w.exec(`UPDATE webhook_deliveries SET created_at = now() - interval '31 days', queued_at = now() - interval '31 days' WHERE id = ANY($1)`, []uuid.UUID{all[0].ID, all[1].ID})
 	w.exec(`UPDATE webhook_deliveries SET created_at = now() - interval '31 days' WHERE id = $1`, all[2].ID) // replayed since
 	w.exec(`UPDATE webhook_deliveries SET status = 'pending', next_attempt_at = now() WHERE id = $1`, all[1].ID)
-	if err := w.d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error { return Purge(context.Background(), tx) }); err != nil {
+	if err := w.d.Pool.InPlatformTx(context.Background(), func(tx pgx.Tx) error { _, err := Purge(context.Background(), tx, time.Now()); return err }); err != nil {
 		t.Fatal(err)
 	}
 	left := w.deliveries(w.a, e)

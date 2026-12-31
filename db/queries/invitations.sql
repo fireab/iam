@@ -103,7 +103,7 @@ WHERE id = @id AND tenant_id = @tenant_id AND status IN ('pending', 'expired')
 -- Those being answered or sent at this moment wait for the next run.
 UPDATE invitations SET status = 'expired'
 WHERE id IN (
-  SELECT i.id FROM invitations i WHERE i.status = 'pending' AND i.expires_at <= now()
+  SELECT i.id FROM invitations i WHERE i.status = 'pending' AND i.expires_at <= @now::timestamptz
   ORDER BY i.expires_at LIMIT @batch FOR UPDATE SKIP LOCKED
 )
 RETURNING id, tenant_id;

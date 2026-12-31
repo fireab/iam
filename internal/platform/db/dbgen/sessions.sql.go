@@ -386,6 +386,25 @@ func (q *Queries) LockActiveSessionOfAccount(ctx context.Context, arg LockActive
 	return i, err
 }
 
+const purgeSessions = `-- name: PurgeSessions :execrows
+DELETE FROM iam_sessions
+WHERE id IN (
+  SELECT s.id FROM iam_sessions s
+  WHERE least(s.revoked_at, s.idle_expires_at, s.expires_at) <= $1::timestamptz
+    AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.session_id = s.id)
+  FOR UPDATE SKIP LOCKED)
+`
+
+// Retention (docs/05 §5): over before the given time. One that still has a
+// Grant stays with it (a refresh token can outlive its session).
+func (q *Queries) PurgeSessions(ctx context.Context, before pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeSessions, before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const reauthenticateSession = `-- name: ReauthenticateSession :one
 UPDATE iam_sessions
 SET auth_time       = $1,

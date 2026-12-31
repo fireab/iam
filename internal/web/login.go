@@ -632,7 +632,7 @@ func (l *Login) startSession(w http.ResponseWriter, r *http.Request, in session.
 	var sess session.Session
 	var cookieValue string
 	err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		if err := identity.HoldActive(ctx, tx, in.AccountID); err != nil {
+		if err := identity.RecordLogin(ctx, tx, in.AccountID); err != nil {
 			return err
 		}
 		err := auth.hold(tx)

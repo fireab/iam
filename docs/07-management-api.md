@@ -78,7 +78,7 @@ What can be changed with PATCH also has `GET .../{id}`, with its `ETag`. Besides
 - **A known hint:** Invitation emails are limited per Account across Tenants. An `invitation.send_failed` can therefore come from other Tenants' Invitations to the same person, which a new person would not have; a failing mail provider gives the same event, and neither says why.
 - **Order and cursor** go by the event's place in the Tenant's chain, which has an index and no ties.
 - **Export** covers at most 366 days. It is read and sent 500 events at a time, each page in its own transaction, so its size costs no memory and a slow reader holds no database connection; it has 30 s for each page. The search for a page, of the list too, ends after 15 s. A failure midway breaks off the connection. CSV cells that begin with `=`, `+`, `-`, `@`, a tab or a line break get a `'` before them, since callers choose their own User-Agent.
-- **Scrubbed rows** show `null` where the data was. The job that scrubs is not built yet.
+- **Scrubbed rows** show `null` where the data was (docs/05 §5).
 
 **Platform Clients in a Tenant.** A Tenant reads their Roles and Permissions and sets its own Claim Mapping and Client Policy for them. It cannot change their Roles (`403 not_owner`).
 

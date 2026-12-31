@@ -20,4 +20,4 @@ WHERE caller = @caller AND key = @key AND request_mac = @request_mac AND status_
 DELETE FROM idempotency_keys WHERE caller = @caller AND key = @key AND request_mac = @request_mac AND status_code IS NULL;
 
 -- name: PurgeIdempotencyKeys :execrows
-DELETE FROM idempotency_keys WHERE expires_at < now();
+DELETE FROM idempotency_keys WHERE expires_at <= @now::timestamptz;

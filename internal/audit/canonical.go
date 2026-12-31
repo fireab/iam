@@ -2,8 +2,10 @@ package audit
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/netip"
@@ -38,6 +40,79 @@ type canonicalRow struct {
 	Details          json.RawMessage `json:"details"`
 }
 
+// The values of audit_events.hash_version.
+const (
+	hashScrubbed  = 0 // a hashPlain row whose personal data was scrubbed: its hash can no longer be checked
+	hashPlain     = 1 // the hash covers the personal data itself
+	hashCommitted = 2 // the hash covers a salted hash of each part of it
+)
+
+// committedRow is what the hash of a hashCommitted row covers: the event
+// with OriginHash and ReasonHash in place of the data they stand for, so
+// scrubbing that data leaves the hash as it was.
+type committedRow struct {
+	Version int `json:"v"`
+	canonicalRow
+	OriginHash []byte `json:"origin_hash"`
+	ReasonHash []byte `json:"reason_hash"`
+}
+
+// origin is where an event's request came from.
+type origin struct {
+	IP        *string `json:"ip"`
+	UserAgent *string `json:"user_agent"`
+}
+
+// commit returns sha256(salt || JSON of data).
+func commit(salt []byte, data any) ([]byte, error) {
+	b, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	h := sha256.New()
+	h.Write(salt)
+	h.Write(b)
+	return h.Sum(nil), nil
+}
+
+// committed is one part of an event's personal data with its salted hash.
+// All nil: the event has no such data. Only the hash: it was scrubbed.
+type committed struct{ salt, hash []byte }
+
+func newCommitted(present bool, data any) (committed, error) {
+	if !present {
+		return committed{}, nil
+	}
+	c := committed{salt: make([]byte, sha256.Size)}
+	_, _ = rand.Read(c.salt) // crypto/rand.Read never fails (Go 1.24+)
+	var err error
+	c.hash, err = commit(c.salt, data)
+	return c, err
+}
+
+// check reports whether the stored data is what was committed to.
+func (c committed) check(present bool, data any) (bool, error) {
+	if c.salt == nil {
+		return !present, nil // there was none, or it was scrubbed
+	}
+	sum, err := commit(c.salt, data)
+	return err == nil && present && bytes.Equal(sum, c.hash), err
+}
+
+func (r canonicalRow) origin() (present bool, data origin) {
+	return r.IP != nil || r.UserAgent != nil, origin{IP: r.IP, UserAgent: r.UserAgent}
+}
+
+// hashCommittedRow is hashRow for a hashCommitted row.
+func hashCommittedRow(prev []byte, row canonicalRow, originHash, reasonHash []byte) ([]byte, error) {
+	details, err := canonicalJSON(row.Details)
+	if err != nil {
+		return nil, err
+	}
+	row.Details, row.IP, row.UserAgent, row.Reason = details, nil, nil, nil
+	return chainHash(prev, committedRow{Version: hashCommitted, canonicalRow: row, OriginHash: originHash, ReasonHash: reasonHash})
+}
+
 // hashRow computes sha256(prev || canonical JSON of the row).
 func hashRow(prev []byte, row canonicalRow) ([]byte, error) {
 	details, err := canonicalJSON(row.Details)
@@ -45,6 +120,10 @@ func hashRow(prev []byte, row canonicalRow) ([]byte, error) {
 		return nil, err
 	}
 	row.Details = details
+	return chainHash(prev, row)
+}
+
+func chainHash(prev []byte, row any) ([]byte, error) {
 	b, err := json.Marshal(row)
 	if err != nil {
 		return nil, err
@@ -71,6 +150,43 @@ func fromStored(r dbgen.AuditEvent) canonicalRow {
 		TargetType: optText(r.TargetType), TargetID: optUUID(r.TargetID), SubjectAccountID: optUUID(r.SubjectAccountID),
 		Result: r.Result, Reason: optText(r.Reason), IP: optIP(r.Ip), UserAgent: optText(r.UserAgent), Details: r.Details,
 	}
+}
+
+// verifyRow checks a stored event against its hash and the hash of the event
+// before it. A hashScrubbed one only holds its place in the chain.
+func verifyRow(prev []byte, r dbgen.AuditEvent) error {
+	row := fromStored(r)
+	var sum []byte
+	var err error
+	switch r.HashVersion {
+	case hashScrubbed:
+		return nil
+	case hashPlain:
+		sum, err = hashRow(prev, row)
+	case hashCommitted:
+		hasOrigin, from := row.origin()
+		var ok bool
+		if ok, err = (committed{r.OriginSalt, r.OriginHash}).check(hasOrigin, from); err == nil && !ok {
+			return errors.New("ip or user_agent does not match its hash")
+		}
+		if err == nil {
+			if ok, err = (committed{r.ReasonSalt, r.ReasonHash}).check(row.Reason != nil, row.Reason); err == nil && !ok {
+				return errors.New("reason does not match its hash")
+			}
+		}
+		if err == nil {
+			sum, err = hashCommittedRow(prev, row, r.OriginHash, r.ReasonHash)
+		}
+	default:
+		return fmt.Errorf("unknown hash version %d", r.HashVersion)
+	}
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(sum, r.Hash) {
+		return errors.New("content does not match its hash")
+	}
+	return nil
 }
 
 func canonicalTime(t pgtype.Timestamptz) string {

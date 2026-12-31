@@ -148,15 +148,16 @@ func GetAccount(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Account, error) {
 	return toAccount(row), nil
 }
 
-// HoldActive returns ErrNotActive if the Account is not active. Until tx
-// ends its status cannot change, so an IAM Session that tx creates is there
-// for DisableAccount to end. Call it before locking a Credential.
-func HoldActive(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
-	status, err := dbgen.New(tx).HoldAccountStatus(ctx, id)
+// RecordLogin notes that the Account signs in now, or returns ErrNotActive if
+// it is not active. Until tx ends its status cannot change, so an IAM Session
+// that tx creates is there for DisableAccount to end. Call it before locking
+// a Credential.
+func RecordLogin(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	n, err := dbgen.New(tx).RecordLogin(ctx, id)
 	if err != nil {
-		return dbErr("hold account", err)
+		return fmt.Errorf("identity: record login: %w", err)
 	}
-	if status != StatusActive {
+	if n == 0 {
 		return ErrNotActive
 	}
 	return nil

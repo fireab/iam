@@ -8,10 +8,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 )
 
@@ -35,11 +35,12 @@ func RequestDeletion(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, by aud
 	return purge, deletionChanged(ctx, tx, accountID, "account.deletion_requested", map[string]any{"purge_after": purge.UTC().Format(time.RFC3339)}, by)
 }
 
-// CancelDeletion makes an Account active again in tx, within DeletionGrace.
+// CancelDeletion makes an Account active again in tx, if its DeletionGrace is
+// not over at now.
 // ErrNotFound if it is not being deleted, or that time is over.
-func CancelDeletion(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, by audit.Actor) error {
+func CancelDeletion(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, now time.Time, by audit.Actor) error {
 	n, err := dbgen.New(tx).CancelAccountDeletion(ctx, dbgen.CancelAccountDeletionParams{
-		ID: accountID, Since: pgtype.Timestamptz{Time: time.Now().Add(-DeletionGrace), Valid: true},
+		ID: accountID, Since: db.At(now.Add(-DeletionGrace)),
 	})
 	if err != nil {
 		return fmt.Errorf("identity: cancel deletion: %w", err)

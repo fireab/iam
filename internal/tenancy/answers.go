@@ -14,6 +14,7 @@ import (
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 )
 
@@ -311,8 +312,8 @@ const expireBatch = 500
 // each in its Tenant (invitation.expired), in tx of platform scope. The
 // Membership stays pending: the Tenant can send the Invitation again, or
 // cancel it. It returns how many it marked.
-func ExpireInvitations(ctx context.Context, tx pgx.Tx) (int, error) {
-	rows, err := dbgen.New(tx).ExpireInvitations(ctx, expireBatch)
+func ExpireInvitations(ctx context.Context, tx pgx.Tx, now time.Time) (int, error) {
+	rows, err := dbgen.New(tx).ExpireInvitations(ctx, dbgen.ExpireInvitationsParams{Now: db.At(now), Batch: expireBatch})
 	if err != nil {
 		return 0, fmt.Errorf("tenancy: expire invitations: %w", err)
 	}

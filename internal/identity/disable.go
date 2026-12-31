@@ -39,7 +39,11 @@ func DisableAccount(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, reason 
 	if err != nil {
 		return Account{}, dbErr("disable account", err)
 	}
-	if err := record(ctx, tx, by, "account.disabled", "account", accountID, accountID, map[string]any{"reason": reason}); err != nil {
+	why := by
+	if why.Reason == "" {
+		why.Reason = reason
+	}
+	if err := record(ctx, tx, why, "account.disabled", "account", accountID, accountID, nil); err != nil {
 		return Account{}, err
 	}
 	if _, err := sessions.EndAccountSessions(ctx, tx, accountID, uuid.Nil, session.ReasonAccountDisabled, by); err != nil {

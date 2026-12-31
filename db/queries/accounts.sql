@@ -45,13 +45,9 @@ UPDATE accounts SET status = 'disabled', disabled_reason = @reason, updated_at =
 WHERE id = @id AND status <> 'disabled'
 RETURNING *;
 
--- name: HoldAccountStatus :one
+-- name: LockAccountStatus :one
 -- The status stays as it is until the transaction ends. Lock order: the
 -- Account, then its Credentials, then its IAM Sessions.
-SELECT status FROM accounts WHERE id = @id FOR SHARE;
-
--- name: LockAccountStatus :one
--- As HoldAccountStatus, one transaction at a time.
 SELECT status FROM accounts WHERE id = @id FOR NO KEY UPDATE;
 
 -- name: ActivateAccount :execrows
@@ -85,3 +81,63 @@ RETURNING *;
 -- No row when it is not being deleted, or was asked for before since.
 UPDATE accounts SET status = 'active', deletion_requested_at = NULL, updated_at = now()
 WHERE id = @id AND status = 'pending_deletion' AND deletion_requested_at > @since;
+
+-- name: RecordLogin :execrows
+-- No row when the Account is not active.
+UPDATE accounts SET last_login_at = now() WHERE id = @id AND status = 'active';
+
+-- name: ListDeletionsDue :many
+-- Also one that a Platform Admin disabled meanwhile: its owner asked first.
+SELECT id FROM accounts
+WHERE status IN ('pending_deletion', 'disabled') AND deletion_requested_at <= @before::timestamptz
+ORDER BY deletion_requested_at LIMIT @batch;
+
+-- name: LockDeletionDue :one
+-- No row when the deletion was cancelled meanwhile. Nobody adds a Membership
+-- to it or cancels until the transaction ends.
+SELECT id FROM accounts
+WHERE id = @id AND status IN ('pending_deletion', 'disabled') AND deletion_requested_at <= @before::timestamptz
+FOR UPDATE;
+
+-- name: PurgeDeletedAccount :execrows
+-- Everything that belongs to the Account goes with it.
+DELETE FROM accounts
+WHERE id = @id AND status IN ('pending_deletion', 'disabled') AND deletion_requested_at <= @before::timestamptz;
+
+-- name: ClearOrphanWarnings :exec
+-- It has a Membership again, or signed in since: the next warning starts over.
+UPDATE accounts a SET orphan_warned_at = NULL
+WHERE a.orphan_warned_at IS NOT NULL
+  AND (a.last_login_at > a.orphan_warned_at OR EXISTS (SELECT 1 FROM memberships m WHERE m.account_id = a.id));
+
+-- name: ListOrphansToWarn :many
+-- Orphaned Accounts (docs/04 F15): no Membership, and no login since before.
+-- A disabled one stays until a Platform Admin decides.
+SELECT a.id FROM accounts a
+WHERE a.status IN ('active', 'pending') AND a.orphan_warned_at IS NULL
+  AND coalesce(a.last_login_at, a.created_at) <= @before::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.account_id = a.id)
+ORDER BY a.id LIMIT @batch;
+
+-- name: MarkOrphanWarned :execrows
+UPDATE accounts a SET orphan_warned_at = @now::timestamptz
+WHERE a.id = @id AND a.status IN ('active', 'pending') AND a.orphan_warned_at IS NULL
+  AND coalesce(a.last_login_at, a.created_at) <= @before::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.account_id = a.id);
+
+-- name: ListOrphansDue :many
+SELECT a.id FROM accounts a
+WHERE a.status IN ('active', 'pending') AND a.orphan_warned_at <= @warned_before::timestamptz
+  AND coalesce(a.last_login_at, a.created_at) <= @before::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.account_id = a.id)
+ORDER BY a.id LIMIT @batch;
+
+-- name: LockAccount :one
+-- Nobody adds a Membership to it or signs in until the transaction ends.
+SELECT id FROM accounts WHERE id = @id FOR UPDATE;
+
+-- name: PurgeOrphanedAccount :execrows
+DELETE FROM accounts a
+WHERE a.id = @id AND a.status IN ('active', 'pending') AND a.orphan_warned_at <= @warned_before::timestamptz
+  AND coalesce(a.last_login_at, a.created_at) <= @before::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.account_id = a.id);

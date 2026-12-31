@@ -226,7 +226,7 @@ func TestDisableDuringLogin(t *testing.T) {
 		return err
 	}
 	if err := e.d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
-		if err := identity.HoldActive(ctx, tx, e.acct.ID); err != nil {
+		if err := identity.RecordLogin(ctx, tx, e.acct.ID); err != nil {
 			return err
 		}
 		err := e.d.Pool.InAccountTx(ctx, func(other pgx.Tx) error {
@@ -245,7 +245,7 @@ func TestDisableDuringLogin(t *testing.T) {
 	if err := e.d.Pool.InAccountTx(ctx, disable); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error { return identity.HoldActive(ctx, tx, e.acct.ID) }); !errors.Is(err, identity.ErrNotActive) {
+	if err := e.d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error { return identity.RecordLogin(ctx, tx, e.acct.ID) }); !errors.Is(err, identity.ErrNotActive) {
 		t.Errorf("disabled account = %v", err)
 	}
 }
