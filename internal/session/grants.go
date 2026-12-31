@@ -179,8 +179,10 @@ type AccessGrant struct {
 
 // GrantIsLive reports whether the Grant of an access token still stands:
 // active, its IAM Session not revoked, and not revoked and renewed since
-// the token was issued. Timeouts are not checked, as in Revoked. tx is
-// account-scoped.
+// the token was issued. tx is account-scoped.
+//
+// Timeouts are not checked: with offline_access, tokens outlive the browser
+// session's idle and absolute limits.
 func GrantIsLive(ctx context.Context, tx pgx.Tx, g AccessGrant) (bool, error) {
 	live, err := dbgen.New(tx).GrantIsLive(ctx, dbgen.GrantIsLiveParams{
 		SessionID: g.SessionID, AccountID: g.AccountID, ClientID: g.ClientID, TenantID: g.TenantID, IssuedAt: ts(g.IssuedAt),

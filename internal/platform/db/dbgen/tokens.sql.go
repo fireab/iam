@@ -177,8 +177,8 @@ type GrantIsLiveParams struct {
 	AccountID uuid.UUID
 }
 
-// Whether an access token's Grant still stands (introspection, account
-// scope): Grant active, IAM Session not revoked, and the token issued
+// Whether an access token's Grant still stands (introspection and
+// userinfo, account scope): Grant active, IAM Session not revoked, and the token issued
 // since the Grant was last renewed after a revocation (iat has whole
 // seconds). No row: there is no such Grant.
 func (q *Queries) GrantIsLive(ctx context.Context, arg GrantIsLiveParams) (bool, error) {

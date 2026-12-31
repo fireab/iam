@@ -370,6 +370,18 @@ func TestIntrospectionFailsClosed(t *testing.T) {
 	if status != 500 || body["error"] != "server_error" || len(body) != 1 {
 		t.Fatalf("grants unreadable = %d %v", status, body)
 	}
+	userinfoFails := func(what string) {
+		t.Helper()
+		status, body, h := e.browser(t).userinfo(t, http.MethodGet, at)
+		if status != 500 || body["error"] != "server_error" || len(body) != 1 || h.Get("Cache-Control") != "no-store" || h.Get("Access-Control-Allow-Origin") != "*" {
+			t.Errorf("userinfo, %s unreadable = %d %v %v", what, status, body, h)
+		}
+	}
+	userinfoFails("grants")
+	if _, err := admin.Exec(context.Background(), `ALTER TABLE grants_gone RENAME TO grants; ALTER TABLE account_identifiers RENAME TO identifiers_gone`); err != nil {
+		t.Fatal(err)
+	}
+	userinfoFails("identifiers")
 }
 
 func (e *env) exec(t *testing.T, sql string, args ...any) {
@@ -381,7 +393,8 @@ func (e *env) exec(t *testing.T, sql string, args ...any) {
 }
 
 // TestIntrospectionFollowsRevocation: whatever ends a token's right to
-// enter the Tenant turns it inactive in the very next answer.
+// enter the Tenant turns it inactive in the very next answer, and userinfo
+// refuses it.
 func TestIntrospectionFollowsRevocation(t *testing.T) {
 	ctx := context.Background()
 	for name, revoke := range map[string]func(t *testing.T, a api, b *browser, tr tokenResponse){
@@ -439,11 +452,34 @@ func TestIntrospectionFollowsRevocation(t *testing.T) {
 			if !a.active(t, tr.AccessToken) {
 				t.Fatal("a fresh token is not active")
 			}
+			if status, body, _ := b.userinfo(t, http.MethodGet, tr.AccessToken); status != http.StatusOK {
+				t.Fatalf("userinfo with a fresh token = %d %v", status, body)
+			}
 			revoke(t, a, b, tr)
 			if a.active(t, tr.AccessToken) {
-				t.Fatal("still active after the revocation")
+				t.Error("still active after the revocation")
+			}
+			status, body, h := b.userinfo(t, http.MethodGet, tr.AccessToken)
+			if status != http.StatusUnauthorized || body["error"] != "invalid_token" || len(body) != 1 || !strings.Contains(h.Get("WWW-Authenticate"), "invalid_token") {
+				t.Errorf("userinfo after the revocation = %d %v", status, body)
 			}
 		})
+	}
+}
+
+// TestAccessOutlivesSessionTimeout: with offline_access a token works on
+// after the browser's IAM Session timed out; only a revocation ends it.
+func TestAccessOutlivesSessionTimeout(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	a := e.newAPI(t, true, false)
+	b := e.browser(t)
+	at := a.signIn(t, b).AccessToken
+	e.exec(t, `UPDATE iam_sessions SET idle_expires_at = now() - interval '1 minute', expires_at = now() - interval '1 minute'`)
+	if !a.active(t, at) {
+		t.Error("introspection: not active")
+	}
+	if status, body, _ := b.userinfo(t, http.MethodGet, at); status != http.StatusOK {
+		t.Errorf("userinfo = %d %v", status, body)
 	}
 }
 
@@ -466,8 +502,14 @@ func TestIntrospectionAfterGrantRenewal(t *testing.T) {
 	if a.active(t, before.AccessToken) {
 		t.Error("the revoked token came back with the renewed Grant")
 	}
+	if status, _, _ := b.userinfo(t, http.MethodGet, before.AccessToken); status != http.StatusUnauthorized {
+		t.Errorf("userinfo with the revoked token = %d", status)
+	}
 	if !a.active(t, after.AccessToken) {
 		t.Error("the new token is not active")
+	}
+	if status, _, _ := b.userinfo(t, http.MethodGet, after.AccessToken); status != http.StatusOK {
+		t.Errorf("userinfo with the new token = %d", status)
 	}
 	// An ordinary renewal of a live Grant cuts nothing off.
 	time.Sleep(1100 * time.Millisecond)

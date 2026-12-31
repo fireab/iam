@@ -534,9 +534,13 @@ paths:
         OpenID Connect Core §5.3. The bearer token must be one of our access
         tokens: `typ: at+jwt` (an ID token is refused), signed by a published
         key, issued by this issuer, not expired, with `aud` containing its
-        own `client_id` (a token only for another API is refused), its IAM
-        Session not revoked (`sid` required), and its Client enabled; `aud`
-        may also name the issuer. 30 s clock leeway; responses are
+        own `client_id` (a token only for another API is refused), with a
+        `sid`, and its Client enabled; `aud` may also name the issuer. What
+        it was issued for must still stand, checked on every call as for
+        introspection: its Grant and IAM Session not revoked, its Account
+        active, and the Account still able to enter the Tenant with the
+        Client (Membership and Tenant active, Client enabled there).
+        Otherwise the answer is 401 `invalid_token`. 30 s clock leeway; responses are
         `Cache-Control: no-store`. Claims follow the token's scopes: `profile` →
         `name`, `given_name`, `family_name`, `locale`, `picture`,
         `updated_at`; `email` → `email`, `email_verified` (the primary email
@@ -545,9 +549,9 @@ paths:
         `tenant_id` is always present: the access token's Tenant (a token
         without one is refused). The claims of the Client's Claim Mapping
         that go to userinfo follow under their own names while their scope
-        is in effect, with the Member's current values; there are none once
-        the Member may not enter the Tenant with the Client. A Third-party
-        Client gets 403 once the Account withdrew its Consent.
+        is in effect, with the Member's current values. A Third-party
+        Client gets 401 once the Account withdrew its Consent, which revokes
+        the Grant, and 403 if the Grant is older than the need for Consent.
       x-status: implemented
       security:
         - bearer: []
@@ -558,6 +562,14 @@ paths:
           $ref: "#/components/responses/InvalidToken"
         "403":
           $ref: "#/components/responses/OAuthError"
+        "500":
+          description: The state could not be read (`server_error`). The token may still be good; try again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: server_error
     post:
       tags: [Session]
       operationId: userinfoPost
@@ -582,6 +594,14 @@ paths:
           $ref: "#/components/responses/InvalidToken"
         "403":
           $ref: "#/components/responses/OAuthError"
+        "500":
+          description: The state could not be read (`server_error`). The token may still be good; try again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthError"
+              example:
+                error: server_error
   /oauth/revoke:
     post:
       tags: [Token]

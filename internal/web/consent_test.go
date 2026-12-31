@@ -327,7 +327,7 @@ func TestWithdrawConsent(t *testing.T) {
 	if _, err := store.WithdrawConsent(context.Background(), key, by); !errors.Is(err, session.ErrNoConsent) {
 		t.Fatalf("second withdrawal = %v", err)
 	}
-	if status, body, _ := b.userinfo(t, http.MethodGet, tr.AccessToken); status != http.StatusForbidden || body["email"] != nil {
+	if status, body, _ := b.userinfo(t, http.MethodGet, tr.AccessToken); status != http.StatusUnauthorized || body["email"] != nil {
 		t.Errorf("userinfo after withdrawal = %d %v", status, body)
 	}
 	if r := b.refresh(t, tr.RefreshToken); r.Error != "invalid_grant" {

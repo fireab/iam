@@ -23,8 +23,8 @@ WHERE grants.status = 'active' OR grants.revoked_reason IN ('revoked_by_client',
 RETURNING *;
 
 -- name: GrantIsLive :one
--- Whether an access token's Grant still stands (introspection, account
--- scope): Grant active, IAM Session not revoked, and the token issued
+-- Whether an access token's Grant still stands (introspection and
+-- userinfo, account scope): Grant active, IAM Session not revoked, and the token issued
 -- since the Grant was last renewed after a revocation (iat has whole
 -- seconds). No row: there is no such Grant.
 SELECT (g.status = 'active' AND s.status <> 'revoked'

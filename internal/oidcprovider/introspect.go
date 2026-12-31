@@ -101,9 +101,8 @@ func (p *Provider) introspectAs(w http.ResponseWriter, r *http.Request, cr clien
 
 // introspectToken reports on an access token for the calling Client. It is
 // active while it is one of our unexpired access tokens with the caller in
-// its aud, its Client is enabled, its Grant and IAM Session stand
-// (session.GrantIsLive), and its Account is active and may still enter the
-// Tenant with the Client (Membership and Tenant active, Client enabled there).
+// its aud, its Client is enabled, and what it stands for still does
+// (accessStands).
 //
 // The state is read from PostgreSQL every time and never cached: several
 // revocations run in their caller's transaction, so a cached "active"
@@ -144,28 +143,10 @@ func (s *Storage) introspectToken(ctx context.Context, raw, issuer string, calle
 	var now effectiveAccess
 	err = s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		var err error
-		live, err = session.GrantIsLive(ctx, tx, session.AccessGrant{
+		live, err = accessStands(ctx, tx, issuedTo, session.AccessGrant{
 			SessionID: sid, AccountID: accountID, ClientID: issuedTo.ID, TenantID: tenantID, IssuedAt: c.IssuedAt.Time(),
 		})
 		if err != nil || !live {
-			return err
-		}
-		// Disabling an Account ends its sessions; its status counts on its
-		// own too, as at userinfo.
-		acc, err := identity.GetAccount(ctx, tx, accountID)
-		if err != nil {
-			return err // the Grant references it, so it exists
-		}
-		if acc.Status != identity.StatusActive {
-			live = false
-			return nil
-		}
-		_, err = findEligible(ctx, tx, accountID, issuedTo.ID, tenantID, issuedTo.OwnerTenantID)
-		if errors.Is(err, errNotEligible) {
-			live = false
-			return nil
-		}
-		if err != nil {
 			return err
 		}
 		now, err = resolveAccess(ctx, tx, tenantID, accountID, caller.ID, strings.Fields(c.Scope))
@@ -183,6 +164,31 @@ func (s *Storage) introspectToken(ctx context.Context, raw, issuer string, calle
 		out.Roles, out.Permissions = &authority.Roles, &authority.Permissions
 	}
 	return out, nil
+}
+
+// accessStands reports whether what an access token of client c was issued
+// for still stands: its Grant and IAM Session (session.GrantIsLive), its
+// Account is active, and may still enter the Tenant with the Client
+// (Membership and Tenant active, Client enabled there). Introspection and
+// userinfo ask it on every call. tx is account-scoped.
+func accessStands(ctx context.Context, tx pgx.Tx, c clients.Client, g session.AccessGrant) (bool, error) {
+	live, err := session.GrantIsLive(ctx, tx, g)
+	if err != nil || !live {
+		return false, err
+	}
+	// Disabling an Account ends its sessions; its status counts on its own too.
+	acc, err := identity.GetAccount(ctx, tx, g.AccountID)
+	if err != nil {
+		return false, err // the Grant references it, so it exists
+	}
+	if acc.Status != identity.StatusActive {
+		return false, nil
+	}
+	_, err = findEligible(ctx, tx, g.AccountID, c.ID, g.TenantID, c.OwnerTenantID)
+	if errors.Is(err, errNotEligible) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // clientCredentials reads a form POST's client authentication: the Basic
