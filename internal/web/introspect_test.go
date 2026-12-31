@@ -370,9 +370,18 @@ func TestIntrospectionFailsClosed(t *testing.T) {
 	if status != 500 || body["error"] != "server_error" || len(body) != 1 {
 		t.Fatalf("grants unreadable = %d %v", status, body)
 	}
-	if status, body, _ := e.browser(t).userinfo(t, http.MethodGet, at); status != 500 || body["error"] != "server_error" || len(body) != 1 {
-		t.Fatalf("userinfo, grants unreadable = %d %v", status, body)
+	userinfoFails := func(what string) {
+		t.Helper()
+		status, body, h := e.browser(t).userinfo(t, http.MethodGet, at)
+		if status != 500 || body["error"] != "server_error" || len(body) != 1 || h.Get("Cache-Control") != "no-store" || h.Get("Access-Control-Allow-Origin") != "*" {
+			t.Errorf("userinfo, %s unreadable = %d %v %v", what, status, body, h)
+		}
 	}
+	userinfoFails("grants")
+	if _, err := admin.Exec(context.Background(), `ALTER TABLE grants_gone RENAME TO grants; ALTER TABLE account_identifiers RENAME TO identifiers_gone`); err != nil {
+		t.Fatal(err)
+	}
+	userinfoFails("identifiers")
 }
 
 func (e *env) exec(t *testing.T, sql string, args ...any) {
@@ -458,6 +467,22 @@ func TestIntrospectionFollowsRevocation(t *testing.T) {
 	}
 }
 
+// TestAccessOutlivesSessionTimeout: with offline_access a token works on
+// after the browser's IAM Session timed out; only a revocation ends it.
+func TestAccessOutlivesSessionTimeout(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	a := e.newAPI(t, true, false)
+	b := e.browser(t)
+	at := a.signIn(t, b).AccessToken
+	e.exec(t, `UPDATE iam_sessions SET idle_expires_at = now() - interval '1 minute', expires_at = now() - interval '1 minute'`)
+	if !a.active(t, at) {
+		t.Error("introspection: not active")
+	}
+	if status, body, _ := b.userinfo(t, http.MethodGet, at); status != http.StatusOK {
+		t.Errorf("userinfo = %d %v", status, body)
+	}
+}
+
 // TestIntrospectionAfterGrantRenewal: signing in again renews the revoked
 // Grant's row, which must not bring back the tokens cut off before.
 func TestIntrospectionAfterGrantRenewal(t *testing.T) {
@@ -482,6 +507,9 @@ func TestIntrospectionAfterGrantRenewal(t *testing.T) {
 	}
 	if !a.active(t, after.AccessToken) {
 		t.Error("the new token is not active")
+	}
+	if status, _, _ := b.userinfo(t, http.MethodGet, after.AccessToken); status != http.StatusOK {
+		t.Errorf("userinfo with the new token = %d", status)
 	}
 	// An ordinary renewal of a live Grant cuts nothing off.
 	time.Sleep(1100 * time.Millisecond)

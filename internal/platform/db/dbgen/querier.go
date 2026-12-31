@@ -181,8 +181,8 @@ type Querier interface {
 	GetTenantRevocation(ctx context.Context, arg GetTenantRevocationParams) (pgtype.Timestamptz, error)
 	GetWebhookDelivery(ctx context.Context, arg GetWebhookDeliveryParams) (GetWebhookDeliveryRow, error)
 	GetWebhookEndpoint(ctx context.Context, arg GetWebhookEndpointParams) (WebhookEndpoint, error)
-	// Whether an access token's Grant still stands (introspection, account
-	// scope): Grant active, IAM Session not revoked, and the token issued
+	// Whether an access token's Grant still stands (introspection and
+	// userinfo, account scope): Grant active, IAM Session not revoked, and the token issued
 	// since the Grant was last renewed after a revocation (iat has whole
 	// seconds). No row: there is no such Grant.
 	GrantIsLive(ctx context.Context, arg GrantIsLiveParams) (bool, error)

@@ -25,6 +25,7 @@ var offline = url.Values{"scope": {"openid email offline_access"}}
 type signedIn struct {
 	b   *browser
 	rt  map[string]string // Tenant slug -> refresh token
+	at  map[string]string // Tenant slug -> access token
 	sid uuid.UUID
 }
 
@@ -32,11 +33,11 @@ type signedIn struct {
 // refresh tokens.
 func (se stepUpEnv) signIn(t *testing.T, tenants ...string) signedIn {
 	t.Helper()
-	s := signedIn{b: se.browser(t), rt: map[string]string{}}
+	s := signedIn{b: se.browser(t), rt: map[string]string{}, at: map[string]string{}}
 	for _, slug := range tenants {
 		_, loc := se.enter(t, s.b, slug, offline)
 		tr := se.tokensAt(t, s.b, loc)
-		s.rt[slug] = tr.RefreshToken
+		s.rt[slug], s.at[slug] = tr.RefreshToken, tr.AccessToken
 		_, at := se.verify(t, tr.AccessToken)
 		s.sid = uuid.MustParse(at["sid"].(string))
 	}
@@ -95,6 +96,11 @@ func TestTenantRevocation(t *testing.T) {
 	n, err := se.revokeIn(se.login.ID, se.acct.ID, system)
 	if err != nil || n != 1 {
 		t.Fatalf("RevokeInTenant = %d, %v; want 1 Grant", n, err)
+	}
+	for slug, want := range map[string]int{"login": http.StatusUnauthorized, "beta": http.StatusOK} {
+		if status, _, _ := a.b.userinfo(t, http.MethodGet, a.at[slug]); status != want {
+			t.Errorf("userinfo in %s = %d, want %d", slug, status, want)
+		}
 	}
 	if a.refreshes(t, "login") {
 		t.Fatal("the revoked Tenant's refresh token still works")
