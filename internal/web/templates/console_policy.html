@@ -3,7 +3,7 @@
 <p>{{.M "console.policy.client_intro"}}</p>{{else}}<p>{{.M "console.policy.intro"}}</p>{{end}}
 {{if .Data.Updated}}<p class="hint">{{.M "console.policy.updated"}} {{.Data.Updated}}</p>{{end}}
 {{if .Locked}}{{template "locked" .}}{{end}}
-<form method="post" action="{{.Here}}">{{template "form" args . "policy"}}{{template "etag" .Data.Etag}}
+<form method="post" action="{{.Here}}">{{template "form" args . "policy"}}{{template "etag" (.Val "policy" "etag" .Data.Etag)}}
 {{if .Locked}}<fieldset disabled>{{end}}
 {{range .Data.Groups}}<fieldset><legend>{{$.M (print "console.policy.group." .Name)}}</legend>
 {{range .Fields}}{{$f := .}}{{$label := $.M (print "console.policy." .Path)}}

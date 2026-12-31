@@ -51,5 +51,6 @@
   {{range $d.Scopes}}<label class="check"><input type="checkbox" name="api_scopes" value="{{.}}"{{if $c}}{{if $p.Has $form "api_scopes" . ($p.In $c.APIScopes .)}} checked{{end}}{{else if $p.Has $form "api_scopes" . false}} checked{{end}}> <code>{{.}}</code></label>
   {{end}}</fieldset>
   <fieldset><legend>{{$p.M "console.client.methods"}}</legend>
+  <label class="check"><input type="checkbox" name="all_methods" value="1"{{if $c}}{{if $p.Has $form "all_methods" "1" $c.AllMethods}} checked{{end}}{{else if $p.Has $form "all_methods" "1" true}} checked{{end}}> {{$p.M "console.client.all_methods"}}</label>
   {{range $d.Methods}}<label class="check"><input type="checkbox" name="methods" value="{{.}}"{{if $c}}{{if $p.Has $form "methods" . ($p.In $c.Onboarding .)}} checked{{end}}{{else if $p.Has $form "methods" . false}} checked{{end}}> {{$p.M (print "console.policy.option." .)}}</label>
-  {{end}}<p class="hint">{{$p.M "console.client.methods_hint"}}</p></fieldset>{{end}}
+  {{end}}</fieldset>{{end}}

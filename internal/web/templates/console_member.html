@@ -19,7 +19,7 @@
 </section>
 {{if and .Data.Fields (not .Data.Pending)}}<section>
 <h2>{{.M "console.nav.attributes"}}</h2>
-<form method="post" action="{{$url}}/attributes">{{template "form" args . "attributes"}}{{template "etag" .Data.Etag}}
+<form method="post" action="{{$url}}/attributes">{{template "form" args . "attributes"}}{{template "etag" (.Val "attributes" "etag" .Data.Etag)}}
 {{range .Data.Fields}}{{template "attribute" args $ "attributes" .}}{{end}}
   <button type="submit">{{.M "account.save"}}</button>
 </form>
@@ -39,12 +39,12 @@
 <section>
 <h2>{{if .Data.Suspended}}{{.M "console.member.reactivate"}}{{else}}{{.M "console.member.suspend"}}{{end}}</h2>
 <p>{{if .Data.Suspended}}{{.M "console.member.reactivate_body"}}{{else}}{{.M "console.member.suspend_body"}}{{end}}</p>
-<form method="post" action="{{$url}}/status">{{template "csrf" .}}{{template "etag" .Data.Etag}}
-  <button type="submit" name="status" {{if .Data.Suspended}}value="active">{{.M "console.member.reactivate"}}{{else}}value="suspended" class="danger">{{.M "console.member.suspend"}}{{end}}</button></form>
+{{if and .Locked .Data.TenantAdmin}}{{template "locked" .}}{{else}}<form method="post" action="{{$url}}/status">{{template "csrf" .}}{{template "etag" .Data.Etag}}
+  <button type="submit" name="status" {{if .Data.Suspended}}value="active">{{.M "console.member.reactivate"}}{{else}}value="suspended" class="danger">{{.M "console.member.suspend"}}{{end}}</button></form>{{end}}
 </section>{{end}}{{end}}
 {{if not .Data.Own}}<section>
 <details><summary>{{.M "console.member.remove"}}</summary>
 <p>{{.M "console.member.remove_body"}}</p>
-<form method="post" action="{{$url}}/remove">{{template "csrf" .}}<button type="submit" class="danger">{{.M "console.member.remove"}}</button></form></details>
+{{if and .Locked .Data.TenantAdmin}}{{template "locked" .}}{{else}}<form method="post" action="{{$url}}/remove">{{template "csrf" .}}<button type="submit" class="danger">{{.M "console.member.remove"}}</button></form>{{end}}</details>
 </section>{{end}}
 {{end}}

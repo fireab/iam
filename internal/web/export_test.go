@@ -45,6 +45,10 @@ func MissingTenantConsoleTexts() []string {
 	add("error.", "not_found", "validation_failed", "invalid_request", "precondition_failed", "own_membership", "already_member", "onboarding_method_not_allowed",
 		"password_refused", "role_not_assignable", "resend_limit_reached", "invalid_state", "already_exists", "in_use", "not_owner", "claim_reserved", "policy_invalid",
 		"policy_looser", "policy_conflict", "url_not_allowed", "limit_reached", "keys")
+	for _, d := range faultDetails {
+		add("detail.", d.name)
+	}
+	add("detail.", "client")
 	for _, g := range policyGroups {
 		add("policy.group.", g.Name)
 		for _, s := range g.Settings {

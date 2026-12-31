@@ -520,6 +520,8 @@ type Querier interface {
 	RevokeGrant(ctx context.Context, arg RevokeGrantParams) error
 	RevokeGrantRefreshTokens(ctx context.Context, grantID uuid.UUID) (int64, error)
 	RevokeGrantsRefreshTokens(ctx context.Context, grantIds []uuid.UUID) (int64, error)
+	// The Member's sessions must authenticate again to enter the Tenant console.
+	RevokeMemberSessions(ctx context.Context, arg RevokeMemberSessionsParams) error
 	// Ends an IAM Session (here: refresh token reuse, docs/04 F5).
 	RevokeSession(ctx context.Context, arg RevokeSessionParams) error
 	// Every active Grant of the IAM Sessions, in all their Tenants (account
@@ -556,8 +558,6 @@ type Querier interface {
 	// primary authentication's and stays. A use: the idle window starts over.
 	SetSessionFactors(ctx context.Context, arg SetSessionFactorsParams) (IamSession, error)
 	SetTenantAdmin(ctx context.Context, arg SetTenantAdminParams) error
-	// The Member's sessions must authenticate again to enter the Tenant console.
-	SignOutMember(ctx context.Context, arg SignOutMemberParams) error
 	// No row when the Tenant is not active.
 	SuspendTenant(ctx context.Context, arg SuspendTenantParams) (Tenant, error)
 	TouchGrant(ctx context.Context, id uuid.UUID) error

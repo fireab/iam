@@ -5,7 +5,7 @@
 {{range .Data.Roles}}{{$form := print "role-" .Id}}{{$role := .}}{{$text := ""}}{{with .Description}}{{$text = .}}{{end}}  <li>
     <span class="device">{{.Name}}</span><span class="device-meta">{{$text}}{{if and $text .Permissions}} · {{end}}{{$.Words .Permissions}}</span>
     {{if $edit}}<details><summary>{{$.M "platform.client.edit"}}</summary>
-    <form method="post" action="{{$url}}/roles/{{.Id}}">{{template "form" args $ $form}}{{template "etag" .Etag}}
+    <form method="post" action="{{$url}}/roles/{{.Id}}">{{template "form" args $ $form}}{{template "etag" ($.Val $form "etag" .Etag)}}
       <label for="{{$form}}-d">{{$.M "console.description"}}</label><input id="{{$form}}-d" name="description" type="text" value="{{$.Val $form "description" $text}}">
       {{if $.Data.Permissions}}<fieldset><legend>{{$.M "console.permissions"}}</legend>{{range $.Data.Permissions}}<label class="check"><input type="checkbox" name="permissions" value="{{.Name}}"{{if $.Has $form "permissions" .Name ($.In $role.Permissions .Name)}} checked{{end}}> {{.Name}}</label>{{end}}</fieldset>{{end}}
       <button type="submit">{{$.M "account.save"}}</button></form>
@@ -29,7 +29,7 @@
 {{range .Data.Permissions}}{{$form := print "permission-" .Id}}{{$text := ""}}{{with .Description}}{{$text = .}}{{end}}  <li>
     <span class="device">{{.Name}}</span><span class="device-meta">{{$text}}</span>
     {{if $edit}}<details><summary>{{$.M "platform.client.edit"}}</summary>
-    <form method="post" action="{{$url}}/permissions/{{.Id}}">{{template "form" args $ $form}}{{template "etag" .Etag}}
+    <form method="post" action="{{$url}}/permissions/{{.Id}}">{{template "form" args $ $form}}{{template "etag" ($.Val $form "etag" .Etag)}}
       <label for="{{$form}}-d">{{$.M "console.description"}}</label><input id="{{$form}}-d" name="description" type="text" value="{{$.Val $form "description" $text}}">
       <button type="submit">{{$.M "account.save"}}</button></form>
     <form method="post" action="{{$url}}/permissions/{{.Id}}/delete">{{template "csrf" $}}<button type="submit" class="danger" aria-label="{{$.M "console.delete"}} {{.Name}}">{{$.M "console.delete"}}</button></form></details>{{end}}

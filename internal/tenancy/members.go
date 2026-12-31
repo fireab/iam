@@ -228,16 +228,16 @@ func RevokeMemberGrants(ctx context.Context, tx pgx.Tx, tenantID, membershipID u
 	if err != nil || m.Status == MembershipPending {
 		return 0, err
 	}
-	if err := signOut(ctx, tx, m); err != nil {
+	if err := revokeSessions(ctx, tx, m); err != nil {
 		return 0, err
 	}
 	return session.RevokeInTenant(ctx, tx, tenantID, m.AccountID, by)
 }
 
-// signOut ends the Member's sessions in the Tenant console.
-func signOut(ctx context.Context, tx pgx.Tx, m Membership) error {
-	if err := dbgen.New(tx).SignOutMember(ctx, dbgen.SignOutMemberParams{ID: m.ID, TenantID: m.TenantID}); err != nil {
-		return fmt.Errorf("tenancy: sign out member: %w", err)
+// revokeSessions ends the Member's sessions in the Tenant console.
+func revokeSessions(ctx context.Context, tx pgx.Tx, m Membership) error {
+	if err := dbgen.New(tx).RevokeMemberSessions(ctx, dbgen.RevokeMemberSessionsParams{ID: m.ID, TenantID: m.TenantID}); err != nil {
+		return fmt.Errorf("tenancy: revoke member sessions: %w", err)
 	}
 	return nil
 }

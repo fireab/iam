@@ -37,7 +37,7 @@ func (p *Provider) EnterConsole(ctx context.Context, sess session.Session, tenan
 	}); err != nil {
 		return stepup.Step{}, false, err
 	}
-	in.RevokedInTenant = m.SignedOutAt
+	in.RevokedInTenant = m.SessionsRevokedAt
 	if err := p.accountInput(ctx, &in, sess.AccountID, sess); err != nil {
 		return stepup.Step{}, false, err
 	}
@@ -45,10 +45,14 @@ func (p *Provider) EnterConsole(ctx context.Context, sess session.Session, tenan
 	// only the password must not run the Tenant (as in the account portal).
 	in.MFAPending = true
 	step, need := stepup.Evaluate(in)
-	if need || time.Since(sess.LastSeen) < consoleTouch {
+	idle, absolute := pol.Session.Lifetimes()
+	touch := consoleTouch
+	if idle > 0 { // a short timeout must not run out while the console is used
+		touch = min(touch, idle/4)
+	}
+	if need || time.Since(sess.LastSeen) < touch {
 		return step, need, nil
 	}
-	idle, absolute := pol.Session.Lifetimes()
 	_, err = p.storage.sessions.Touch(ctx, sess.ID, session.Timeouts{Idle: idle, Absolute: absolute})
 	return step, false, err
 }

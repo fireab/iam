@@ -30,9 +30,20 @@ func WithBody(ctx context.Context, raw []byte) context.Context {
 	return context.WithValue(ctx, bodyKey{}, raw)
 }
 
-// is reports whether the caller is the person behind m.
-func (c Caller) is(m tenancy.Member) bool {
-	return c.Actor.Type == audit.ActorAccount && *c.Actor.ID == m.AccountID
+// mayEnd refuses a Tenant Admin who suspends or removes themselves, or is not
+// one any more. A Service Client may end every Membership.
+func (c Caller) mayEnd(ctx context.Context, tx pgx.Tx, m tenancy.Member) error {
+	if c.Actor.Type != audit.ActorAccount {
+		return nil
+	}
+	if *c.Actor.ID == m.AccountID {
+		return errOwnMembership
+	}
+	err := tenancy.HoldTenantAdmin(ctx, tx, c.TenantID, c.Actor)
+	if errors.Is(err, tenancy.ErrNotTenantAdmin) {
+		return ErrNotFound
+	}
+	return err
 }
 
 // errOwnMembership keeps a Tenant Admin from locking themselves out. As only

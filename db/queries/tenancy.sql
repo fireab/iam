@@ -218,6 +218,6 @@ SELECT account_id FROM memberships WHERE tenant_id = @tenant_id AND tenant_admin
 -- name: SetTenantAdmin :exec
 UPDATE memberships SET tenant_admin = @tenant_admin, version = version + 1, updated_at = now() WHERE id = @id AND tenant_id = @tenant_id;
 
--- name: SignOutMember :exec
+-- name: RevokeMemberSessions :exec
 -- The Member's sessions must authenticate again to enter the Tenant console.
-UPDATE memberships SET signed_out_at = now() WHERE id = @id AND tenant_id = @tenant_id;
+UPDATE memberships SET sessions_revoked_at = now() WHERE id = @id AND tenant_id = @tenant_id;

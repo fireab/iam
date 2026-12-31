@@ -10,7 +10,7 @@
 {{if .Locked}}{{template "locked" .}}{{else}}
 <section>
 <h2>{{.M "platform.client.edit"}}</h2>
-<form method="post" action="{{$url}}">{{template "form" args . "edit"}}{{template "etag" .Data.Etag}}
+<form method="post" action="{{$url}}">{{template "form" args . "edit"}}{{template "etag" (.Val "edit" "etag" .Data.Etag)}}
   <label for="name">{{.M "platform.name"}}</label>
   <input id="name" name="name" type="text" value="{{.Val "edit" "name" .Data.Name}}" required>
   {{if .Data.IsService}}{{template "service_fields" args . "edit" .Data}}{{else}}{{template "app_fields" args . "edit" .Data}}{{end}}
@@ -21,13 +21,13 @@
 {{if .Data.TakesSecret}}<section>
 <h2>{{.M "console.secret.new"}}</h2>
 <p>{{.M "console.client.secret_body"}}</p>
-<form method="post" action="{{$url}}/secret">{{template "csrf" .}}<button type="submit" class="danger">{{.M "console.client.secret_reset"}}</button></form>
+<form method="post" action="{{$url}}/secret">{{template "csrf" .}}{{template "etag" .Data.Etag}}<button type="submit" class="danger">{{.M "console.client.secret_reset"}}</button></form>
 </section>{{end}}
 {{if .Data.TakesKeys}}<section>
 <h2>{{.M "console.client.public_keys"}}</h2>
 {{if .Data.Keys}}<ul class="devices">{{range .Data.Keys}}<li><span class="device"><code>{{.Kid}}</code> · {{.Alg}}</span>
   <form method="post" action="{{$url}}/keys/remove">{{template "csrf" $}}{{template "etag" $.Data.Etag}}<input type="hidden" name="kid" value="{{.Kid}}"><button type="submit" class="danger" aria-label="{{$.M "console.remove"}} {{.Kid}}">{{$.M "console.remove"}}</button></form></li>{{end}}</ul>{{end}}
-<form method="post" action="{{$url}}/keys">{{template "form" args . "keys"}}{{template "etag" .Data.Etag}}
+<form method="post" action="{{$url}}/keys">{{template "form" args . "keys"}}{{template "etag" (.Val "keys" "etag" .Data.Etag)}}
   <label for="keys">{{.M "console.client.keys"}}</label>
   <textarea id="keys" name="keys" rows="3" spellcheck="false">{{.Val "keys" "keys" ""}}</textarea>
   <button type="submit">{{.M "console.client.key_add"}}</button>

@@ -43,10 +43,14 @@ var etagRe = regexp.MustCompile(`name="etag" value="([^"]+)"`)
 // etag is the first ETag on a page.
 func (b *browser) etag(t *testing.T, path string) string {
 	t.Helper()
-	page := b.do(t, "GET", tenantHome+path, nil, nil)
+	return b.etagOf(t, b.do(t, "GET", tenantHome+path, nil, nil))
+}
+
+func (b *browser) etagOf(t *testing.T, page response) string {
+	t.Helper()
 	m := etagRe.FindStringSubmatch(page.body)
 	if m == nil {
-		t.Fatalf("%s = %d without an ETag\n%s", path, page.status, page.body)
+		t.Fatalf("%d without an ETag\n%s", page.status, page.body)
 	}
 	return strings.NewReplacer("&#34;", `"`, "&quot;", `"`).Replace(m[1])
 }
@@ -137,6 +141,10 @@ func TestTenantConsoleMembers(t *testing.T) {
 	b.goes(t, b.change(t, "/clients/"+client+"/roles", "name", "driver"), tenantHome+"/clients/"+client+"/roles?done=saved", "driver")
 	role := e.one(t, "rol_", "roles", "name = 'driver'")
 	b.goes(t, b.change(t, "/attributes", "key", "region", "type", "enum", "enum_values", "Oromia\r\nAddis Ababa"), tenantHome+"/attributes?done=saved", "Addis Ababa")
+	b.change(t, "/attributes/"+e.one(t, "atr_", "tenant_attribute_defs", "key = 'region'"), "etag", b.etag(t, "/attributes"), "enum_values", "").refused(t, "choose at least one")
+	if r := b.change(t, "/attributes", "key", "x\x00", "type", "string"); r.status != http.StatusBadRequest {
+		t.Errorf("a NUL character = %d", r.status)
+	}
 	b.goes(t, b.change(t, "/attributes", "key", "age", "type", "number"), tenantHome+"/attributes?done=saved", "age")
 
 	b.goes(t, b.change(t, page+"/roles", "role", role), at+"?done=member_updated", "driver")
@@ -164,7 +172,7 @@ func TestTenantConsoleMembers(t *testing.T) {
 
 	// The Tenant Admin marker.
 	e.notices(t)
-	b.goes(t, b.change(t, page+"/admin", "etag", b.etag(t, page), "admin", "yes"), at+"?done=admin_granted", "Take the Tenant Admin role away")
+	b.goes(t, b.change(t, page+"/admin", "etag", b.etag(t, page), "admin", "yes"), at+"?done=admin_granted", "Remove as Tenant Admin")
 	if got := e.notices(t); !slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "abebe@example.com: ") }) {
 		t.Errorf("notices = %v", got)
 	}
@@ -251,10 +259,11 @@ func TestTenantConsoleClients(t *testing.T) {
 	r := b.change(t, "/clients", "name", "Shop", "type", "confidential", "auth_method", "client_secret_basic", "redirect_uris", "https://shop.example.com/cb\r\nhttps://shop.example.com/cb2", "scopes", "openid email")
 	shop := "/clients/" + id("Shop")
 	first := b.secret(t, r, "/clients", shop)
-	r = b.change(t, shop+"/secret")
+	r = b.change(t, shop+"/secret", "etag", b.etag(t, shop))
 	if again := b.secret(t, r, shop); again == first {
 		t.Error("the secret did not change")
 	}
+	b.change(t, shop+"/secret", "etag", `"1"`).refused(t, "Somebody changed it")
 	b.goes(t, b.change(t, shop, "etag", b.etag(t, shop), "name", "Shop 2", "enabled", "1", "redirect_uris", "https://shop.example.com/cb", "scopes", "openid"), tenantHome+shop+"?done=client_updated", "Shop 2")
 
 	// A Service Client with a key pair the console makes.
@@ -268,6 +277,21 @@ func TestTenantConsoleClients(t *testing.T) {
 		t.Errorf("stored keys = %s", stored)
 	}
 	b.change(t, sync+"/keys", "etag", b.etag(t, sync), "form", "keys", "keys", `{"keys":[{"kty":"EC","d":"secret"}]}`).refused(t, "Never enter a private key")
+	if r := b.change(t, sync+"/keys", "etag", b.etag(t, sync), "form", "keys", "keys", `{"keys":[{"kty":"EC","d":"givenaway"}]}`); strings.Contains(r.body, "givenaway") {
+		t.Error("the refused private key is shown again")
+	}
+	// No Onboarding Method is not every one.
+	methods := func() string {
+		return e.query(t, `SELECT coalesce(array_to_string(onboarding_methods, ','), 'all') FROM service_client_settings s JOIN clients c ON c.id = s.client_id WHERE c.name = 'Sync'`)
+	}
+	b.goes(t, b.change(t, sync, "etag", b.etag(t, sync), "name", "Sync", "enabled", "1", "api_scopes", "users:read"), tenantHome+sync+"?done=client_updated", "")
+	if got := methods(); got != "" {
+		t.Errorf("methods = %q, want none", got)
+	}
+	b.goes(t, b.change(t, sync, "etag", b.etag(t, sync), "name", "Sync", "enabled", "1", "api_scopes", "users:read", "all_methods", "1"), tenantHome+sync+"?done=client_updated", "")
+	if got := methods(); got != "all" {
+		t.Errorf("methods = %q, want all", got)
+	}
 	b.secret(t, b.change(t, sync+"/keys", "etag", b.etag(t, sync)))
 	b.goes(t, b.change(t, sync+"/keys/remove", "etag", b.etag(t, sync), "kid", key["kid"]), tenantHome+sync+"?done=client_updated", "")
 	if stored := e.query(t, `SELECT string_agg(to_jsonb(j)::text, ' ') FROM client_jwks j JOIN clients c ON c.id = j.client_id WHERE c.name = 'Sync'`); strings.Contains(stored, key["kid"]) || strings.Count(stored, `"crv"`) != 1 {
@@ -291,7 +315,7 @@ func TestTenantConsoleClients(t *testing.T) {
 	b.goes(t, b.change(t, claims+"/remove", "etag", b.etag(t, claims), "claim", "tier"), tenantHome+claims+"?done=saved", "short_name")
 
 	b.goes(t, b.change(t, shop+"/delete"), tenantHome+"/clients?done=client_deleted", "Sync")
-	for action, want := range map[string]int{"client.created": 2, "client.secret_reset": 1, "client.updated": 3, "client.deleted": 1, "role.defined": 1, "role.updated": 1,
+	for action, want := range map[string]int{"client.created": 2, "client.secret_reset": 1, "client.updated": 4, "client.deleted": 1, "role.defined": 1, "role.updated": 1,
 		"role.deleted": 1, "permission.declared": 1, "permission.deleted": 1, "claim_mapping.set": 2, "claim_mapping.removed": 1} {
 		if n := e.did(t, action); n != want {
 			t.Errorf("%s: %d events, want %d", action, n, want)
@@ -340,6 +364,17 @@ func TestTenantConsolePolicy(t *testing.T) {
 	b.goes(t, b.change(t, "/policy", "etag", b.etag(t, "/policy"), "password.min_length", "12", "session.idle_timeout", "30m", "onboarding.allowed_methods", "email_link", "onboarding.default_method", "email_link"), at, `value="30m"`)
 	if r := b.do(t, "GET", tenantHome+"/invitations", nil, nil); strings.Contains(r.body, `value="sms_code"`) || !strings.Contains(r.body, `value="email_link"`) {
 		t.Error("the invitation form does not follow the Policy")
+	}
+	// Two at once: the later form shows what the earlier one saved, not what was
+	// typed, and a form refused for another reason keeps its version.
+	stale := b.etag(t, "/policy")
+	b.goes(t, b.change(t, "/policy", "etag", stale, "password.min_length", "13"), at, `value="13"`)
+	now := b.etag(t, "/policy")
+	if r := b.change(t, "/policy", "form", "policy", "etag", now, "password.min_length", "4"); !strings.Contains(r.body, `value="4"`) || !strings.Contains(r.body, "must be between 8 and 128.") || b.etagOf(t, r) != now {
+		t.Errorf("a refused form = %d\n%s", r.status, r.body)
+	}
+	if r := b.change(t, "/policy", "form", "policy", "etag", stale, "password.min_length", "11"); !strings.Contains(r.body, `value="13"`) || strings.Contains(r.body, `value="11"`) || b.etagOf(t, r) == stale {
+		t.Errorf("an old form = %d\n%s", r.status, r.body)
 	}
 	b.goes(t, b.change(t, "/policy", "etag", b.etag(t, "/policy"), "password.min_length", "12"), at, "")
 	if got := e.query(t, `SELECT policy::text FROM tenant_policies WHERE tenant_id = $1`, e.tenantID); !strings.Contains(got, `"min_length": 12`) || strings.Contains(got, "idle_timeout") || strings.Contains(got, "onboarding") {
@@ -463,6 +498,14 @@ func TestTenantConsoleConfirm(t *testing.T) {
 		t.Errorf("policy without a recent sign-in = %d", r.status)
 	}
 	confirm := "/account/confirm?next=" + url.QueryEscape(tenantHome+"/policy")
+	// Ending a Tenant Admin's Membership needs one too, another Member's not.
+	abebe := e.newAccount(t, "abebe@example.com")
+	member := "/members/" + e.memberID(t, e.tenantID, abebe)
+	b.goes(t, b.change(t, member+"/status", "etag", b.etag(t, member), "status", "suspended"), tenantHome+member+"?done=member_updated", "")
+	e.exec(t, `UPDATE memberships SET tenant_admin = true WHERE account_id = $1 AND tenant_id = $2`, abebe, e.tenantID)
+	for _, form := range []string{"/status", "/remove"} {
+		b.goes(t, b.change(t, member+form, "etag", `"2"`, "status", "active"), "/account/confirm?next="+url.QueryEscape(tenantHome+member), "")
+	}
 	b.goes(t, b.change(t, "/policy", "password.min_length", "12"), confirm, "")
 	b.goes(t, b.form(t, "/account/confirm/password", url.Values{"next": {tenantHome + "/policy"}, "password": {userPassword}}), confirm, "")
 	b.goes(t, b.do(t, "GET", confirm, nil, nil), tenantHome+"/policy?done=confirmed", "Confirmed.")

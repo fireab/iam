@@ -3,11 +3,13 @@ package web
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nicksnyder/go-i18n/v2/i18n"
 	"github.com/oapi-codegen/nullable"
@@ -71,6 +73,9 @@ func (v tenantConsoleView) url(parts ...string) string {
 type tenantFault struct {
 	Text   string
 	Fields []string
+	// Changed: somebody else changed the thing meanwhile. The page shows it as
+	// it is now, not what was typed: saving that again would undo their change.
+	Changed bool
 }
 
 // tenantShow shows a page, with what went wrong with a form on it.
@@ -127,6 +132,7 @@ func (l *Login) tenantConsoleRoutes(mux *http.ServeMux) {
 			}
 		})
 	}
+	// Status and remove ask for one too if the Member is a Tenant Admin.
 	form("/members/{id}/status", false, l.showMember, l.memberStatus)
 	form("/members/{id}/attributes", false, l.showMember, l.memberAttributes)
 	form("/members/{id}/roles", false, l.showMember, l.memberRoleAssign)
@@ -262,12 +268,21 @@ func (l *Login) tenantConsole(w http.ResponseWriter, r *http.Request) (tenantCon
 	return v, true
 }
 
+// badText reports what PostgreSQL cannot store, which a browser does not send.
+func badText(s string) bool { return strings.ContainsRune(s, 0) || !utf8.ValidString(s) }
+
 // postedTenantConsole is tenantConsole for a form.
 func (l *Login) postedTenantConsole(w http.ResponseWriter, r *http.Request) (tenantConsoleView, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := r.ParseForm(); err != nil {
 		l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "login.error.forbidden")
 		return tenantConsoleView{}, false
+	}
+	for _, values := range r.PostForm {
+		if slices.ContainsFunc(values, badText) {
+			l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "console.error.invalid_request")
+			return tenantConsoleView{}, false
+		}
 	}
 	v, ok := l.tenantConsole(w, r)
 	return v, ok && l.checkedForm(w, r, apiCSRF(v.c.SessionID))
@@ -408,8 +423,9 @@ func (p tenantConsolePage) Words(list []string) string { return strings.Join(lis
 func (l *Login) tenantConsoleData(v tenantConsoleView, title string, f tenantFault) tenantConsolePage {
 	p := tenantConsolePage{lc: v.lc, T: translate(v.lc), Title: msg(v.lc, title, nil), Tenant: v.tenant, Name: v.name, Error: f,
 		Here: tenantConsoleBack(v.r), Locked: v.needs.Any(), CSRF: l.csrfToken(l.csrfCookieValue(v.w, v.r), apiCSRF(v.c.SessionID))}
-	if f.Text != "" {
-		p.posted = v.r.PostForm
+	if f.Text != "" && !f.Changed {
+		p.posted = maps.Clone(v.r.PostForm)
+		p.posted.Del("keys") // may be a private key given away by mistake
 	} else if done := v.r.URL.Query().Get("done"); slices.Contains(tenantConsoleDone, done) {
 		p.Done = msg(v.lc, "console.done."+done, nil)
 	}
@@ -451,7 +467,7 @@ func faultOf(lc *i18n.Localizer, e *httpapi.Error) tenantFault {
 		s := msg(lc, id, nil)
 		return s, s != id
 	}
-	f := tenantFault{}
+	f := tenantFault{Changed: e.Status == http.StatusPreconditionFailed}
 	var ok bool
 	if f.Text, ok = known("console.error." + e.Code); !ok {
 		f.Text = msg(lc, "console.error.other", nil) + " " + e.Title
@@ -468,11 +484,13 @@ func faultOf(lc *i18n.Localizer, e *httpapi.Error) tenantFault {
 			where = label
 		}
 		text, ok := known("console.fault." + one.Code)
-		if !ok || slices.Contains([]string{"invalid_value", "invalid_format", "invalid_length", "looser", "conflict"}, one.Code) {
-			text = strings.TrimSpace(text + " " + one.Detail)
-		}
-		if !ok {
+		switch detail := faultDetail(lc, one.Detail); {
+		case detail != "":
+			text = detail
+		case !ok:
 			text = one.Detail
+		case slices.Contains([]string{"invalid_value", "invalid_format", "invalid_length", "looser", "conflict"}, one.Code):
+			text += " " + one.Detail
 		}
 		if where != "" {
 			text = where + ": " + text
@@ -480,6 +498,49 @@ func faultOf(lc *i18n.Localizer, e *httpapi.Error) tenantFault {
 		f.Fields = append(f.Fields, text)
 	}
 	return f
+}
+
+// faultDetails are the details of the Management API with a limit in them that
+// the console says in the page's language, by the name of the text.
+var faultDetails = []struct {
+	name string
+	is   *regexp.Regexp
+}{
+	{"between", regexp.MustCompile(`(?i)^must be between (?P<A>[0-9a-z]+) and (?P<B>[0-9a-z]+)`)},
+	{"longest", regexp.MustCompile(`(?i)^must not be longer than \S+ \((?P<A>[^)]+)\)`)},
+	{"stricter", regexp.MustCompile(`(?i)^may only be stricter than the policy above it \((?P<A>[^)]+)\)`)},
+	{"narrow", regexp.MustCompile(`(?i)^may only narrow the policy above it \((?P<A>[^)]+)\)`)},
+	{"one_of", regexp.MustCompile(`(?i)^must be one of (?:[a-z_.]+ \()?(?P<A>[a-z_, ]+)`)},
+	{"whole_number", regexp.MustCompile(`(?i)^must be a whole number`)},
+	{"choose", regexp.MustCompile(`(?i)^must (?:allow (?:a|at least one) |not be empty|have 1)`)},
+	{"passkey", regexp.MustCompile(`(?i)^must allow passkey`)},
+}
+
+// inClientPolicy ends a detail about a Tenant Policy that does not fit a
+// Client's.
+var inClientPolicy = regexp.MustCompile(`, combined with the policy of Client (\S+)$`)
+
+// faultDetail is a detail in the page's language, or "" if it is not a known
+// one.
+func faultDetail(lc *i18n.Localizer, detail string) string {
+	for _, d := range faultDetails {
+		m := d.is.FindStringSubmatch(detail)
+		if m == nil {
+			continue
+		}
+		limits := map[string]string{}
+		for i, name := range d.is.SubexpNames() {
+			if name != "" {
+				limits[name] = m[i]
+			}
+		}
+		text := msg(lc, "console.detail."+d.name, limits)
+		if c := inClientPolicy.FindStringSubmatch(detail); c != nil {
+			text += " " + msg(lc, "console.detail.client", map[string]string{"A": c[1]})
+		}
+		return text
+	}
+	return ""
 }
 
 // answer is the one answer of an operation that worked.

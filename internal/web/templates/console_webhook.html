@@ -20,7 +20,7 @@
 </section>
 {{if .Locked}}{{template "locked" .}}{{else}}<section>
 <h2>{{.M "platform.client.edit"}}</h2>
-<form method="post" action="{{$url}}">{{template "form" args . "edit"}}{{template "etag" .Data.Etag}}
+<form method="post" action="{{$url}}">{{template "form" args . "edit"}}{{template "etag" (.Val "edit" "etag" .Data.Etag)}}
   <label for="url">URL</label><input id="url" name="url" type="text" value="{{.Val "edit" "url" .Data.Url}}" spellcheck="false" required>
   <fieldset><legend>{{.M "console.webhooks.events"}}</legend>{{range .Data.Events}}<label class="check"><input type="checkbox" name="event_types" value="{{.}}"{{if $.Has "edit" "event_types" . ($.In $.Data.Types .)}} checked{{end}}> <code>{{.}}</code></label>{{end}}</fieldset>
   <label class="check"><input type="checkbox" name="enabled" value="1"{{if .Has "edit" "enabled" "1" .Data.Enabled}} checked{{end}}> {{.M "platform.client.enabled"}}</label>

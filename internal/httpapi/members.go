@@ -154,8 +154,10 @@ func (s *Server) UpdateMember(ctx context.Context, r apigen.UpdateMemberRequestO
 	}
 	var out apigen.Member
 	if err := s.inMember(ctx, r.Mem, func(tx pgx.Tx, m tenancy.Member) error {
-		if change.Status == tenancy.MembershipSuspended && c.is(m) {
-			return errOwnMembership
+		if change.Status == tenancy.MembershipSuspended {
+			if err := c.mayEnd(ctx, tx, m); err != nil {
+				return err
+			}
 		}
 		if err := tenancy.UpdateMember(ctx, tx, c.TenantID, m.ID, change, c.Actor); err != nil {
 			return memberError(err)
@@ -214,8 +216,8 @@ func (s *Server) RemoveMember(ctx context.Context, r apigen.RemoveMemberRequestO
 		return nil, err
 	}
 	if err := s.inMember(ctx, r.Mem, func(tx pgx.Tx, m tenancy.Member) error {
-		if c.is(m) {
-			return errOwnMembership
+		if err := c.mayEnd(ctx, tx, m); err != nil {
+			return err
 		}
 		return tenancy.RemoveMemberByID(ctx, tx, c.TenantID, m.ID, c.Actor)
 	}); err != nil {

@@ -738,18 +738,18 @@ type LastUsedTenant struct {
 }
 
 type Membership struct {
-	ID          uuid.UUID
-	TenantID    uuid.UUID
-	AccountID   uuid.UUID
-	Status      MembershipStatus
-	Attributes  []byte
-	AddedBy     uuid.NullUUID
-	AddedVia    string
-	CreatedAt   pgtype.Timestamptz
-	UpdatedAt   pgtype.Timestamptz
-	Version     int64
-	TenantAdmin bool
-	SignedOutAt pgtype.Timestamptz
+	ID                uuid.UUID
+	TenantID          uuid.UUID
+	AccountID         uuid.UUID
+	Status            MembershipStatus
+	Attributes        []byte
+	AddedBy           uuid.NullUUID
+	AddedVia          string
+	CreatedAt         pgtype.Timestamptz
+	UpdatedAt         pgtype.Timestamptz
+	Version           int64
+	TenantAdmin       bool
+	SessionsRevokedAt pgtype.Timestamptz
 }
 
 type MembershipRole struct {

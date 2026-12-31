@@ -37,7 +37,7 @@ func SuspendMember(ctx context.Context, tx pgx.Tx, tenantID, accountID uuid.UUID
 	if err != nil {
 		return Membership{}, err
 	}
-	if err := signOut(ctx, tx, m); err != nil {
+	if err := revokeSessions(ctx, tx, m); err != nil {
 		return Membership{}, err
 	}
 	return m, membershipEnded(ctx, tx, m, "membership.suspended", session.ReasonMembershipSuspended, by, map[string]any{})

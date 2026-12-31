@@ -8,7 +8,7 @@
 {{end}}</tbody></table>{{else}}<p>{{.M "platform.none"}}</p>{{end}}
 {{if .Locked}}{{template "locked" .}}{{else}}<section>
 <h2>{{.M "console.claims.add"}}</h2>
-<form method="post" action="{{$url}}/claims">{{template "form" args . "claim"}}{{template "etag" .Data.Etag}}
+<form method="post" action="{{$url}}/claims">{{template "form" args . "claim"}}{{template "etag" (.Val "claim" "etag" .Data.Etag)}}
   <label for="claim">{{.M "console.claims.claim"}}</label><input id="claim" name="claim" type="text" value="{{.Val "claim" "claim" ""}}" autocapitalize="none" spellcheck="false" required>
   <label for="source">{{.M "console.claims.source"}}</label>
   <select id="source" name="source">{{range .Data.Sources}}<option value="{{.}}"{{if $.Has "claim" "source" . false}} selected{{end}}>{{$.M (print "console.claims.source." .)}}</option>{{end}}</select>

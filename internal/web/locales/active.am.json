@@ -543,7 +543,6 @@
   "console.client.keys": "ይፋዊ ቁልፎች፣ እንደ JWK Set (ለprivate_key_jwt)። አዲስ የቁልፍ ጥንድ ለማግኘት ባዶ ይተዉት።",
   "console.client.api_scopes": "ማድረግ የሚችለው",
   "console.client.methods": "ሊጠቀምባቸው የሚችላቸው የማስጀመሪያ ዘዴዎች",
-  "console.client.methods_hint": "ምንም ካልተመረጠ፦ የድርጅቱ ፖሊሲ የሚፈቅዳቸው ሁሉ።",
   "console.client.secret_body": "የቀድሞው ሚስጥር ወዲያውኑ መሥራት ያቆማል።",
   "console.client.secret_reset": "ሚስጥሩን ተካ",
   "console.client.public_keys": "ይፋዊ ቁልፎች",
@@ -690,5 +689,15 @@
   "console.fault.invalid_format": "በትክክል አልተጻፈም።",
   "console.fault.invalid_length": "ርዝመቱ ትክክል አይደለም።",
   "console.fault.looser": "የላላ ነው።",
-  "console.fault.conflict": "ይጋጫል።"
+  "console.fault.conflict": "ይጋጫል።",
+  "console.client.all_methods": "የድርጅቱ ፖሊሲ የሚፈቅዳቸው ሁሉ፣ ወይም እነዚህን ብቻ፦",
+  "console.detail.between": "ከ{{.A}} እስከ {{.B}} መሆን አለበት።",
+  "console.detail.longest": "ከ{{.A}} መብለጥ የለበትም።",
+  "console.detail.stricter": "ከ{{.A}} የጠበቀ ብቻ መሆን ይችላል።",
+  "console.detail.narrow": "ከእነዚህ የተወሰኑትን ብቻ ሊይዝ ይችላል፦ {{.A}}።",
+  "console.detail.one_of": "ከእነዚህ አንዱ መሆን አለበት፦ {{.A}}።",
+  "console.detail.whole_number": "ሙሉ ቁጥር መሆን አለበት።",
+  "console.detail.choose": "ቢያንስ አንዱን ይምረጡ።",
+  "console.detail.passkey": "የይለፍ ቁልፍን መያዝ አለበት።",
+  "console.detail.client": "(ከመተግበሪያው {{.A}} ፖሊሲ ጋር)"
 }

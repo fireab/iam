@@ -25,7 +25,7 @@ func (q *Queries) CountMembers(ctx context.Context, tenantID uuid.UUID) (int64, 
 
 const deleteMembership = `-- name: DeleteMembership :one
 DELETE FROM memberships WHERE tenant_id = $1 AND account_id = $2
-RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin, signed_out_at
+RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin, sessions_revoked_at
 `
 
 type DeleteMembershipParams struct {
@@ -48,7 +48,7 @@ func (q *Queries) DeleteMembership(ctx context.Context, arg DeleteMembershipPara
 		&i.UpdatedAt,
 		&i.Version,
 		&i.TenantAdmin,
-		&i.SignedOutAt,
+		&i.SessionsRevokedAt,
 	)
 	return i, err
 }
@@ -64,7 +64,7 @@ func (q *Queries) DeleteTenant(ctx context.Context, id uuid.UUID) error {
 }
 
 const getMembership = `-- name: GetMembership :one
-SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin, signed_out_at FROM memberships WHERE tenant_id = $1 AND account_id = $2
+SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin, sessions_revoked_at FROM memberships WHERE tenant_id = $1 AND account_id = $2
 `
 
 type GetMembershipParams struct {
@@ -87,7 +87,7 @@ func (q *Queries) GetMembership(ctx context.Context, arg GetMembershipParams) (M
 		&i.UpdatedAt,
 		&i.Version,
 		&i.TenantAdmin,
-		&i.SignedOutAt,
+		&i.SessionsRevokedAt,
 	)
 	return i, err
 }
@@ -179,7 +179,7 @@ const insertMembership = `-- name: InsertMembership :one
 INSERT INTO memberships (id, tenant_id, account_id, status, added_by, added_via, attributes, tenant_admin)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT ON CONSTRAINT memberships_tenant_account DO NOTHING
-RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin, signed_out_at
+RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin, sessions_revoked_at
 `
 
 type InsertMembershipParams struct {
@@ -218,7 +218,7 @@ func (q *Queries) InsertMembership(ctx context.Context, arg InsertMembershipPara
 		&i.UpdatedAt,
 		&i.Version,
 		&i.TenantAdmin,
-		&i.SignedOutAt,
+		&i.SessionsRevokedAt,
 	)
 	return i, err
 }
@@ -421,7 +421,7 @@ func (q *Queries) ListEligibleTenants(ctx context.Context, arg ListEligibleTenan
 }
 
 const listMembers = `-- name: ListMembers :many
-SELECT m.id, m.tenant_id, m.account_id, m.status, m.attributes, m.added_by, m.added_via, m.created_at, m.updated_at, m.version, m.tenant_admin, m.signed_out_at,
+SELECT m.id, m.tenant_id, m.account_id, m.status, m.attributes, m.added_by, m.added_via, m.created_at, m.updated_at, m.version, m.tenant_admin, m.sessions_revoked_at,
        (CASE WHEN m.status = 'pending' THEN coalesce(i.profile, '{}')
              ELSE jsonb_strip_nulls(jsonb_build_object('name', a.display_name, 'given_name', a.given_name,
                     'family_name', a.family_name, 'picture', a.picture_url, 'locale', a.locale)) END)::jsonb AS profile,
@@ -505,7 +505,7 @@ func (q *Queries) ListMembers(ctx context.Context, arg ListMembersParams) ([]Lis
 			&i.Membership.UpdatedAt,
 			&i.Membership.Version,
 			&i.Membership.TenantAdmin,
-			&i.Membership.SignedOutAt,
+			&i.Membership.SessionsRevokedAt,
 			&i.Profile,
 			&i.Email,
 			&i.Phone,
@@ -826,6 +826,21 @@ func (q *Queries) RestoreTenant(ctx context.Context, arg RestoreTenantParams) (T
 	return i, err
 }
 
+const revokeMemberSessions = `-- name: RevokeMemberSessions :exec
+UPDATE memberships SET sessions_revoked_at = now() WHERE id = $1 AND tenant_id = $2
+`
+
+type RevokeMemberSessionsParams struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+}
+
+// The Member's sessions must authenticate again to enter the Tenant console.
+func (q *Queries) RevokeMemberSessions(ctx context.Context, arg RevokeMemberSessionsParams) error {
+	_, err := q.db.Exec(ctx, revokeMemberSessions, arg.ID, arg.TenantID)
+	return err
+}
+
 const setLastUsedTenant = `-- name: SetLastUsedTenant :exec
 INSERT INTO last_used_tenants (account_id, client_id, tenant_id) VALUES ($1, $2, $3)
 ON CONFLICT ON CONSTRAINT last_used_tenants_pkey DO UPDATE SET tenant_id = EXCLUDED.tenant_id, updated_at = now()
@@ -845,7 +860,7 @@ func (q *Queries) SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantPa
 const setMembershipStatus = `-- name: SetMembershipStatus :one
 UPDATE memberships SET status = $1, version = version + 1, updated_at = now()
 WHERE tenant_id = $2 AND account_id = $3 AND status <> $1
-RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin, signed_out_at
+RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin, sessions_revoked_at
 `
 
 type SetMembershipStatusParams struct {
@@ -870,7 +885,7 @@ func (q *Queries) SetMembershipStatus(ctx context.Context, arg SetMembershipStat
 		&i.UpdatedAt,
 		&i.Version,
 		&i.TenantAdmin,
-		&i.SignedOutAt,
+		&i.SessionsRevokedAt,
 	)
 	return i, err
 }
@@ -887,21 +902,6 @@ type SetTenantAdminParams struct {
 
 func (q *Queries) SetTenantAdmin(ctx context.Context, arg SetTenantAdminParams) error {
 	_, err := q.db.Exec(ctx, setTenantAdmin, arg.TenantAdmin, arg.ID, arg.TenantID)
-	return err
-}
-
-const signOutMember = `-- name: SignOutMember :exec
-UPDATE memberships SET signed_out_at = now() WHERE id = $1 AND tenant_id = $2
-`
-
-type SignOutMemberParams struct {
-	ID       uuid.UUID
-	TenantID uuid.UUID
-}
-
-// The Member's sessions must authenticate again to enter the Tenant console.
-func (q *Queries) SignOutMember(ctx context.Context, arg SignOutMemberParams) error {
-	_, err := q.db.Exec(ctx, signOutMember, arg.ID, arg.TenantID)
 	return err
 }
 
