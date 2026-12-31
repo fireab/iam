@@ -557,6 +557,12 @@ func (s *Service) RecordSMS(ctx context.Context, accountID uuid.UUID, ok bool, b
 // Platform Admin must give a reason (session.ErrReasonRequired), and the
 // Account is then notified. The Service needs a SessionEnder.
 func (s *Service) Reset(ctx context.Context, accountID, keep uuid.UUID, by audit.Actor) error {
+	return s.ResetIf(ctx, accountID, keep, by, func(pgx.Tx) error { return nil })
+}
+
+// ResetIf is Reset if allowed, which runs first in the same transaction,
+// returns nil.
+func (s *Service) ResetIf(ctx context.Context, accountID, keep uuid.UUID, by audit.Actor, allowed func(pgx.Tx) error) error {
 	if s.sessions == nil {
 		return errors.New("mfa: reset needs a SessionEnder")
 	}
@@ -564,6 +570,9 @@ func (s *Service) Reset(ctx context.Context, accountID, keep uuid.UUID, by audit
 		return err
 	}
 	return s.pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		if err := allowed(tx); err != nil {
+			return err
+		}
 		q := dbgen.New(tx)
 		// No passkey is enrolled meanwhile (Passkeys.Enroll).
 		if _, err := q.LockAccountStatus(ctx, accountID); err != nil {

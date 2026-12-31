@@ -14,6 +14,7 @@ import (
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/oidcprovider"
+	"github.com/fireab/iam/internal/platformadmin"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
 )
@@ -134,6 +135,8 @@ type securityData struct {
 	MustChange bool
 	Phones     []identity.Identifier // verified ones
 	SMSPhone   string
+	// AtConsole: a Platform Admin's passkeys are managed in the console.
+	AtConsole bool
 }
 
 func (l *Login) showSecurity(v portalView, errID string) {
@@ -154,6 +157,13 @@ func (l *Login) showSecurity(v portalView, errID string) {
 		return
 	}
 	d := securityData{Factors: n.Factors, NoPassword: n.Factor, MustChange: info.MustChange}
+	switch err := l.cfg.Admin.MayChangePasskeys(ctx, v.c.AccountID); {
+	case errors.Is(err, platformadmin.ErrIsAdmin):
+		d.AtConsole = true
+	case err != nil:
+		l.serverError(v.w, v.r, v.lc, "security page", err)
+		return
+	}
 	for _, i := range all {
 		if i.Kind == identity.KindPhone && i.Verified() {
 			d.Phones = append(d.Phones, i)

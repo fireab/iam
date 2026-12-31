@@ -1,0 +1,34 @@
+{{define "content"}}{{$url := print "/platform/clients/" .Data.ID}}
+<dl>
+  <dt>{{.M "platform.name"}}</dt><dd>{{.Data.Name}}</dd>
+  <dt>client_id</dt><dd><code>{{.Data.ClientID}}</code></dd>
+  <dt>{{.M "platform.client.owner"}}</dt><dd>{{if .Data.Owner}}<a href="/platform/tenants/{{.Data.Owner}}">{{.Data.Owner}}</a>{{else}}{{.M "platform.client.owner_platform"}}{{end}}</dd>
+  <dt>{{.M "platform.client.type"}}</dt><dd>{{.M (print "platform.client.type." .Data.Type)}} · {{.Data.AuthMethod}}</dd>
+  <dt>{{.M "platform.status"}}</dt><dd>{{if .Data.Enabled}}{{template "status" args . "active"}}{{else}}{{template "status" args . "disabled"}}{{end}}</dd>
+  <dt>{{.M "platform.client.first_party"}}</dt><dd>{{if .Data.FirstParty}}{{.M "platform.yes"}}{{else}}{{.M "platform.no"}}{{end}}</dd>
+  {{if .Data.KeyIDs}}<dt>{{.M "platform.client.key_ids"}}</dt><dd>{{range .Data.KeyIDs}}<code>{{.}}</code><br>{{end}}</dd>{{end}}
+</dl>
+{{if not .Data.Service}}<section>
+<h2>{{.M "platform.client.first_party"}}</h2>
+<p>{{.M "platform.client.first_party_body"}}</p>
+<form method="post" action="{{$url}}/first-party">
+  <input type="hidden" name="version" value="{{.Data.Version}}">
+  <input type="hidden" name="first_party" value="{{if .Data.FirstParty}}no{{else}}yes{{end}}">
+  {{template "reason" args . "first-party"}}
+  <button type="submit">{{if .Data.FirstParty}}{{.M "platform.client.make_third"}}{{else}}{{.M "platform.client.make_first"}}{{end}}</button>
+</form>
+</section>{{end}}
+{{if .Data.Owner}}<p class="hint">{{.M "platform.client.tenant_hint"}}</p>{{else}}<section>
+<h2>{{.M "platform.client.edit"}}</h2>
+<p class="hint">{{.M "platform.client.edit_hint"}}</p>
+<form method="post" action="{{$url}}">
+  <input type="hidden" name="version" value="{{.Data.Version}}">
+  <label for="name">{{.M "platform.name"}}</label>
+  <input id="name" name="name" type="text" value="{{.Data.Name}}" required>
+  {{template "client_fields" args . .Data}}
+  <label class="check"><input type="checkbox" name="enabled" value="1"{{if .Data.Enabled}} checked{{end}}> {{.M "platform.client.enabled"}}</label>
+  {{template "reason" args . "edit"}}
+  <button type="submit">{{.M "account.save"}}</button>
+</form>
+</section>{{end}}
+{{end}}

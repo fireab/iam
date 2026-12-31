@@ -1,0 +1,66 @@
+{{define "content"}}{{$url := print "/platform/tenants/" .Data.ID}}
+<dl>
+  <dt>{{.M "platform.name"}}</dt><dd>{{.Data.Name}}</dd>
+  <dt>{{.M "platform.slug"}}</dt><dd>{{.Data.Slug}}</dd>
+  <dt>{{.M "platform.id"}}</dt><dd><code>{{.Data.ID}}</code></dd>
+  <dt>{{.M "platform.status"}}</dt><dd>{{template "status" args . .Data.Status}}</dd>
+  <dt>{{.M "platform.created"}}</dt><dd>{{.Data.Created}}</dd>
+  {{if .Data.Suspended}}<dt>{{.M "platform.tenant.suspended_at"}}</dt><dd>{{.Data.Suspended}}</dd>{{end}}
+  {{if .Data.PurgeAfter}}<dt>{{.M "platform.tenant.purge_after"}}</dt><dd>{{.Data.PurgeAfter}}</dd>{{end}}
+</dl>
+<p><a href="{{.Filter "tenant" .Data.ID}}">{{.M "platform.audit.of"}}</a></p>
+{{if ne .Data.Status "deleted"}}<section>
+<h2>{{.M "platform.tenant.edit"}}</h2>
+<form method="post" action="{{$url}}">
+  <input type="hidden" name="version" value="{{.Data.Version}}">
+  <label for="name">{{.M "platform.name"}}</label>
+  <input id="name" name="name" type="text" value="{{.Data.Name}}" required>
+  <label for="slug">{{.M "platform.slug"}}</label>
+  <input id="slug" name="slug" type="text" value="{{.Data.Slug}}" autocapitalize="none" spellcheck="false" required>
+  {{template "reason" args . "edit"}}
+  <button type="submit">{{.M "account.save"}}</button>
+</form>
+</section>{{end}}
+{{if eq .Data.Status "active"}}<section>
+<h2>{{.M "platform.member.add"}}</h2>
+<p>{{.M "platform.member.intro"}}</p>
+{{if .Recent}}<form method="post" action="{{$url}}/members">
+  <label for="account">{{.M "platform.account.id"}}</label>
+  <input id="account" name="account" type="text" placeholder="acc_…" autocapitalize="none" spellcheck="false" required>
+  {{if .Data.Roles}}<fieldset><legend>{{.M "platform.roles"}}</legend>
+  {{range .Data.Roles}}<label class="check"><input type="checkbox" name="role" value="{{.ID}}"> {{.Name}} <span class="hint">{{.Client}}</span></label>
+  {{end}}</fieldset>{{end}}
+  <label class="check"><input type="checkbox" name="tenant_admin" value="1"> {{.M "platform.member.tenant_admin"}}</label>
+  <label for="attributes">{{.M "platform.member.attributes"}}</label>
+  <textarea id="attributes" name="attributes" rows="2" spellcheck="false" placeholder='{"employee_id": "E-1"}'></textarea>
+  {{template "reason" args . "member"}}
+  <button type="submit">{{.M "platform.member.add"}}</button>
+</form>{{else}}{{template "confirm" args . $url}}{{end}}
+</section>
+<section>
+<h2>{{.M "platform.tenant.suspend"}}</h2>
+<p>{{.M "platform.tenant.suspend_body"}}</p>
+<form method="post" action="{{$url}}/suspend">
+  {{template "reason" args . "suspend"}}
+  <button type="submit" class="danger">{{.M "platform.tenant.suspend"}}</button>
+</form>
+</section>{{end}}
+{{if eq .Data.Status "suspended"}}<section>
+<h2>{{.M "platform.tenant.restore"}}</h2>
+<p>{{.M "platform.tenant.restore_body"}}</p>
+<form method="post" action="{{$url}}/restore">
+  {{template "reason" args . "restore"}}
+  <button type="submit">{{.M "platform.tenant.restore"}}</button>
+</form>
+</section>
+<section>
+<h2>{{.M "platform.tenant.delete"}}</h2>
+<p>{{.M "platform.tenant.delete_body"}}</p>
+{{if .Recent}}<form method="post" action="{{$url}}/delete">
+  <label for="typed">{{.M "platform.tenant.type_slug"}}</label>
+  <input id="typed" name="slug" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+  {{template "reason" args . "delete"}}
+  <button type="submit" class="danger">{{.M "platform.tenant.delete"}}</button>
+</form>{{else}}{{template "confirm" args . $url}}{{end}}
+</section>{{end}}
+{{end}}

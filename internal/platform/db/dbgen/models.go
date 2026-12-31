@@ -699,6 +699,7 @@ type IamSession struct {
 	IdleTimeoutS        int32
 	AbsoluteS           int32
 	LoginKind           IdentifierKind
+	PlatformReason      pgtype.Text
 }
 
 type IdempotencyKey struct {
@@ -737,16 +738,17 @@ type LastUsedTenant struct {
 }
 
 type Membership struct {
-	ID         uuid.UUID
-	TenantID   uuid.UUID
-	AccountID  uuid.UUID
-	Status     MembershipStatus
-	Attributes []byte
-	AddedBy    uuid.NullUUID
-	AddedVia   string
-	CreatedAt  pgtype.Timestamptz
-	UpdatedAt  pgtype.Timestamptz
-	Version    int64
+	ID          uuid.UUID
+	TenantID    uuid.UUID
+	AccountID   uuid.UUID
+	Status      MembershipStatus
+	Attributes  []byte
+	AddedBy     uuid.NullUUID
+	AddedVia    string
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+	Version     int64
+	TenantAdmin bool
 }
 
 type MembershipRole struct {
@@ -799,6 +801,12 @@ type Permission struct {
 	Description pgtype.Text
 	CreatedAt   pgtype.Timestamptz
 	Version     int64
+}
+
+type PlatformAdmin struct {
+	AccountID uuid.UUID
+	GrantedBy uuid.NullUUID
+	GrantedAt pgtype.Timestamptz
 }
 
 type RecoveryCode struct {
@@ -881,6 +889,7 @@ type Tenant struct {
 	PurgeAfter  pgtype.Timestamptz
 	CreatedAt   pgtype.Timestamptz
 	UpdatedAt   pgtype.Timestamptz
+	Version     int64
 }
 
 type TenantAttributeDef struct {
@@ -941,6 +950,7 @@ type WebauthnCredential struct {
 	Label          pgtype.Text
 	LastUsedAt     pgtype.Timestamptz
 	CreatedAt      pgtype.Timestamptz
+	UserVerified   bool
 }
 
 type WebhookDelivery struct {

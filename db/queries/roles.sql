@@ -31,6 +31,17 @@ WHERE (r.id = sqlc.narg(id)::uuid OR r.name = sqlc.narg(name)::text)
              SELECT 1 FROM tenant_client_enablements e
              WHERE e.client_id = c.id AND e.tenant_id = @tenant_id::uuid AND e.enabled)));
 
+-- name: ListTenantRoles :many
+-- All that FindTenantRoles finds.
+SELECT r.id, r.name, c.name AS client_name
+FROM roles r
+JOIN clients c ON c.id = r.client_id AND c.enabled
+WHERE r.tenant_id = @tenant_id::uuid
+   OR (r.tenant_id IS NULL AND EXISTS (
+         SELECT 1 FROM tenant_client_enablements e
+         WHERE e.client_id = c.id AND e.tenant_id = @tenant_id::uuid AND e.enabled))
+ORDER BY c.name, r.name, r.id;
+
 -- name: ListRoleIDs :many
 SELECT id FROM roles WHERE client_id = @client_id ORDER BY id;
 

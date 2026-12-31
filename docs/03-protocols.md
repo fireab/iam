@@ -47,7 +47,7 @@ One issuer: `https://iam.example.com` (ADR 0003).
 | Login UI | `/login/*` (htmx; not part of the protocol) |
 | Account portal | `/account`, `/account/*` (HTML pages and forms; the same actions as JSON are `/api/v1/me`, docs/07 §5) |
 | Tenant console | `/console/t/{tenant}/*` |
-| Platform console | `/platform/*` |
+| Platform console | `/platform`, `/platform/*` (HTML pages and forms; the same actions as JSON are `/api/v1/platform`, docs/07 §4) |
 | Management API | `/api/v1/*` |
 
 ## 3. Grants allowed
@@ -124,7 +124,7 @@ Details (decided in 123ru7v3k75):
 | `tenant:attributes` | Tenant Attributes mapped by the Client's Claim Mapping (the usual gate; a mapping may name another scope) |
 | custom (`inventory:read`, ...) | API Permissions; included only if the Member holds them |
 | Management API: `users:read`, `users:create`, `users:update`, `memberships:manage`, `roles:assign`, `sessions:revoke`, `attributes:write`, `clients:manage`, `policy:manage`, `branding:manage`, `audit:read`, `webhooks:manage` | Service Clients and the tenant console (see [07](07-management-api.md)) |
-| Platform API: `platform:tenants`, `platform:accounts`, `platform:clients`, `platform:admins`, `platform:keys`, `platform:audit` | The Platform Admin console only, never a Service Client (see [07](07-management-api.md) §4) |
+| Platform API: `platform:tenants`, `platform:accounts`, `platform:clients`, `platform:admins`, `platform:keys`, `platform:audit` | What the session of the Platform console can do. No Client can be registered with them and no token carries them (see [07](07-management-api.md) §4) |
 
 **Roles and Permissions** (decided in 123ru7v3cje): with the `roles` scope (the Client must be registered for it) the access token carries the names of the Roles the Member holds in the Active Tenant for the audience Client, and the Permissions they bundle. Both are sorted lists, `[]` when there are none; Roles of other Clients are never included. The audience is the requesting Client until `resource` arrives. They are read at the code exchange and again at every refresh, so a change shows at the next refresh; on a refresh the read is part of the rotation's transaction, so a failed read leaves the refresh token usable. Userinfo and the ID token do not carry them, unless Claim Mapping places them there.
 

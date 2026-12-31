@@ -73,7 +73,7 @@ Platform baseline (hard, not configurable: RFC 9700 etc.)
 | redirect URI | exact match, HTTPS (except localhost) |
 | auth code TTL | 60 s, single use |
 | refresh rotation | always on, reuse detection always on |
-| Platform Admin sessions | passkey required, 1 h absolute, 15 min idle |
+| Platform Admin sessions | passkey required, 1 h absolute, 15 min idle (`internal/platformadmin`) |
 
 ## 4. Evaluation: Step-up decision
 

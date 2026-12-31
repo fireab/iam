@@ -1,0 +1,7 @@
+Subject: {{.Tenant}} was deleted
+
+A Platform Admin deleted {{.Tenant}} with its data. Your account stays.
+
+Reason given: {{.Reason}}
+
+If you think this is a mistake, contact support.

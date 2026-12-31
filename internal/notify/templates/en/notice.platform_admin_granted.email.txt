@@ -1,0 +1,7 @@
+Subject: You are now a Platform Admin
+
+A Platform Admin gave your account the Platform Admin role.
+
+Reason given: {{.Reason}}
+
+If you think this is a mistake, contact support.

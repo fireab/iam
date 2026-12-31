@@ -49,6 +49,9 @@ func (s *Service) RemoveTOTP(ctx context.Context, c Caller, id uuid.UUID) error 
 
 // BeginPasskey starts the registration of a new passkey; AddPasskey stores it.
 func (s *Service) BeginPasskey(ctx context.Context, c Caller) (mfa.Options, error) {
+	if err := s.mayChangePasskeys(ctx, c); err != nil {
+		return mfa.Options{}, err
+	}
 	if err := s.confirmed(ctx, c); err != nil {
 		return mfa.Options{}, err
 	}
@@ -62,6 +65,9 @@ func (s *Service) BeginPasskey(ctx context.Context, c Caller) (mfa.Options, erro
 // AddPasskey stores the passkey the browser made for BeginPasskey in the same
 // IAM Session. mfa.ErrPasskey if the answer does not fit.
 func (s *Service) AddPasskey(ctx context.Context, c Caller, ceremony string, credential []byte, label string) (mfa.Passkey, error) {
+	if err := s.mayChangePasskeys(ctx, c); err != nil {
+		return mfa.Passkey{}, err
+	}
 	if err := s.factorPassed(ctx, c); err != nil {
 		return mfa.Passkey{}, err
 	}
@@ -74,6 +80,9 @@ func (s *Service) AddPasskey(ctx context.Context, c Caller, ceremony string, cre
 
 // RemovePasskey removes a passkey and ends the caller's other IAM Sessions.
 func (s *Service) RemovePasskey(ctx context.Context, c Caller, id uuid.UUID) error {
+	if err := s.mayChangePasskeys(ctx, c); err != nil {
+		return err
+	}
 	if err := s.confirmed(ctx, c); err != nil {
 		return err
 	}

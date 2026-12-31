@@ -263,9 +263,9 @@ Details (decided in 123ru7v3cj1):
   - `RevokeAccountGrantsInTenant` (inside the caller's Tenant transaction) revokes an Account's Grants in one Tenant.
   - `RevokeInTenant` (also inside the caller's Tenant transaction) is the admin action F10 describes (audited `grants.revoked` on the Tenant's chain).
   - `Store.EndAccountSessions` (inside the caller's transaction) ends all of an Account's sessions but one.
-  - `Store.RevokeSession` is the Platform Admin's global revocation of one session.
+  - `Store.RevokeSession` ends one session of an Account for a Platform Admin.
 
-  `POST /members/{mem}/sessions:revoke` calls `RevokeInTenant` through `tenancy.RevokeMemberGrants` (123ru7v3k7f). The Platform Admin endpoints (`POST /accounts/{acc}:revoke-sessions`, `:disable`, `:reset-mfa`, docs/07) call these in M5.
+  `POST /members/{mem}/sessions:revoke` calls `RevokeInTenant` through `tenancy.RevokeMemberGrants` (123ru7v3k7f). The Platform console and its API (`:revoke-sessions`, `:disable`, `:reset-mfa`, docs/07 §4) call these too (123ru7v3che).
 - **Same transaction.** Revoking a Grant always revokes its refresh token family. The `grant.revoked`, `logout.backchannel` (docs/03 §8) and `session.revoked` outbox events and the audit records are written in the transaction that revokes. Back-channel logout (F9) and the webhooks consume the outbox. `grant.revoked` carries its Tenant. `session.revoked` carries none, since an IAM Session spans Tenants, so each Tenant learns of a global revocation through the `grant.revoked` events of its own Grants. Each event carries a `reason`, and the rows a `revoked_reason`. `grant.revoked` says `session_ended` instead of the last three, which are about the Account (docs/03 §9):
   - `revoked_by_admin`
   - `membership_suspended`
@@ -316,7 +316,7 @@ Details (decided in 123ru7v3cj6, `internal/recovery`):
 - **Who gets a code.** A verified Identifier of an active Account, except the phone of its SMS factor: that phone would be both the reset and the second factor. An SMS is paid by the first Tenant (by slug) where the Account is an active Member and whose Policy sends to that country; without one, no SMS is sent.
 - **New password.** A right code is exchanged for a one-time ticket (15 min), so a refused password does not cost a new code. The minimum length is the longest any of the Account's Tenants asks. Setting it uses up the ticket, ends every IAM Session, stops every other ticket and code of the Account (a ticket holds when the password it replaces was set), and writes `credential.changed` and the notice, in one transaction. It also lifts the failed-password lock of the Identifier used. A sign-in or password change that checked the old password, but has not finished, is refused.
 - **MFA after a reset.** `password_credentials.mfa_pending` makes the Step-up ask for a factor the Account has, whatever the Tenant's Policy asks, until one is passed. A Tenant that cannot send the code of an Account's only factor (SMS) refuses the login meanwhile.
-- **Admin-assisted reset.** `mfa.Service.Reset` does it. Its endpoint, `POST /api/v1/platform/accounts/{acc}:reset-mfa`, comes with the Management API (M5): Platform Admins cannot sign in to an API before that.
+- **Admin-assisted reset.** `mfa.Service.Reset` does it, called from the Account's page in the Platform console or `POST /api/v1/platform/accounts/{acc}:reset-mfa` (123ru7v3che). The factors of a Platform Admin cannot be reset: the role is removed first, because an MFA reset would otherwise be a way to take over the console.
 - **Notices.** The worker sends `account.security_notice` (`internal/notice`) to the Account's verified email in its language, or by SMS when it has only a phone. The notice of a password reset goes to every verified Identifier, because one of them may be how a thief got in. An SMS is paid by the Tenant that caused the notice, or else as above; one that no Tenant pays for is only logged.
 
 ---
@@ -353,26 +353,34 @@ Passkeys (decided in 123ru7v3chq, `internal/mfa/passkey.go`):
   - An enrollment begun before the Account got a second factor cannot be completed by an IAM Session that has not passed it.
   - The phone that receives the codes cannot be removed as an Identifier before the SMS factor is turned off.
   - SMS codes are sent on the account of a Tenant of the Account that allows them. If none does any more, an Account whose only factor is SMS cannot pass it and needs an MFA reset (F12).
-- **Platform Admins** sign in with a passkey only (docs/08 §6). That rule is enforced where their login and sessions are built, in M5: there are no Platform Admins before that.
+- **Platform Admins** sign in with a passkey only (docs/08 §6). The Platform console has its own sign-in, which takes nothing else, and its own IAM Sessions. Their passkeys are added and removed in the console only.
 
 ---
 
 ## F14. Platform Admin direct membership assignment
 
-1. The Platform console requires a **reason** (for example a ticket ID). The Platform Admin session must be passkey-authenticated and recent.
-2. The Membership is created `active` with Roles.
+1. The Platform console requires a **reason** (for example a ticket ID). The Platform Admin session must be passkey-authenticated and recent (10 minutes).
+2. The Membership is created `active` with Roles, and Tenant Attributes where the Tenant requires some.
 3. Audit `platform.membership.assigned` (actor, reason, target).
 4. Notifications are sent to the Tenant Admins and to the Account. A webhook is sent to the Tenant.
+
+Decided in 123ru7v3che (`internal/platformadmin`):
+
+- **The first Tenant Admin.** A new Tenant has nobody who could invite anybody. So the direct assignment can also mark the Member as a **Tenant Admin** (`memberships.tenant_admin`). Only the Platform console sets it today: neither an Invitation nor a Service Client can. The Tenant console (123ru7v3chd) builds on it.
+- **Who is told.** The Account, and every active Tenant Admin of the Tenant except the Account itself, each by `account.security_notice` with the reason. A Tenant without Tenant Admins has nobody to tell; its webhooks still hear of the Membership.
+- **Who is not.** What changes an Account as a whole (disabled, enabled, MFA reset, sessions ended) is told to the Account alone. Its Tenants learn what concerns them from the `grant.revoked` events of their own Grants (F10); more would tell each Tenant about the person's life outside it (ADR 0002).
+- **Only active ones.** The Tenant and the Account must be active. The Account is named by its ID, which the console finds from a full email address, phone number or username; there is no search by a part of one.
 
 ---
 
 ## F15. Tenant offboarding and Account deletion
 
 - **Tenant:** `active → suspended` (Grants revoked, logins blocked, Service Clients dead; can be restored for 30 days) `→ deleted` (purge Memberships, Attributes, Roles, Tenant Clients, Policy; the audit log is kept until retention ends). Accounts are kept.
-  - **Suspending and restoring** (`tenancy.SuspendTenant`, `RestoreTenant`; the endpoints come with the Platform console, 123ru7v3che). Suspending revokes every Grant in the Tenant (`tenant_suspended`) and publishes `tenant.suspended`. Sign-ins, refreshes, Service Clients and Invitation links all need an active Tenant, so they stop at once; nothing else changes. Restoring only makes the Tenant active again: all it had is there, and its Members sign in again.
+  - **Suspending and restoring** (`tenancy.SuspendTenant`, `RestoreTenant`, from the Platform console). Suspending revokes every Grant in the Tenant (`tenant_suspended`) and publishes `tenant.suspended`. Sign-ins, refreshes, Service Clients and Invitation links all need an active Tenant, so they stop at once; nothing else changes. Restoring only makes the Tenant active again: all it had is there, and its Members sign in again.
+  - **Deleting early.** A Platform Admin can delete a suspended Tenant before the 30 days are over, with a recent sign-in; the page also asks for its slug. It does what the purge does. A Platform Admin's action in the Tenant's life (changed, suspended, restored, deleted) is told to its Tenant Admins.
   - **The purge** (job `tenant_purge`, hourly) deletes the Tenant's row and so everything that refers to it, then puts back a row with the ID, slug and name and status `deleted`: the audit log needs the name, and nobody else may take the slug. A test fails for a table with a `tenant_id` that would keep its rows. No `membership.removed` is published: the endpoints that would hear it are purged too.
 - **Account self-delete:** revoke everything → end Memberships (webhooks with `account_deleted`) → 14-day grace period (can be cancelled) → purge Credentials and Global Profile; audit rows keep the Account ID but have personal data scrubbed.
-  - **Asking for it** (123ru7v3chc): `/account/delete` or `POST /me:delete`, with a recent sign-in and the second factor (docs/08 §4). One transaction sets the Account `pending_deletion`, ends its Memberships (with their Roles, Grants and Invitations) and its IAM Sessions, and queues a notice to the Account (`account.deletion_requested` in the audit log). Every way in is closed from then on.
+  - **Asking for it** (123ru7v3chc): `/account/delete` or `POST /me:delete`, with a recent sign-in and the second factor (docs/08 §4). One transaction sets the Account `pending_deletion`, ends its Memberships (with their Roles, Grants and Invitations) and its IAM Sessions, and queues a notice to the Account (`account.deletion_requested` in the audit log). Every way in is closed from then on. The last Platform Admin who could open the console is refused.
   - **Cancelling it:** signing in with the right password, on the portal or for a Client, creates no session and offers to keep the Account instead. The offer is a ticket in Redis, good once for 10 minutes. Accepting it makes the Account `active` again (`account.deletion_cancelled`), and the person then signs in as usual, with their second factor. A wrong password gets the usual answer. A passkey does not cancel: a refused passkey tells nothing about the Account. After 14 days it is refused, also before the purge has run. Who has forgotten the password cannot cancel: a reset (F12) serves active Accounts only, so that it tells nothing about the others.
   - The notice of an Account with only a phone is paid by a Tenant chosen before its Memberships end.
   - Memberships do not come back: each Tenant must invite the person again.

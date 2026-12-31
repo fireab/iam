@@ -1,0 +1,1 @@
+An administrator of the platform gave your account access to {{.Tenant}}. If you think this is a mistake, contact support.

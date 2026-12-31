@@ -1,0 +1,1 @@
+A Platform Admin restored {{.Tenant}}. Its members can sign in again. If you think this is a mistake, contact support.

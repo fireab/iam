@@ -54,7 +54,7 @@ A pending offer of a Membership that the Account must accept before it becomes a
 ## Administration
 
 **Platform Admin**:
-A Platform operator who may manage any Tenant and any Membership, under mandatory reason, audit and notification.
+A Platform operator who may manage any Tenant and any Membership, under mandatory reason, audit and notification. They sign in to the Platform console with a passkey, and never act as another Account.
 _Avoid_: Super-admin, root, system admin
 
 **Tenant Admin**:

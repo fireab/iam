@@ -24,6 +24,7 @@ import (
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platform/spectest"
 	"github.com/fireab/iam/internal/platform/telemetry"
+	"github.com/fireab/iam/internal/platformadmin"
 	"github.com/fireab/iam/internal/server"
 	"github.com/fireab/iam/internal/session"
 )
@@ -170,13 +171,19 @@ func checkSecurity(t *testing.T, op spectest.Operation, write bool) {
 			}
 			continue
 		}
-		known := tenantScopes
+		known, scheme, schemes := tenantScopes, "managementToken", 1
 		if isPlatform(op) {
-			known = platformScopes
+			known, scheme = platformScopes, "platformSession"
+			if write {
+				schemes = 2
+				if req["csrfToken"] == nil {
+					t.Error("a write without a CSRF token")
+				}
+			}
 		}
-		scopes, _ := req["managementToken"].([]any)
-		if len(scopes) == 0 || len(req) != 1 {
-			t.Errorf("security = %v, want a management token with scopes", req)
+		scopes, _ := req[scheme].([]any)
+		if len(scopes) == 0 || len(req) != schemes {
+			t.Errorf("security = %v, want %s with scopes", req, scheme)
 		}
 		for _, s := range scopes {
 			if !slices.Contains(known, s.(string)) {
@@ -215,8 +222,10 @@ func TestSpecScopes(t *testing.T) {
 	used := map[string]bool{}
 	for _, op := range ops {
 		for _, a := range op.Object["security"].([]any) {
-			scopes, _ := a.(spectest.Object)["managementToken"].([]any)
-			for _, s := range scopes {
+			req := a.(spectest.Object)
+			token, _ := req["managementToken"].([]any)
+			console, _ := req["platformSession"].([]any)
+			for _, s := range slices.Concat(token, console) {
 				used[s.(string)] = true
 			}
 		}
@@ -398,6 +407,10 @@ func TestSpecStatusMatchesServer(t *testing.T) {
 		},
 		Session: func(*http.Request) (session.Session, error) { return session.Session{}, session.ErrNotFound },
 		CSRF:    func(*http.Request, uuid.UUID) bool { return false },
+		Platform: func(*http.Request) (session.Session, error) {
+			return session.Session{}, platformadmin.ErrNotAdmin
+		},
+		PlatformCSRF: func(*http.Request, uuid.UUID) bool { return false },
 	})
 	if err != nil {
 		t.Fatal(err)

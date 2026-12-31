@@ -1,0 +1,24 @@
+{{define "content"}}
+<p>{{.M "platform.admins.intro"}}</p>
+<ul class="devices">
+{{range .Data.Rows}}  <li>
+    <span class="device"><a href="/platform/accounts/{{.ID}}">{{if .Email}}{{.Email}}{{else}}{{.ID}}{{end}}</a>{{if .Name}} · {{.Name}}{{end}} · {{template "status" args $ .Status}}</span>
+    <span class="device-meta">{{$.M "platform.admins.since"}} {{.Granted}}{{if .GrantedBy}} · {{$.M "platform.admins.by"}} {{.GrantedBy}}{{end}}</span>
+    <form method="post" action="/platform/admins/{{.ID}}/remove">
+      {{template "reason" args $ .ID}}
+      <button type="submit" class="danger" aria-label="{{$.M "platform.admins.remove"}} {{.Email}}">{{$.M "platform.admins.remove"}}</button>
+    </form>
+  </li>
+{{end}}</ul>
+{{if .Data.Next}}<p class="alt"><a href="/platform/admins?after={{.Data.Next}}">{{.M "platform.next"}}</a></p>{{end}}
+<section>
+<h2>{{.M "platform.admins.grant"}}</h2>
+<p>{{.M "platform.admins.grant_body"}}</p>
+{{if .Recent}}<form method="post" action="/platform/admins">
+  <label for="account">{{.M "platform.account.id"}}</label>
+  <input id="account" name="account" type="text" placeholder="acc_…" autocapitalize="none" spellcheck="false" required>
+  {{template "reason" args . "grant"}}
+  <button type="submit">{{.M "platform.admins.grant"}}</button>
+</form>{{else}}{{template "confirm" args . "/platform/admins"}}{{end}}
+</section>
+{{end}}

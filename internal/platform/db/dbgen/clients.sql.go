@@ -189,7 +189,7 @@ func (q *Queries) GetEnablement(ctx context.Context, arg GetEnablementParams) (G
 }
 
 const getTenantBySlug = `-- name: GetTenantBySlug :one
-SELECT id, slug, name, status, suspended_at, purge_after, created_at, updated_at FROM tenants WHERE slug = $1
+SELECT id, slug, name, status, suspended_at, purge_after, created_at, updated_at, version FROM tenants WHERE slug = $1
 `
 
 func (q *Queries) GetTenantBySlug(ctx context.Context, slug string) (Tenant, error) {
@@ -204,6 +204,7 @@ func (q *Queries) GetTenantBySlug(ctx context.Context, slug string) (Tenant, err
 		&i.PurgeAfter,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -390,7 +391,7 @@ func (q *Queries) InsertServiceClientSettings(ctx context.Context, arg InsertSer
 
 const insertTenant = `-- name: InsertTenant :one
 INSERT INTO tenants (id, slug, name) VALUES ($1, $2, $3)
-RETURNING id, slug, name, status, suspended_at, purge_after, created_at, updated_at
+RETURNING id, slug, name, status, suspended_at, purge_after, created_at, updated_at, version
 `
 
 type InsertTenantParams struct {
@@ -411,6 +412,7 @@ func (q *Queries) InsertTenant(ctx context.Context, arg InsertTenantParams) (Ten
 		&i.PurgeAfter,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -433,6 +435,56 @@ func (q *Queries) ListActiveClientSecretHashes(ctx context.Context, clientID uui
 			return nil, err
 		}
 		items = append(items, secret_hash)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listClientsOfPlatform = `-- name: ListClientsOfPlatform :many
+SELECT id, client_id, version, owner, owner_tenant_id, type, name, first_party, development, token_endpoint_auth, backchannel_logout_uri, post_logout_redirect_uris, audience, introspection_enabled, allowed_scopes, enabled, created_at, updated_at, pkce_optional FROM clients WHERE owner = 'platform' AND id > $1::uuid ORDER BY id LIMIT $2
+`
+
+type ListClientsOfPlatformParams struct {
+	After    uuid.UUID
+	PageSize int32
+}
+
+// A page of the Clients the Platform owns, disabled ones included.
+func (q *Queries) ListClientsOfPlatform(ctx context.Context, arg ListClientsOfPlatformParams) ([]Client, error) {
+	rows, err := q.db.Query(ctx, listClientsOfPlatform, arg.After, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Client{}
+	for rows.Next() {
+		var i Client
+		if err := rows.Scan(
+			&i.ID,
+			&i.ClientID,
+			&i.Version,
+			&i.Owner,
+			&i.OwnerTenantID,
+			&i.Type,
+			&i.Name,
+			&i.FirstParty,
+			&i.Development,
+			&i.TokenEndpointAuth,
+			&i.BackchannelLogoutUri,
+			&i.PostLogoutRedirectUris,
+			&i.Audience,
+			&i.IntrospectionEnabled,
+			&i.AllowedScopes,
+			&i.Enabled,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.PkceOptional,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -636,6 +688,63 @@ func (q *Queries) ListTenantClients(ctx context.Context, arg ListTenantClientsPa
 	return items, nil
 }
 
+const listTenantsUsingClient = `-- name: ListTenantsUsingClient :many
+SELECT tenant_id FROM tenant_client_enablements WHERE client_id = $1 AND enabled ORDER BY tenant_id
+`
+
+// Where a Platform Client is enabled.
+func (q *Queries) ListTenantsUsingClient(ctx context.Context, clientID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listTenantsUsingClient, clientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var tenant_id uuid.UUID
+		if err := rows.Scan(&tenant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockClient = `-- name: LockClient :one
+SELECT id, client_id, version, owner, owner_tenant_id, type, name, first_party, development, token_endpoint_auth, backchannel_logout_uri, post_logout_redirect_uris, audience, introspection_enabled, allowed_scopes, enabled, created_at, updated_at, pkce_optional FROM clients WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// As LockTenantClient, whoever owns it (platform scope).
+func (q *Queries) LockClient(ctx context.Context, id uuid.UUID) (Client, error) {
+	row := q.db.QueryRow(ctx, lockClient, id)
+	var i Client
+	err := row.Scan(
+		&i.ID,
+		&i.ClientID,
+		&i.Version,
+		&i.Owner,
+		&i.OwnerTenantID,
+		&i.Type,
+		&i.Name,
+		&i.FirstParty,
+		&i.Development,
+		&i.TokenEndpointAuth,
+		&i.BackchannelLogoutUri,
+		&i.PostLogoutRedirectUris,
+		&i.Audience,
+		&i.IntrospectionEnabled,
+		&i.AllowedScopes,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PkceOptional,
+	)
+	return i, err
+}
+
 const lockEnablement = `-- name: LockEnablement :one
 SELECT enabled, version FROM tenant_client_enablements
 WHERE tenant_id = $1 AND client_id = $2 FOR UPDATE
@@ -713,8 +822,9 @@ func (q *Queries) PurgeUsedClientAssertions(ctx context.Context, before pgtype.T
 const updateClient = `-- name: UpdateClient :exec
 UPDATE clients
 SET name = $1, post_logout_redirect_uris = $2, allowed_scopes = $3,
-    backchannel_logout_uri = $4, introspection_enabled = $5, enabled = $6
-WHERE id = $7
+    backchannel_logout_uri = $4, introspection_enabled = $5, enabled = $6,
+    pkce_optional = $7, first_party = $8
+WHERE id = $9
 `
 
 type UpdateClientParams struct {
@@ -724,6 +834,8 @@ type UpdateClientParams struct {
 	BackchannelLogoutUri   pgtype.Text
 	IntrospectionEnabled   bool
 	Enabled                bool
+	PkceOptional           bool
+	FirstParty             bool
 	ID                     uuid.UUID
 }
 
@@ -735,6 +847,8 @@ func (q *Queries) UpdateClient(ctx context.Context, arg UpdateClientParams) erro
 		arg.BackchannelLogoutUri,
 		arg.IntrospectionEnabled,
 		arg.Enabled,
+		arg.PkceOptional,
+		arg.FirstParty,
 		arg.ID,
 	)
 	return err

@@ -55,6 +55,18 @@ WHERE owner_tenant_id = @tenant_id::uuid AND id > @after::uuid
   AND (sqlc.narg(type)::client_type IS NULL OR type = sqlc.narg(type)::client_type)
 ORDER BY id LIMIT @page_size;
 
+-- name: ListClientsOfPlatform :many
+-- A page of the Clients the Platform owns, disabled ones included.
+SELECT * FROM clients WHERE owner = 'platform' AND id > @after::uuid ORDER BY id LIMIT @page_size;
+
+-- name: LockClient :one
+-- As LockTenantClient, whoever owns it (platform scope).
+SELECT * FROM clients WHERE id = @id FOR NO KEY UPDATE;
+
+-- name: ListTenantsUsingClient :many
+-- Where a Platform Client is enabled.
+SELECT tenant_id FROM tenant_client_enablements WHERE client_id = @client_id AND enabled ORDER BY tenant_id;
+
 -- name: LockTenantClient :one
 -- For any change of a Client or of what it defines (Roles, Permissions): one
 -- at a time. Members keep signing in meanwhile (their Grants only need the
@@ -74,7 +86,8 @@ WHERE tenant_id = @tenant_id AND client_id = @client_id AND enabled FOR SHARE;
 -- name: UpdateClient :exec
 UPDATE clients
 SET name = @name, post_logout_redirect_uris = @post_logout_redirect_uris, allowed_scopes = @allowed_scopes,
-    backchannel_logout_uri = sqlc.narg(backchannel_logout_uri), introspection_enabled = @introspection_enabled, enabled = @enabled
+    backchannel_logout_uri = sqlc.narg(backchannel_logout_uri), introspection_enabled = @introspection_enabled, enabled = @enabled,
+    pkce_optional = @pkce_optional, first_party = @first_party
 WHERE id = @id;
 
 -- name: DeleteClient :execrows

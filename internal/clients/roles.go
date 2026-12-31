@@ -481,6 +481,25 @@ func FindRole(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, id uuid.UUID, 
 	return rows[0].ID, nil
 }
 
+// AssignableRole is a Role a Tenant can give a Member, with its Client's name.
+type AssignableRole struct {
+	ID           uuid.UUID
+	Name, Client string
+}
+
+// AssignableRoles lists what FindRole finds for the Tenant.
+func AssignableRoles(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) ([]AssignableRole, error) {
+	rows, err := dbgen.New(tx).ListTenantRoles(ctx, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("clients: list tenant roles: %w", err)
+	}
+	out := make([]AssignableRole, len(rows))
+	for i, r := range rows {
+		out[i] = AssignableRole{ID: r.ID, Name: r.Name, Client: r.ClientName}
+	}
+	return out, nil
+}
+
 // ResolveAuthority returns the Roles the Account holds in the Tenant for
 // the audience Client, and the Permissions they bundle. Roles of other
 // Clients are left out; without an active Membership there are none. tx is

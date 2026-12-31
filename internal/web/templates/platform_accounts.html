@@ -1,0 +1,8 @@
+{{define "content"}}
+<p>{{.M "platform.accounts.intro"}}</p>
+<form method="post" action="/platform/accounts">{{template "csrf" .}}
+  <label for="identifier">{{.M "platform.accounts.identifier"}}</label>
+  <input id="identifier" name="identifier" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required autofocus>
+  <button type="submit">{{.M "platform.find"}}</button>
+</form>
+{{end}}

@@ -1,0 +1,1 @@
+A Platform Admin deleted {{.Tenant}} with its data. Your account stays. If you think this is a mistake, contact support.

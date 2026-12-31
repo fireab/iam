@@ -134,3 +134,41 @@ func id(u uuid.NullUUID) *uuid.UUID {
 	}
 	return &u.UUID
 }
+
+// GlobalQuery selects a page of every Tenant's log and the platform's
+// together. A zero value does not filter.
+type GlobalQuery struct {
+	From, To time.Time // From is included, To is not
+	Tenant   uuid.UUID
+	Action   string
+	Result   Result
+	// At most one of these two.
+	ByAccount, ByClient uuid.UUID
+	About               uuid.UUID // the subject
+	Before              Position
+	PageSize            int32
+}
+
+// ListAll returns a page of the whole log, newest first. tx is
+// platform-scoped.
+func ListAll(ctx context.Context, tx pgx.Tx, q GlobalQuery) ([]Entry, error) {
+	p := dbgen.ListAllAuditEventsParams{
+		BeforeTime: bound(q.Before.At, pgtype.Infinity), BeforeID: q.Before.ID,
+		FromTime: bound(q.From, pgtype.NegativeInfinity), ToTime: bound(q.To, pgtype.Infinity),
+		TenantID: some(q.Tenant), Action: q.Action, Result: string(q.Result), ActorTypes: []string{},
+		SubjectAccountID: some(q.About), PageSize: q.PageSize,
+	}
+	switch {
+	case q.ByAccount != uuid.Nil:
+		p.ActorTypes, p.ActorID = []string{string(ActorAccount), string(ActorPlatformAdmin)}, some(q.ByAccount)
+	case q.ByClient != uuid.Nil:
+		p.ActorTypes, p.ActorID = []string{string(ActorServiceClient)}, some(q.ByClient)
+	}
+	rows, err := dbgen.New(tx).ListAllAuditEvents(ctx, p)
+	if err != nil {
+		return nil, fmt.Errorf("audit: list all: %w", err)
+	}
+	return entries(rows)
+}
+
+func some(u uuid.UUID) uuid.NullUUID { return uuid.NullUUID{UUID: u, Valid: u != uuid.Nil} }

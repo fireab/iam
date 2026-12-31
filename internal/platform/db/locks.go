@@ -28,6 +28,9 @@ const (
 	LockJobOrphans         int32 = 12
 	LockJobTenantPurge     int32 = 13
 
+	// LockPlatformAdmins serialises changes that could leave no Platform Admin.
+	LockPlatformAdmins int32 = 14
+
 	// LockNamespaceAudit is the namespace of per-chain audit locks; the
 	// second key is hashtext(chain_key), so chains get their own space.
 	LockNamespaceAudit int32 = 0x1A4E

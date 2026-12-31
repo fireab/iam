@@ -17,6 +17,7 @@ import (
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/onboarding"
+	"github.com/fireab/iam/internal/platformadmin"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
 )
@@ -314,6 +315,8 @@ func portalError(err error) string {
 		{identity.ErrIdentifierTaken, "login.error.identifier_taken"},
 		{identity.ErrLastIdentifier, "account.error.last_identifier"},
 		{account.ErrSMSPhone, "account.error.sms_phone"},
+		{platformadmin.ErrIsAdmin, "account.error.admin_passkeys"},
+		{platformadmin.ErrLastAdmin, "account.error.last_admin"},
 		{account.ErrNotAPhone, "account.error.gone"},
 		{identity.ErrNotFound, "account.error.gone"},
 		{identity.ErrNotVerified, "account.error.gone"},

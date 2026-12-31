@@ -7,8 +7,8 @@ The spec has the exact schemas, errors and examples; this page has the rules beh
 ## 1. Authentication & scoping
 
 - **Tenant callers:** a Service Client gets a token with `client_credentials` (`private_key_jwt` preferred). **`tenant_id` comes from the token only.** A path or body that names another Tenant gets `404` (not `403`, so the response doesn't reveal that the Tenant exists).
-- **How a call is checked** (123ru7v3k7b, `internal/httpapi`): the scopes an operation needs are read at startup from its `security` in the spec, so the spec and the check cannot differ. An operation with several `managementToken` entries needs one of them. The token must be a Service Client's (`aud` = the issuer, no `sid`, `sub` = `client_id`), its Client enabled and its Tenant active now, and its scopes still in the Client's `api_scopes`. Handlers take the Tenant from the verified token only: through `httpapi.InTenant`, which has no parameter for it, or by handing the caller's `TenantID` to a domain service that opens its own transaction (`onboarding.Create`).
-- **Tenant Admins in the console** and **Platform Admins** go through the same API layer, using session-bound internal tokens (M6; until then the API takes a Service Client's token only). Platform calls are under `/api/v1/platform/*`, need the `platform:*` scopes ([03](03-protocols.md) §6), and **require an `X-IAM-Reason` header**, on reads too (ADR 0005).
+- **How a call is checked** (123ru7v3k7b, `internal/httpapi`): the scopes a tenant operation needs are read at startup from its `security` in the spec, so the spec and the check cannot differ. An operation with several `managementToken` entries needs one of them. The token must be a Service Client's (`aud` = the issuer, no `sid`, `sub` = `client_id`), its Client enabled and its Tenant active now, and its scopes still in the Client's `api_scopes`. Handlers take the Tenant from the verified token only: through `httpapi.InTenant`, which has no parameter for it, or by handing the caller's `TenantID` to a domain service that opens its own transaction (`onboarding.Create`).
+- **Tenant Admins in the console** go through the same API layer (123ru7v3chd; until then the tenant endpoints take a Service Client's token only). **Platform Admins** call with the session of the Platform console (§4). Platform calls are under `/api/v1/platform/*`, need the `platform:*` scopes ([03](03-protocols.md) §6), and **require an `X-IAM-Reason` header**, on reads too (ADR 0005).
 - Every write: requires an `Idempotency-Key` header on POST, writes an audit event and an outbox event in the same transaction, and requires `If-Match: <etag>` on PATCH and PUT, for optimistic concurrency. Without it the answer is `400`, with an older version `412`. The entity tag is the `ETag` header and the `etag` member of the resource, so a list gives it too.
 - An `Idempotency-Key` belongs to the caller. The first request still running: `409 idempotency_in_progress`. Used before with another request: `422 idempotency_key_reused`. The answer is kept for 24 hours, encrypted, because some show a secret once (a Client secret, recovery codes) and a retry must get the same answer. An answer of `5xx` or `429` is not kept: the retry runs again. A POST may run for 30 seconds; one that never answered (a crash) frees its key after a minute. Known gap: the answer is stored just after the change is committed, not with it. If the IAM stops between the two, a retry after that minute runs again: it gets a refusal where the change is unique (such as `409 already_member`), but creates a second Client, webhook endpoint or asset, or a second new secret, where it is not.
 
@@ -94,7 +94,16 @@ What can be changed with PATCH also has `GET .../{id}`, with its `ETag`. Besides
 | `GET/POST/PATCH /clients` (owner = platform), `PATCH /clients/{cli}/first-party` | Platform Clients |
 | `GET/POST /admins`, `DELETE /admins/{acc}` | Platform Admins |
 | `POST /keys:rotate`, `GET /keys` | Signing keys |
-| `GET /audit-events` | Global audit (reading it is itself audited); comes with the Platform console (123ru7v3che), as nobody has a `platform:audit` token before |
+| `GET /audit-events` | Global audit (reading it is itself audited) |
+
+Built in 123ru7v3che. The Platform console's pages (`/platform/*`) call the same code (`internal/platformadmin`) and not these endpoints.
+
+- **Authentication.** The session of the Platform console: the cookie `__Host-iam_platform`, set by a passkey sign-in of a Platform Admin (docs/08 §6). A bearer token opens nothing here, whatever its scopes, and neither does an ordinary IAM Session. A write also needs the `Origin` and `X-CSRF-Token` checks of §5, with the token of the console's pages. The `platform:*` scopes in the spec name what each operation is about; a Platform Admin has all of them.
+- **The reason.** `X-IAM-Reason` is 1 to 500 characters on one line, percent-encoded as UTF-8, because a header carries ASCII only. Without it: `400 reason_missing`. It goes into the audit event of the call, reads included, and into the notices.
+- **A recent sign-in.** Giving the Platform Admin role, a direct Membership and deleting a Tenant need a passkey sign-in of the last 10 minutes (`403 reauthentication_required`).
+- **Platform Admins are protected from each other's haste.** The Account of a Platform Admin cannot be disabled or have its MFA reset before the role is removed, and the last one who can sign in cannot be removed (`409 last_platform_admin`).
+- **First-party** is set for a Client of a Tenant too. Nothing else of a Tenant's Client can be changed here.
+- Rate limits count per Account, as under `/me`.
 
 ## 5. Account (self-service) endpoints
 

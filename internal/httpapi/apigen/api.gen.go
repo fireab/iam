@@ -1727,6 +1727,9 @@ type DirectMemberCreate struct {
 	// Examples: {"farmer_group":"G-17","region":"Oromia"}
 	Attributes *TenantAttributes `json:"attributes,omitempty"`
 	Roles      *[]RoleId         `json:"roles,omitempty"`
+
+	// TenantAdmin Makes the Member a Tenant Admin, who is told what Platform Admins do to the Tenant.
+	TenantAdmin *bool `json:"tenant_admin,omitempty"`
 }
 
 // EnablementUpdate defines model for EnablementUpdate.
@@ -2417,7 +2420,7 @@ type PolicyChange struct {
 // | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
-// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `csrf_invalid` | A write with a session cookie (`/me`, `/platform`) without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
@@ -2445,7 +2448,7 @@ type PolicyChange struct {
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
 // | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
-// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `account_not_eligible` | The Account cannot be given the Platform Admin role or a direct Membership |
 // | 422 | `code_invalid` | The code is wrong or expired |
 // | 422 | `password_incorrect` | The current password is wrong |
 // | 422 | `password_refused` | The password is too short or breached |
@@ -3243,7 +3246,7 @@ type WebhookIdPath = WebhookId
 // | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
-// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `csrf_invalid` | A write with a session cookie (`/me`, `/platform`) without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
@@ -3271,7 +3274,7 @@ type WebhookIdPath = WebhookId
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
 // | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
-// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `account_not_eligible` | The Account cannot be given the Platform Admin role or a direct Membership |
 // | 422 | `code_invalid` | The code is wrong or expired |
 // | 422 | `password_incorrect` | The current password is wrong |
 // | 422 | `password_refused` | The password is too short or breached |
@@ -3293,7 +3296,7 @@ type BadRequest = Problem
 // | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
-// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `csrf_invalid` | A write with a session cookie (`/me`, `/platform`) without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
@@ -3321,7 +3324,7 @@ type BadRequest = Problem
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
 // | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
-// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `account_not_eligible` | The Account cannot be given the Platform Admin role or a direct Membership |
 // | 422 | `code_invalid` | The code is wrong or expired |
 // | 422 | `password_incorrect` | The current password is wrong |
 // | 422 | `password_refused` | The password is too short or breached |
@@ -3343,7 +3346,7 @@ type Busy = Problem
 // | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
-// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `csrf_invalid` | A write with a session cookie (`/me`, `/platform`) without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
@@ -3371,7 +3374,7 @@ type Busy = Problem
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
 // | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
-// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `account_not_eligible` | The Account cannot be given the Platform Admin role or a direct Membership |
 // | 422 | `code_invalid` | The code is wrong or expired |
 // | 422 | `password_incorrect` | The current password is wrong |
 // | 422 | `password_refused` | The password is too short or breached |
@@ -3393,7 +3396,7 @@ type Conflict = Problem
 // | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
-// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `csrf_invalid` | A write with a session cookie (`/me`, `/platform`) without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
@@ -3421,7 +3424,7 @@ type Conflict = Problem
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
 // | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
-// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `account_not_eligible` | The Account cannot be given the Platform Admin role or a direct Membership |
 // | 422 | `code_invalid` | The code is wrong or expired |
 // | 422 | `password_incorrect` | The current password is wrong |
 // | 422 | `password_refused` | The password is too short or breached |
@@ -3443,7 +3446,7 @@ type Forbidden = Problem
 // | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
-// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `csrf_invalid` | A write with a session cookie (`/me`, `/platform`) without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
@@ -3471,7 +3474,7 @@ type Forbidden = Problem
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
 // | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
-// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `account_not_eligible` | The Account cannot be given the Platform Admin role or a direct Membership |
 // | 422 | `code_invalid` | The code is wrong or expired |
 // | 422 | `password_incorrect` | The current password is wrong |
 // | 422 | `password_refused` | The password is too short or breached |
@@ -3493,7 +3496,7 @@ type InternalError = Problem
 // | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
-// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `csrf_invalid` | A write with a session cookie (`/me`, `/platform`) without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
@@ -3521,7 +3524,7 @@ type InternalError = Problem
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
 // | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
-// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `account_not_eligible` | The Account cannot be given the Platform Admin role or a direct Membership |
 // | 422 | `code_invalid` | The code is wrong or expired |
 // | 422 | `password_incorrect` | The current password is wrong |
 // | 422 | `password_refused` | The password is too short or breached |
@@ -3543,7 +3546,7 @@ type NotFound = Problem
 // | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
-// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `csrf_invalid` | A write with a session cookie (`/me`, `/platform`) without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
@@ -3571,7 +3574,7 @@ type NotFound = Problem
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
 // | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
-// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `account_not_eligible` | The Account cannot be given the Platform Admin role or a direct Membership |
 // | 422 | `code_invalid` | The code is wrong or expired |
 // | 422 | `password_incorrect` | The current password is wrong |
 // | 422 | `password_refused` | The password is too short or breached |
@@ -3593,7 +3596,7 @@ type PayloadTooLarge = Problem
 // | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
-// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `csrf_invalid` | A write with a session cookie (`/me`, `/platform`) without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
@@ -3621,7 +3624,7 @@ type PayloadTooLarge = Problem
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
 // | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
-// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `account_not_eligible` | The Account cannot be given the Platform Admin role or a direct Membership |
 // | 422 | `code_invalid` | The code is wrong or expired |
 // | 422 | `password_incorrect` | The current password is wrong |
 // | 422 | `password_refused` | The password is too short or breached |
@@ -3643,7 +3646,7 @@ type PreconditionFailed = Problem
 // | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
-// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `csrf_invalid` | A write with a session cookie (`/me`, `/platform`) without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
@@ -3671,7 +3674,7 @@ type PreconditionFailed = Problem
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
 // | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
-// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `account_not_eligible` | The Account cannot be given the Platform Admin role or a direct Membership |
 // | 422 | `code_invalid` | The code is wrong or expired |
 // | 422 | `password_incorrect` | The current password is wrong |
 // | 422 | `password_refused` | The password is too short or breached |
@@ -3693,7 +3696,7 @@ type TooManyRequests = Problem
 // | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
-// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `csrf_invalid` | A write with a session cookie (`/me`, `/platform`) without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
@@ -3721,7 +3724,7 @@ type TooManyRequests = Problem
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
 // | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
-// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `account_not_eligible` | The Account cannot be given the Platform Admin role or a direct Membership |
 // | 422 | `code_invalid` | The code is wrong or expired |
 // | 422 | `password_incorrect` | The current password is wrong |
 // | 422 | `password_refused` | The password is too short or breached |
@@ -3743,7 +3746,7 @@ type Unauthorized = Problem
 // | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
-// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `csrf_invalid` | A write with a session cookie (`/me`, `/platform`) without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
@@ -3771,7 +3774,7 @@ type Unauthorized = Problem
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
 // | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
-// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `account_not_eligible` | The Account cannot be given the Platform Admin role or a direct Membership |
 // | 422 | `code_invalid` | The code is wrong or expired |
 // | 422 | `password_incorrect` | The current password is wrong |
 // | 422 | `password_refused` | The password is too short or breached |
@@ -3793,7 +3796,7 @@ type UnprocessableContent = Problem
 // | 400 | `reason_missing` | A platform call without `X-IAM-Reason` |
 // | 401 | `unauthenticated` | No valid token or session |
 // | 403 | `insufficient_scope` | The token lacks the scope |
-// | 403 | `csrf_invalid` | A `/me` write without a valid CSRF token |
+// | 403 | `csrf_invalid` | A write with a session cookie (`/me`, `/platform`) without a valid CSRF token |
 // | 403 | `reauthentication_required` | The sign-in is too long ago for this action, or did not pass the second factor |
 // | 403 | `not_owner` | The Platform defines this, not the Tenant |
 // | 404 | `not_found` | No such resource, or it belongs to another Tenant |
@@ -3821,7 +3824,7 @@ type UnprocessableContent = Problem
 // | 422 | `claim_reserved` | The IAM sets this claim itself |
 // | 422 | `template_invalid` | A wrong or missing placeholder, a missing subject, or too long |
 // | 422 | `url_not_allowed` | Not HTTPS, or a private address |
-// | 422 | `account_not_eligible` | The Account cannot become a Platform Admin |
+// | 422 | `account_not_eligible` | The Account cannot be given the Platform Admin role or a direct Membership |
 // | 422 | `code_invalid` | The code is wrong or expired |
 // | 422 | `password_incorrect` | The current password is wrong |
 // | 422 | `password_refused` | The password is too short or breached |
@@ -19070,6 +19073,22 @@ func (response RemoveMyPasskey404ApplicationProblemPlusJSONResponse) VisitRemove
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemoveMyPasskey409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response RemoveMyPasskey409ApplicationProblemPlusJSONResponse) VisitRemoveMyPasskeyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
 	_, err := buf.WriteTo(w)
 	return err
 }

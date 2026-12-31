@@ -11,6 +11,7 @@ import (
 
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
+	"github.com/fireab/iam/internal/platformadmin"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/stepup"
 )
@@ -84,6 +85,27 @@ func (l *Login) passkeySubmit(w http.ResponseWriter, r *http.Request) {
 // checkPasskey checks the form's answer to BeginLogin(request) and returns
 // whose passkey it is. A refused one (mfa.ErrPasskey) is recorded.
 func (l *Login) checkPasskey(r *http.Request, request string, at loginAt) (uuid.UUID, primaryAuth, error) {
+	pk, err := l.passkeyLogin(r, request, at)
+	if err != nil {
+		return uuid.Nil, primaryAuth{}, err
+	}
+	idents, err := l.identifiers(r.Context(), pk.AccountID)
+	if err != nil {
+		return uuid.Nil, primaryAuth{}, err
+	}
+	kind := identity.KindEmail
+	if i, ok := identity.Preferred(idents, identity.KindPhone); ok && i.Verified() {
+		if e, ok := identity.Preferred(idents, identity.KindEmail); !ok || !e.Verified() {
+			kind = identity.KindPhone
+		}
+	}
+	return pk.AccountID, primaryAuth{kind: kind, amr: pk.Method, hold: func(tx pgx.Tx) error {
+		return l.cfg.Passkeys.Hold(r.Context(), tx, pk.ID)
+	}}, nil
+}
+
+// passkeyLogin is checkPasskey without the Account's data.
+func (l *Login) passkeyLogin(r *http.Request, request string, at loginAt) (mfa.Passkey, error) {
 	ctx := r.Context()
 	actor := requestActor(r)
 	pk, err := l.cfg.Passkeys.Login(ctx, passkeyAnswer(r, request), actor)
@@ -95,22 +117,7 @@ func (l *Login) checkPasskey(r *http.Request, request string, at loginAt) (uuid.
 		}
 		l.recordFailure(ctx, actor, subject, at, "bad_passkey")
 	}
-	if err != nil {
-		return uuid.Nil, primaryAuth{}, err
-	}
-	idents, err := l.identifiers(ctx, pk.AccountID)
-	if err != nil {
-		return uuid.Nil, primaryAuth{}, err
-	}
-	kind := identity.KindEmail
-	if i, ok := identity.Preferred(idents, identity.KindPhone); ok && i.Verified() {
-		if e, ok := identity.Preferred(idents, identity.KindEmail); !ok || !e.Verified() {
-			kind = identity.KindPhone
-		}
-	}
-	return pk.AccountID, primaryAuth{kind: kind, amr: pk.Method, hold: func(tx pgx.Tx) error {
-		return l.cfg.Passkeys.Hold(ctx, tx, pk.ID)
-	}}, nil
+	return pk, err
 }
 
 // passkeyStep is the ceremony the step takes a passkey for: one the Account
@@ -154,6 +161,9 @@ func (l *Login) stepUpPasskeyOptions(w http.ResponseWriter, r *http.Request) {
 	var o mfa.Options
 	var err error
 	if kind == mfa.CeremonyEnroll {
+		if !l.mayEnrollPasskey(v) {
+			return
+		}
 		var name string
 		if name, err = l.accountName(ctx, v.st.AccountID); err == nil {
 			o, err = l.cfg.Passkeys.BeginEnroll(ctx, v.st.AccountID, name, v.st.ID)
@@ -207,8 +217,24 @@ func (l *Login) stepUpPasskeyEnroll(w http.ResponseWriter, r *http.Request) {
 		l.toNextStep(v)
 		return
 	}
+	if !l.mayEnrollPasskey(v) {
+		return
+	}
 	pk, err := l.cfg.Passkeys.Enroll(r.Context(), v.st.AccountID, v.sess.ID, passkeyAnswer(r, v.st.ID), session.DeviceLabel(r.UserAgent()), v.actor())
 	l.passkeyDone(v, pk, err, false)
+}
+
+// mayEnrollPasskey refuses a Platform Admin, whose passkeys are managed in the
+// Platform console.
+func (l *Login) mayEnrollPasskey(v stepUpView) bool {
+	err := l.cfg.Admin.MayChangePasskeys(v.r.Context(), v.st.AccountID)
+	switch {
+	case errors.Is(err, platformadmin.ErrIsAdmin):
+		l.fail(v.w, http.StatusForbidden, v.lc, "account.error.admin_passkeys")
+	case err != nil:
+		l.serverError(v.w, v.r, v.lc, "passkey enrollment", err)
+	}
+	return err == nil
 }
 
 // passkeyDone records a verified passkey on the IAM Session, as its primary

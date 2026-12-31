@@ -54,6 +54,8 @@ type Querier interface {
 	CountDeadOutbox(ctx context.Context) (int64, error)
 	CountMembers(ctx context.Context, tenantID uuid.UUID) (int64, error)
 	CountPasskeys(ctx context.Context, accountID uuid.UUID) (int64, error)
+	// Those that can sign in without a password.
+	CountSignInPasskeys(ctx context.Context, accountID uuid.UUID) (int64, error)
 	CountUnusedRecoveryCodes(ctx context.Context, accountID uuid.UUID) (int64, error)
 	CountWebhookEndpoints(ctx context.Context, tenantID uuid.UUID) (int64, error)
 	// The RLS scope and Active Tenant of the current transaction (for tests and
@@ -75,11 +77,13 @@ type Querier interface {
 	DeleteMembership(ctx context.Context, arg DeleteMembershipParams) (Membership, error)
 	// Whatever state they are in: the Account is gone.
 	DeleteNoticesOf(ctx context.Context, accountID string) error
+	DeleteOtherPlatformAdmins(ctx context.Context, keep uuid.UUID) ([]uuid.UUID, error)
 	DeletePasskey(ctx context.Context, arg DeletePasskeyParams) (int64, error)
 	// An Account has at most one unconfirmed enrollment: starting a new one
 	// (or confirming) drops the others.
 	DeletePendingTOTP(ctx context.Context, accountID uuid.UUID) error
 	DeletePermission(ctx context.Context, arg DeletePermissionParams) error
+	DeletePlatformAdmin(ctx context.Context, accountID uuid.UUID) (int64, error)
 	DeleteRecoveryCodes(ctx context.Context, accountID uuid.UUID) error
 	DeleteRole(ctx context.Context, arg DeleteRoleParams) error
 	// Takes from the Role every Permission not in keep.
@@ -101,6 +105,9 @@ type Querier interface {
 	// A Client's mappings in one Tenant: per claim the Tenant's own row, else
 	// the one for every Tenant.
 	EffectiveClaimMappings(ctx context.Context, arg EffectiveClaimMappingsParams) ([]ClaimMapping, error)
+	// Back to what it was: being deleted, never activated, or active. No row when
+	// the Account does not exist or is not disabled.
+	EnableAccount(ctx context.Context, id uuid.UUID) (Account, error)
 	// Enables a Platform Client in the transaction's Tenant (RLS). No row is
 	// affected when it was enabled already, so concurrent calls change it once.
 	EnableClientInTenant(ctx context.Context, arg EnableClientInTenantParams) (int64, error)
@@ -120,6 +127,7 @@ type Querier interface {
 	// The Tenant of an Account's own Invitation (account scope).
 	GetAccountInvitationTenant(ctx context.Context, arg GetAccountInvitationTenantParams) (uuid.UUID, error)
 	GetActiveSession(ctx context.Context, id uuid.UUID) (IamSession, error)
+	// Not one of the Platform console.
 	GetActiveSessionByTokenHash(ctx context.Context, tokenHash []byte) (IamSession, error)
 	GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyRow, error)
 	// A Role as seen from the Tenant: its own Clients' Roles and the Platform
@@ -149,8 +157,11 @@ type Querier interface {
 	// The last event that may have hash_version 0 or 1; 0 for none.
 	GetLegacyChainEnd(ctx context.Context, chainKey string) (int64, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
+	// The announced key that PromoteNextSigningKey takes.
+	GetNextSigningKey(ctx context.Context) (GetNextSigningKeyRow, error)
 	GetPasswordCredential(ctx context.Context, accountID uuid.UUID) (PasswordCredential, error)
 	GetPendingTOTP(ctx context.Context, arg GetPendingTOTPParams) (TotpCredential, error)
+	GetPlatformAdmin(ctx context.Context, accountID uuid.UUID) (PlatformAdmin, error)
 	// The layers with their versions in one statement, so a cache entry is
 	// stored under the versions of exactly the content it holds.
 	GetPolicyLayers(ctx context.Context, arg GetPolicyLayersParams) (GetPolicyLayersRow, error)
@@ -187,6 +198,8 @@ type Querier interface {
 	// seconds). No row: there is no such Grant.
 	GrantIsLive(ctx context.Context, arg GrantIsLiveParams) (bool, error)
 	HasVerifiedIdentifier(ctx context.Context, arg HasVerifiedIdentifierParams) (bool, error)
+	// An active Tenant stays active until the transaction ends.
+	HoldActiveTenant(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	// For writing values: until they are committed, no definition they were
 	// checked against can change or go away. Take it before the Tenant's audit
 	// chain (any audited step): definition changes lock in that order.
@@ -225,6 +238,8 @@ type Querier interface {
 	InsertPasskey(ctx context.Context, arg InsertPasskeyParams) (int64, error)
 	// No row when the Client declares it already.
 	InsertPermission(ctx context.Context, arg InsertPermissionParams) (Permission, error)
+	// No row when the Account is one already.
+	InsertPlatformAdmin(ctx context.Context, arg InsertPlatformAdminParams) (PlatformAdmin, error)
 	InsertRecoveryCode(ctx context.Context, arg InsertRecoveryCodeParams) error
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) error
 	// No row when the Client has a Role of that name.
@@ -264,6 +279,8 @@ type Querier interface {
 	// scope. Ordered, so that two that end them all lock alike.
 	ListAccountTenants(ctx context.Context, accountID uuid.UUID) ([]uuid.UUID, error)
 	ListActiveClientSecretHashes(ctx context.Context, clientID uuid.UUID) ([][]byte, error)
+	// A page of every chain together, newest first (platform scope).
+	ListAllAuditEvents(ctx context.Context, arg ListAllAuditEventsParams) ([]AuditEvent, error)
 	ListAttributeDefs(ctx context.Context, tenantID uuid.UUID) ([]TenantAttributeDef, error)
 	// A page of definitions by ID, or one of them.
 	ListAttributeDefsPage(ctx context.Context, arg ListAttributeDefsPageParams) ([]TenantAttributeDef, error)
@@ -281,6 +298,8 @@ type Querier interface {
 	ListClientPoliciesInTenant(ctx context.Context, tenantID uuid.NullUUID) ([]ListClientPoliciesInTenantRow, error)
 	// A page of a Client's Roles as seen from the Tenant, or one of them.
 	ListClientRoles(ctx context.Context, arg ListClientRolesParams) ([]ListClientRolesRow, error)
+	// A page of the Clients the Platform owns, disabled ones included.
+	ListClientsOfPlatform(ctx context.Context, arg ListClientsOfPlatformParams) ([]Client, error)
 	ListConfirmedTOTP(ctx context.Context, accountID uuid.UUID) ([]TotpCredential, error)
 	// Also one that a Platform Admin disabled meanwhile: its owner asked first.
 	ListDeletionsDue(ctx context.Context, arg ListDeletionsDueParams) ([]uuid.UUID, error)
@@ -322,6 +341,7 @@ type Querier interface {
 	ListOwnMemberships(ctx context.Context, accountID uuid.UUID) ([]ListOwnMembershipsRow, error)
 	ListPasskeys(ctx context.Context, accountID uuid.UUID) ([]WebauthnCredential, error)
 	ListPermissionsByName(ctx context.Context, arg ListPermissionsByNameParams) ([]ListPermissionsByNameRow, error)
+	ListPlatformAdmins(ctx context.Context, arg ListPlatformAdminsParams) ([]PlatformAdmin, error)
 	// A page of the Platform Clients that are enabled globally, with their
 	// enablement in the Tenant (false, version 0 without a row there).
 	ListPlatformClients(ctx context.Context, arg ListPlatformClientsParams) ([]ListPlatformClientsRow, error)
@@ -336,7 +356,10 @@ type Querier interface {
 	// limit's scope (F11): the Tenant, or one Client in it when the Client
 	// Policy sets its own limit. Oldest first.
 	ListSessionsInScope(ctx context.Context, arg ListSessionsInScopeParams) ([]ListSessionsInScopeRow, error)
+	// What can be told about every key, newest first. Never the private key.
+	ListSigningKeys(ctx context.Context) ([]ListSigningKeysRow, error)
 	ListSubscribedEndpoints(ctx context.Context, arg ListSubscribedEndpointsParams) ([]uuid.UUID, error)
+	ListTenantAdmins(ctx context.Context, tenantID uuid.UUID) ([]uuid.UUID, error)
 	// A page of a Tenant's log, newest first. An Account named by a filter
 	// matches only within the given periods (audit.Mention); a Platform Admin as
 	// the actor always does.
@@ -348,7 +371,14 @@ type Querier interface {
 	// with the Client's row there, to check its row for every Tenant against
 	// each of them.
 	ListTenantPoliciesForClient(ctx context.Context, clientID uuid.UUID) ([]ListTenantPoliciesForClientRow, error)
+	// All that FindTenantRoles finds.
+	ListTenantRoles(ctx context.Context, tenantID uuid.UUID) ([]ListTenantRolesRow, error)
+	// A page of all Tenants, by ID (platform scope).
+	ListTenants(ctx context.Context, arg ListTenantsParams) ([]Tenant, error)
 	ListTenantsToPurge(ctx context.Context, arg ListTenantsToPurgeParams) ([]uuid.UUID, error)
+	// Where a Platform Client is enabled.
+	ListTenantsUsingClient(ctx context.Context, clientID uuid.UUID) ([]uuid.UUID, error)
+	ListTenantsWithGrants(ctx context.Context, clientID uuid.UUID) ([]uuid.UUID, error)
 	// At most 10 rows: each is compared under its own key version.
 	ListUnusedRecoveryCodes(ctx context.Context, accountID uuid.UUID) ([]ListUnusedRecoveryCodesRow, error)
 	ListWebhookDeliveries(ctx context.Context, arg ListWebhookDeliveriesParams) ([]ListWebhookDeliveriesRow, error)
@@ -371,6 +401,8 @@ type Querier interface {
 	LockAuditChain(ctx context.Context, arg LockAuditChainParams) error
 	// Serialises changes of one Client's mappings in one Tenant.
 	LockClaimMappings(ctx context.Context, lockKey string) error
+	// As LockTenantClient, whoever owns it (platform scope).
+	LockClient(ctx context.Context, id uuid.UUID) (Client, error)
 	// No row when the deletion was cancelled meanwhile. Nobody adds a Membership
 	// to it or cancels until the transaction ends.
 	LockDeletionDue(ctx context.Context, arg LockDeletionDueParams) (uuid.UUID, error)
@@ -400,11 +432,12 @@ type Querier interface {
 	// Serialises Grant creation for one Account in one Tenant (F11), so two
 	// devices signing in at once cannot both pass the session limit.
 	LockSessionLimit(ctx context.Context, lockKey string) error
+	LockSuspendedTenant(ctx context.Context, id uuid.UUID) (Tenant, error)
+	LockTenant(ctx context.Context, id uuid.UUID) (Tenant, error)
 	// For any change of a Client or of what it defines (Roles, Permissions): one
 	// at a time. Members keep signing in meanwhile (their Grants only need the
 	// row to stay).
 	LockTenantClient(ctx context.Context, arg LockTenantClientParams) (Client, error)
-	LockTenantToPurge(ctx context.Context, arg LockTenantToPurgeParams) (Tenant, error)
 	LockWebhookDelivery(ctx context.Context, arg LockWebhookDeliveryParams) (LockWebhookDeliveryRow, error)
 	LockWebhookEndpoint(ctx context.Context, arg LockWebhookEndpointParams) (WebhookEndpoint, error)
 	// Serialises registrations in one Tenant, so that they can be counted.
@@ -447,7 +480,7 @@ type Querier interface {
 	// A fresh primary authentication (Step-up rule 1): auth_time moves on, and
 	// with it the absolute end (counted from auth_time); the idle window starts
 	// over. The factors stay: the session's other Grants keep the level they
-	// reached.
+	// reached. A session of the Platform console keeps its absolute end.
 	ReauthenticateSession(ctx context.Context, arg ReauthenticateSessionParams) (IamSession, error)
 	RecordJobRun(ctx context.Context, name string) error
 	// No row when the Account is not active.
@@ -475,6 +508,7 @@ type Querier interface {
 	ReserveSMS(ctx context.Context, arg ReserveSMSParams) (int32, error)
 	// No row when it is not suspended, or its purge is due.
 	RestoreTenant(ctx context.Context, arg RestoreTenantParams) (Tenant, error)
+	RetireActiveSigningKey(ctx context.Context) (string, error)
 	// Every active Grant of an Account for one Client in one Tenant (tenant
 	// scope), whatever its IAM Session: its Consent was withdrawn.
 	RevokeAccountClientGrants(ctx context.Context, arg RevokeAccountClientGrantsParams) ([]RevokeAccountClientGrantsRow, error)
@@ -546,6 +580,7 @@ type Querier interface {
 	// No row when the Account does not exist or has another version.
 	UpdateProfile(ctx context.Context, arg UpdateProfileParams) (Account, error)
 	UpdateServiceClientSettings(ctx context.Context, arg UpdateServiceClientSettingsParams) error
+	UpdateTenant(ctx context.Context, arg UpdateTenantParams) (Tenant, error)
 	UpdateTenantPolicy(ctx context.Context, arg UpdateTenantPolicyParams) (int32, error)
 	UpdateWebhookEndpoint(ctx context.Context, arg UpdateWebhookEndpointParams) (WebhookEndpoint, error)
 	// No row when the mapping is there already as given.
@@ -569,6 +604,9 @@ type Querier interface {
 	// Records a private_key_jwt jti; 0 rows means it was used before.
 	UseClientAssertion(ctx context.Context, arg UseClientAssertionParams) (int64, error)
 	UsePasskey(ctx context.Context, arg UsePasskeyParams) error
+	// An active session of the Platform console. A use: its idle window starts
+	// over.
+	UsePlatformSession(ctx context.Context, tokenHash []byte) (IamSession, error)
 	// Accepts a time step once: a step at or before the last accepted one is a
 	// replay (two parallel requests with the same code: only one row updates).
 	UseTOTPStep(ctx context.Context, arg UseTOTPStepParams) (int64, error)

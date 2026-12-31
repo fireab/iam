@@ -20,7 +20,7 @@ SET verified_identifiers = array_append(array_remove(verified_identifiers, $1::u
     idle_expires_at      = least(now() + make_interval(secs => idle_timeout_s), expires_at)
 WHERE token_hash = $2 AND account_id = $3 AND status = 'active'
   AND idle_expires_at > now() AND expires_at > now()
-RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind
+RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind, platform_reason
 `
 
 type AddVerifiedIdentifierParams struct {
@@ -55,6 +55,7 @@ func (q *Queries) AddVerifiedIdentifier(ctx context.Context, arg AddVerifiedIden
 		&i.IdleTimeoutS,
 		&i.AbsoluteS,
 		&i.LoginKind,
+		&i.PlatformReason,
 	)
 	return i, err
 }
@@ -138,7 +139,7 @@ func (q *Queries) EndSessions(ctx context.Context, arg EndSessionsParams) ([]End
 }
 
 const getActiveSession = `-- name: GetActiveSession :one
-SELECT id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind FROM iam_sessions
+SELECT id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind, platform_reason FROM iam_sessions
 WHERE id = $1 AND status = 'active' AND idle_expires_at > now() AND expires_at > now()
 `
 
@@ -166,16 +167,18 @@ func (q *Queries) GetActiveSession(ctx context.Context, id uuid.UUID) (IamSessio
 		&i.IdleTimeoutS,
 		&i.AbsoluteS,
 		&i.LoginKind,
+		&i.PlatformReason,
 	)
 	return i, err
 }
 
 const getActiveSessionByTokenHash = `-- name: GetActiveSessionByTokenHash :one
-SELECT id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind FROM iam_sessions
-WHERE token_hash = $1 AND status = 'active'
+SELECT id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind, platform_reason FROM iam_sessions
+WHERE token_hash = $1 AND status = 'active' AND platform_reason IS NULL
   AND idle_expires_at > now() AND expires_at > now()
 `
 
+// Not one of the Platform console.
 func (q *Queries) GetActiveSessionByTokenHash(ctx context.Context, tokenHash []byte) (IamSession, error) {
 	row := q.db.QueryRow(ctx, getActiveSessionByTokenHash, tokenHash)
 	var i IamSession
@@ -200,6 +203,7 @@ func (q *Queries) GetActiveSessionByTokenHash(ctx context.Context, tokenHash []b
 		&i.IdleTimeoutS,
 		&i.AbsoluteS,
 		&i.LoginKind,
+		&i.PlatformReason,
 	)
 	return i, err
 }
@@ -228,27 +232,28 @@ func (q *Queries) GetSessionStatus(ctx context.Context, id uuid.UUID) (SessionSt
 
 const insertSession = `-- name: InsertSession :one
 INSERT INTO iam_sessions (id, token_hash, account_id, auth_time, amr, acr, user_agent, ip, device_label,
-                          idle_timeout_s, absolute_s, idle_expires_at, expires_at, login_kind)
+                          idle_timeout_s, absolute_s, idle_expires_at, expires_at, login_kind, platform_reason)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
-        $10, $11, $12, $13, $14)
-RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind
+        $10, $11, $12, $13, $14, $15)
+RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind, platform_reason
 `
 
 type InsertSessionParams struct {
-	ID            uuid.UUID
-	TokenHash     []byte
-	AccountID     uuid.UUID
-	AuthTime      pgtype.Timestamptz
-	Amr           []string
-	Acr           string
-	UserAgent     pgtype.Text
-	Ip            *netip.Addr
-	DeviceLabel   pgtype.Text
-	IdleTimeoutS  int32
-	AbsoluteS     int32
-	IdleExpiresAt pgtype.Timestamptz
-	ExpiresAt     pgtype.Timestamptz
-	LoginKind     IdentifierKind
+	ID             uuid.UUID
+	TokenHash      []byte
+	AccountID      uuid.UUID
+	AuthTime       pgtype.Timestamptz
+	Amr            []string
+	Acr            string
+	UserAgent      pgtype.Text
+	Ip             *netip.Addr
+	DeviceLabel    pgtype.Text
+	IdleTimeoutS   int32
+	AbsoluteS      int32
+	IdleExpiresAt  pgtype.Timestamptz
+	ExpiresAt      pgtype.Timestamptz
+	LoginKind      IdentifierKind
+	PlatformReason pgtype.Text
 }
 
 func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) (IamSession, error) {
@@ -267,6 +272,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) (I
 		arg.IdleExpiresAt,
 		arg.ExpiresAt,
 		arg.LoginKind,
+		arg.PlatformReason,
 	)
 	var i IamSession
 	err := row.Scan(
@@ -290,12 +296,13 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) (I
 		&i.IdleTimeoutS,
 		&i.AbsoluteS,
 		&i.LoginKind,
+		&i.PlatformReason,
 	)
 	return i, err
 }
 
 const listAccountSessions = `-- name: ListAccountSessions :many
-SELECT id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind FROM iam_sessions
+SELECT id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind, platform_reason FROM iam_sessions
 WHERE account_id = $1 AND status = 'active'
   AND idle_expires_at > now() AND expires_at > now()
 ORDER BY last_seen_at DESC, id
@@ -333,6 +340,7 @@ func (q *Queries) ListAccountSessions(ctx context.Context, accountID uuid.UUID) 
 			&i.IdleTimeoutS,
 			&i.AbsoluteS,
 			&i.LoginKind,
+			&i.PlatformReason,
 		); err != nil {
 			return nil, err
 		}
@@ -344,8 +352,32 @@ func (q *Queries) ListAccountSessions(ctx context.Context, accountID uuid.UUID) 
 	return items, nil
 }
 
+const listTenantsWithGrants = `-- name: ListTenantsWithGrants :many
+SELECT DISTINCT tenant_id FROM grants WHERE client_id = $1 AND status = 'active' ORDER BY tenant_id
+`
+
+func (q *Queries) ListTenantsWithGrants(ctx context.Context, clientID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listTenantsWithGrants, clientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var tenant_id uuid.UUID
+		if err := rows.Scan(&tenant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockActiveSessionOfAccount = `-- name: LockActiveSessionOfAccount :one
-SELECT id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind FROM iam_sessions
+SELECT id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind, platform_reason FROM iam_sessions
 WHERE token_hash = $1 AND account_id = $2 AND status = 'active'
   AND idle_expires_at > now() AND expires_at > now()
 FOR UPDATE
@@ -382,6 +414,7 @@ func (q *Queries) LockActiveSessionOfAccount(ctx context.Context, arg LockActive
 		&i.IdleTimeoutS,
 		&i.AbsoluteS,
 		&i.LoginKind,
+		&i.PlatformReason,
 	)
 	return i, err
 }
@@ -409,12 +442,12 @@ const reauthenticateSession = `-- name: ReauthenticateSession :one
 UPDATE iam_sessions
 SET auth_time       = $1,
     last_seen_at    = now(),
-    expires_at      = greatest(expires_at, $1::timestamptz + make_interval(secs => absolute_s)),
+    expires_at      = CASE WHEN platform_reason IS NULL THEN greatest(expires_at, $1::timestamptz + make_interval(secs => absolute_s)) ELSE expires_at END,
     idle_expires_at = least(now() + make_interval(secs => idle_timeout_s),
-                            greatest(expires_at, $1::timestamptz + make_interval(secs => absolute_s)))
+                            CASE WHEN platform_reason IS NULL THEN greatest(expires_at, $1::timestamptz + make_interval(secs => absolute_s)) ELSE expires_at END)
 WHERE token_hash = $2 AND account_id = $3 AND status = 'active'
   AND idle_expires_at > now() AND expires_at > now()
-RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind
+RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind, platform_reason
 `
 
 type ReauthenticateSessionParams struct {
@@ -426,7 +459,7 @@ type ReauthenticateSessionParams struct {
 // A fresh primary authentication (Step-up rule 1): auth_time moves on, and
 // with it the absolute end (counted from auth_time); the idle window starts
 // over. The factors stay: the session's other Grants keep the level they
-// reached.
+// reached. A session of the Platform console keeps its absolute end.
 func (q *Queries) ReauthenticateSession(ctx context.Context, arg ReauthenticateSessionParams) (IamSession, error) {
 	row := q.db.QueryRow(ctx, reauthenticateSession, arg.AuthTime, arg.TokenHash, arg.AccountID)
 	var i IamSession
@@ -451,6 +484,7 @@ func (q *Queries) ReauthenticateSession(ctx context.Context, arg ReauthenticateS
 		&i.IdleTimeoutS,
 		&i.AbsoluteS,
 		&i.LoginKind,
+		&i.PlatformReason,
 	)
 	return i, err
 }
@@ -462,7 +496,7 @@ SET idle_expires_at = least(now() + make_interval(secs => idle_timeout_s), expir
     amr             = $1,
     acr             = $2
 WHERE id = $3
-RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind
+RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind, platform_reason
 `
 
 type SetSessionFactorsParams struct {
@@ -497,6 +531,7 @@ func (q *Queries) SetSessionFactors(ctx context.Context, arg SetSessionFactorsPa
 		&i.IdleTimeoutS,
 		&i.AbsoluteS,
 		&i.LoginKind,
+		&i.PlatformReason,
 	)
 	return i, err
 }
@@ -511,7 +546,7 @@ SET last_seen_at    = now(),
         greatest(expires_at, auth_time + make_interval(secs => greatest(absolute_s, $2::integer)))),
     expires_at      = greatest(expires_at, auth_time + make_interval(secs => greatest(absolute_s, $2::integer)))
 WHERE id = $3 AND status = 'active' AND idle_expires_at > now() AND expires_at > now()
-RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind
+RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind, platform_reason
 `
 
 type TouchSessionParams struct {
@@ -548,6 +583,47 @@ func (q *Queries) TouchSession(ctx context.Context, arg TouchSessionParams) (Iam
 		&i.IdleTimeoutS,
 		&i.AbsoluteS,
 		&i.LoginKind,
+		&i.PlatformReason,
+	)
+	return i, err
+}
+
+const usePlatformSession = `-- name: UsePlatformSession :one
+UPDATE iam_sessions
+SET last_seen_at    = now(),
+    idle_expires_at = least(now() + make_interval(secs => idle_timeout_s), expires_at)
+WHERE token_hash = $1 AND status = 'active' AND platform_reason IS NOT NULL
+  AND idle_expires_at > now() AND expires_at > now()
+RETURNING id, token_hash, account_id, status, auth_time, amr, acr, verified_identifiers, user_agent, ip, device_label, last_seen_at, idle_expires_at, expires_at, revoked_at, revoked_reason, created_at, idle_timeout_s, absolute_s, login_kind, platform_reason
+`
+
+// An active session of the Platform console. A use: its idle window starts
+// over.
+func (q *Queries) UsePlatformSession(ctx context.Context, tokenHash []byte) (IamSession, error) {
+	row := q.db.QueryRow(ctx, usePlatformSession, tokenHash)
+	var i IamSession
+	err := row.Scan(
+		&i.ID,
+		&i.TokenHash,
+		&i.AccountID,
+		&i.Status,
+		&i.AuthTime,
+		&i.Amr,
+		&i.Acr,
+		&i.VerifiedIdentifiers,
+		&i.UserAgent,
+		&i.Ip,
+		&i.DeviceLabel,
+		&i.LastSeenAt,
+		&i.IdleExpiresAt,
+		&i.ExpiresAt,
+		&i.RevokedAt,
+		&i.RevokedReason,
+		&i.CreatedAt,
+		&i.IdleTimeoutS,
+		&i.AbsoluteS,
+		&i.LoginKind,
+		&i.PlatformReason,
 	)
 	return i, err
 }

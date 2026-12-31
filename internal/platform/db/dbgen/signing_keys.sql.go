@@ -54,6 +54,23 @@ func (q *Queries) GetActiveSigningKey(ctx context.Context) (GetActiveSigningKeyR
 	return i, err
 }
 
+const getNextSigningKey = `-- name: GetNextSigningKey :one
+SELECT kid, created_at FROM signing_keys WHERE status = 'next' ORDER BY created_at LIMIT 1
+`
+
+type GetNextSigningKeyRow struct {
+	Kid       string
+	CreatedAt pgtype.Timestamptz
+}
+
+// The announced key that PromoteNextSigningKey takes.
+func (q *Queries) GetNextSigningKey(ctx context.Context) (GetNextSigningKeyRow, error) {
+	row := q.db.QueryRow(ctx, getNextSigningKey)
+	var i GetNextSigningKeyRow
+	err := row.Scan(&i.Kid, &i.CreatedAt)
+	return i, err
+}
+
 const insertSigningKey = `-- name: InsertSigningKey :exec
 INSERT INTO signing_keys (id, kid, alg, public_jwk, private_enc, master_key_version, status, activated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -126,6 +143,47 @@ func (q *Queries) ListPublishedSigningKeys(ctx context.Context, retiredWindowSec
 	return items, nil
 }
 
+const listSigningKeys = `-- name: ListSigningKeys :many
+SELECT kid, alg, status, activated_at, retired_at, created_at FROM signing_keys ORDER BY created_at DESC, id DESC
+`
+
+type ListSigningKeysRow struct {
+	Kid         string
+	Alg         string
+	Status      KeyStatus
+	ActivatedAt pgtype.Timestamptz
+	RetiredAt   pgtype.Timestamptz
+	CreatedAt   pgtype.Timestamptz
+}
+
+// What can be told about every key, newest first. Never the private key.
+func (q *Queries) ListSigningKeys(ctx context.Context) ([]ListSigningKeysRow, error) {
+	rows, err := q.db.Query(ctx, listSigningKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSigningKeysRow{}
+	for rows.Next() {
+		var i ListSigningKeysRow
+		if err := rows.Scan(
+			&i.Kid,
+			&i.Alg,
+			&i.Status,
+			&i.ActivatedAt,
+			&i.RetiredAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const promoteNextSigningKey = `-- name: PromoteNextSigningKey :one
 UPDATE signing_keys
 SET status = 'active', activated_at = now()
@@ -136,6 +194,17 @@ RETURNING kid
 // Makes the oldest announced key active (used when no key is active).
 func (q *Queries) PromoteNextSigningKey(ctx context.Context) (string, error) {
 	row := q.db.QueryRow(ctx, promoteNextSigningKey)
+	var kid string
+	err := row.Scan(&kid)
+	return kid, err
+}
+
+const retireActiveSigningKey = `-- name: RetireActiveSigningKey :one
+UPDATE signing_keys SET status = 'retired', retired_at = now() WHERE status = 'active' RETURNING kid
+`
+
+func (q *Queries) RetireActiveSigningKey(ctx context.Context) (string, error) {
+	row := q.db.QueryRow(ctx, retireActiveSigningKey)
 	var kid string
 	err := row.Scan(&kid)
 	return kid, err

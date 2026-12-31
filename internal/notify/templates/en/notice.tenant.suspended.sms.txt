@@ -1,0 +1,1 @@
+A Platform Admin suspended {{.Tenant}}. Nobody can sign in to it. It can be restored for 30 days; after that its data is deleted. If you think this is a mistake, contact support.

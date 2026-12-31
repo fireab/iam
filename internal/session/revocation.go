@@ -59,13 +59,27 @@ const (
 	NoticeTenantAccessRevoked = "tenant_access_revoked"
 	NoticeMembershipSuspended = "membership.suspended" // the membership actions, as audited
 	NoticeMembershipRemoved   = "membership.removed"
+	NoticeMembershipAssigned  = "membership.assigned"
+	NoticeAccountEnabled      = "account_enabled"
+	NoticeAdminGranted        = "platform_admin_granted"
+	NoticeAdminRevoked        = "platform_admin_revoked"
+
+	// These tell a Tenant Admin what a Platform Admin did to the Tenant.
+	NoticeTenantUpdated       = "tenant.updated"
+	NoticeTenantSuspended     = "tenant.suspended"
+	NoticeTenantRestored      = "tenant.restored"
+	NoticeTenantDeleted       = "tenant.deleted"
+	NoticeTenantMemberAdded   = "tenant.member_added"
+	NoticeTenantClientChanged = "tenant.client_changed"
 )
 
 // Notices lists every notice.
 var Notices = []string{
 	NoticePasswordReset, NoticeMFAReset, NoticePasskeyAdded, NoticeIdentifierAdded, NoticeDeletionRequested, NoticeOrphanWarning,
 	NoticeSessionRevoked, NoticeAccountDisabled,
-	NoticeTenantAccessRevoked, NoticeMembershipSuspended, NoticeMembershipRemoved,
+	NoticeTenantAccessRevoked, NoticeMembershipSuspended, NoticeMembershipRemoved, NoticeMembershipAssigned,
+	NoticeAccountEnabled, NoticeAdminGranted, NoticeAdminRevoked,
+	NoticeTenantUpdated, NoticeTenantSuspended, NoticeTenantRestored, NoticeTenantDeleted, NoticeTenantMemberAdded, NoticeTenantClientChanged,
 }
 
 // PublishNotice tells the Account of notice whoever caused it; see

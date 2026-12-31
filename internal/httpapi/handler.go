@@ -35,6 +35,11 @@ type Config struct {
 	// Without them no /me operation can be served.
 	Session func(*http.Request) (session.Session, error)
 	CSRF    func(r *http.Request, sessionID uuid.UUID) bool
+	// Platform returns the session of the Platform console for the /platform
+	// operations (platformadmin.ErrNotAdmin: 401), and PlatformCSRF checks a
+	// write's origin and token. Without them none can be served.
+	Platform     func(*http.Request) (session.Session, error)
+	PlatformCSRF func(r *http.Request, sessionID uuid.UUID) bool
 	// Idempotency keeps the answers of POSTs; required once one is served.
 	Idempotency *Idempotency
 	// Limits throttle authenticated callers.
@@ -61,6 +66,9 @@ func NewHandler(c Config) (http.Handler, error) {
 		}
 		if op.Served && op.forAccount() && (c.Session == nil || c.CSRF == nil) {
 			return nil, errors.New("httpapi: no session check for " + name)
+		}
+		if op.Served && op.Platform && (c.Platform == nil || c.PlatformCSRF == nil) {
+			return nil, errors.New("httpapi: no console session check for " + name)
 		}
 		if op.Served && c.Idempotency == nil && strings.HasPrefix(name, http.MethodPost) {
 			return nil, errors.New("httpapi: no idempotency key store for " + name)
@@ -140,6 +148,10 @@ func (h *handler) authorize(next http.Handler) http.Handler {
 			h.notFound(w, r)
 			return
 		}
+		if op.Platform {
+			h.authorizePlatform(next, w, r)
+			return
+		}
 		if op.forAccount() {
 			h.authorizeAccount(next, w, r)
 			return
@@ -198,12 +210,14 @@ func (h *handler) authorizeAccount(next http.Handler, w http.ResponseWriter, r *
 		return
 	}
 	if r.Method != http.MethodGet && !h.CSRF(r, sess.ID) {
-		h.writeError(w, r, &Error{Status: http.StatusForbidden, Code: "csrf_invalid", Title: "The CSRF token is missing or wrong",
-			Detail: "Send the page's token in X-CSRF-Token, from a page of the IAM"})
+		h.writeError(w, r, errCSRF)
 		return
 	}
 	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), accountKey{}, account.CallerOf(r, sess))))
 }
+
+var errCSRF = &Error{Status: http.StatusForbidden, Code: "csrf_invalid", Title: "The CSRF token is missing or wrong",
+	Detail: "Send the page's token in X-CSRF-Token, from a page of the IAM"}
 
 func (h *handler) unauthenticated(w http.ResponseWriter, r *http.Request, challenge string) {
 	if challenge != "" {

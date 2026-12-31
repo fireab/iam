@@ -25,7 +25,7 @@ func (q *Queries) CountMembers(ctx context.Context, tenantID uuid.UUID) (int64, 
 
 const deleteMembership = `-- name: DeleteMembership :one
 DELETE FROM memberships WHERE tenant_id = $1 AND account_id = $2
-RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version
+RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin
 `
 
 type DeleteMembershipParams struct {
@@ -47,6 +47,7 @@ func (q *Queries) DeleteMembership(ctx context.Context, arg DeleteMembershipPara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Version,
+		&i.TenantAdmin,
 	)
 	return i, err
 }
@@ -62,7 +63,7 @@ func (q *Queries) DeleteTenant(ctx context.Context, id uuid.UUID) error {
 }
 
 const getMembership = `-- name: GetMembership :one
-SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version FROM memberships WHERE tenant_id = $1 AND account_id = $2
+SELECT id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin FROM memberships WHERE tenant_id = $1 AND account_id = $2
 `
 
 type GetMembershipParams struct {
@@ -84,12 +85,13 @@ func (q *Queries) GetMembership(ctx context.Context, arg GetMembershipParams) (M
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Version,
+		&i.TenantAdmin,
 	)
 	return i, err
 }
 
 const getTenant = `-- name: GetTenant :one
-SELECT id, slug, name, status, suspended_at, purge_after, created_at, updated_at FROM tenants WHERE id = $1
+SELECT id, slug, name, status, suspended_at, purge_after, created_at, updated_at, version FROM tenants WHERE id = $1
 `
 
 func (q *Queries) GetTenant(ctx context.Context, id uuid.UUID) (Tenant, error) {
@@ -104,8 +106,21 @@ func (q *Queries) GetTenant(ctx context.Context, id uuid.UUID) (Tenant, error) {
 		&i.PurgeAfter,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
+}
+
+const holdActiveTenant = `-- name: HoldActiveTenant :one
+SELECT id FROM tenants WHERE id = $1 AND status = 'active' FOR SHARE
+`
+
+// An active Tenant stays active until the transaction ends.
+func (q *Queries) HoldActiveTenant(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, holdActiveTenant, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
 }
 
 const holdMembership = `-- name: HoldMembership :one
@@ -129,8 +144,8 @@ func (q *Queries) HoldMembership(ctx context.Context, arg HoldMembershipParams) 
 }
 
 const insertDeletedTenant = `-- name: InsertDeletedTenant :exec
-INSERT INTO tenants (id, slug, name, status, suspended_at, purge_after, created_at)
-VALUES ($1, $2, $3, 'deleted', $4, $5, $6)
+INSERT INTO tenants (id, slug, name, status, suspended_at, purge_after, created_at, version)
+VALUES ($1, $2, $3, 'deleted', $4, $5, $6, $7)
 `
 
 type InsertDeletedTenantParams struct {
@@ -140,6 +155,7 @@ type InsertDeletedTenantParams struct {
 	SuspendedAt pgtype.Timestamptz
 	PurgeAfter  pgtype.Timestamptz
 	CreatedAt   pgtype.Timestamptz
+	Version     int64
 }
 
 // What stays of a purged Tenant: its audit log needs the name, and nobody
@@ -152,25 +168,27 @@ func (q *Queries) InsertDeletedTenant(ctx context.Context, arg InsertDeletedTena
 		arg.SuspendedAt,
 		arg.PurgeAfter,
 		arg.CreatedAt,
+		arg.Version,
 	)
 	return err
 }
 
 const insertMembership = `-- name: InsertMembership :one
-INSERT INTO memberships (id, tenant_id, account_id, status, added_by, added_via, attributes)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO memberships (id, tenant_id, account_id, status, added_by, added_via, attributes, tenant_admin)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT ON CONSTRAINT memberships_tenant_account DO NOTHING
-RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version
+RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin
 `
 
 type InsertMembershipParams struct {
-	ID         uuid.UUID
-	TenantID   uuid.UUID
-	AccountID  uuid.UUID
-	Status     MembershipStatus
-	AddedBy    uuid.NullUUID
-	AddedVia   string
-	Attributes []byte
+	ID          uuid.UUID
+	TenantID    uuid.UUID
+	AccountID   uuid.UUID
+	Status      MembershipStatus
+	AddedBy     uuid.NullUUID
+	AddedVia    string
+	Attributes  []byte
+	TenantAdmin bool
 }
 
 // No row when the Account is already a Member (the transaction stays usable).
@@ -183,6 +201,7 @@ func (q *Queries) InsertMembership(ctx context.Context, arg InsertMembershipPara
 		arg.AddedBy,
 		arg.AddedVia,
 		arg.Attributes,
+		arg.TenantAdmin,
 	)
 	var i Membership
 	err := row.Scan(
@@ -196,6 +215,7 @@ func (q *Queries) InsertMembership(ctx context.Context, arg InsertMembershipPara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Version,
+		&i.TenantAdmin,
 	)
 	return i, err
 }
@@ -398,7 +418,7 @@ func (q *Queries) ListEligibleTenants(ctx context.Context, arg ListEligibleTenan
 }
 
 const listMembers = `-- name: ListMembers :many
-SELECT m.id, m.tenant_id, m.account_id, m.status, m.attributes, m.added_by, m.added_via, m.created_at, m.updated_at, m.version,
+SELECT m.id, m.tenant_id, m.account_id, m.status, m.attributes, m.added_by, m.added_via, m.created_at, m.updated_at, m.version, m.tenant_admin,
        (CASE WHEN m.status = 'pending' THEN coalesce(i.profile, '{}')
              ELSE jsonb_strip_nulls(jsonb_build_object('name', a.display_name, 'given_name', a.given_name,
                     'family_name', a.family_name, 'picture', a.picture_url, 'locale', a.locale)) END)::jsonb AS profile,
@@ -481,6 +501,7 @@ func (q *Queries) ListMembers(ctx context.Context, arg ListMembersParams) ([]Lis
 			&i.Membership.CreatedAt,
 			&i.Membership.UpdatedAt,
 			&i.Membership.Version,
+			&i.Membership.TenantAdmin,
 			&i.Profile,
 			&i.Email,
 			&i.Phone,
@@ -589,6 +610,73 @@ func (q *Queries) ListOwnMemberships(ctx context.Context, accountID uuid.UUID) (
 	return items, nil
 }
 
+const listTenantAdmins = `-- name: ListTenantAdmins :many
+SELECT account_id FROM memberships WHERE tenant_id = $1 AND tenant_admin AND status = 'active' ORDER BY account_id
+`
+
+func (q *Queries) ListTenantAdmins(ctx context.Context, tenantID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listTenantAdmins, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var account_id uuid.UUID
+		if err := rows.Scan(&account_id); err != nil {
+			return nil, err
+		}
+		items = append(items, account_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTenants = `-- name: ListTenants :many
+SELECT id, slug, name, status, suspended_at, purge_after, created_at, updated_at, version FROM tenants
+WHERE id > $1::uuid AND ($2::tenant_status IS NULL OR status = $2::tenant_status)
+ORDER BY id LIMIT $3
+`
+
+type ListTenantsParams struct {
+	After    uuid.UUID
+	Status   NullTenantStatus
+	PageSize int32
+}
+
+// A page of all Tenants, by ID (platform scope).
+func (q *Queries) ListTenants(ctx context.Context, arg ListTenantsParams) ([]Tenant, error) {
+	rows, err := q.db.Query(ctx, listTenants, arg.After, arg.Status, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Tenant{}
+	for rows.Next() {
+		var i Tenant
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Name,
+			&i.Status,
+			&i.SuspendedAt,
+			&i.PurgeAfter,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTenantsToPurge = `-- name: ListTenantsToPurge :many
 SELECT id FROM tenants WHERE status = 'suspended' AND purge_after <= $1::timestamptz ORDER BY purge_after LIMIT $2
 `
@@ -636,17 +724,12 @@ func (q *Queries) LockMembership(ctx context.Context, arg LockMembershipParams) 
 	return id, err
 }
 
-const lockTenantToPurge = `-- name: LockTenantToPurge :one
-SELECT id, slug, name, status, suspended_at, purge_after, created_at, updated_at FROM tenants WHERE id = $1 AND status = 'suspended' AND purge_after <= $2::timestamptz FOR UPDATE
+const lockSuspendedTenant = `-- name: LockSuspendedTenant :one
+SELECT id, slug, name, status, suspended_at, purge_after, created_at, updated_at, version FROM tenants WHERE id = $1 AND status = 'suspended' FOR UPDATE
 `
 
-type LockTenantToPurgeParams struct {
-	ID  uuid.UUID
-	Now pgtype.Timestamptz
-}
-
-func (q *Queries) LockTenantToPurge(ctx context.Context, arg LockTenantToPurgeParams) (Tenant, error) {
-	row := q.db.QueryRow(ctx, lockTenantToPurge, arg.ID, arg.Now)
+func (q *Queries) LockSuspendedTenant(ctx context.Context, id uuid.UUID) (Tenant, error) {
+	row := q.db.QueryRow(ctx, lockSuspendedTenant, id)
 	var i Tenant
 	err := row.Scan(
 		&i.ID,
@@ -657,14 +740,36 @@ func (q *Queries) LockTenantToPurge(ctx context.Context, arg LockTenantToPurgePa
 		&i.PurgeAfter,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
+	)
+	return i, err
+}
+
+const lockTenant = `-- name: LockTenant :one
+SELECT id, slug, name, status, suspended_at, purge_after, created_at, updated_at, version FROM tenants WHERE id = $1 FOR NO KEY UPDATE
+`
+
+func (q *Queries) LockTenant(ctx context.Context, id uuid.UUID) (Tenant, error) {
+	row := q.db.QueryRow(ctx, lockTenant, id)
+	var i Tenant
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Status,
+		&i.SuspendedAt,
+		&i.PurgeAfter,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
 
 const restoreTenant = `-- name: RestoreTenant :one
-UPDATE tenants SET status = 'active', suspended_at = NULL, purge_after = NULL, updated_at = now()
+UPDATE tenants SET status = 'active', suspended_at = NULL, purge_after = NULL, version = version + 1, updated_at = now()
 WHERE id = $1 AND status = 'suspended' AND purge_after > $2::timestamptz
-RETURNING id, slug, name, status, suspended_at, purge_after, created_at, updated_at
+RETURNING id, slug, name, status, suspended_at, purge_after, created_at, updated_at, version
 `
 
 type RestoreTenantParams struct {
@@ -685,6 +790,7 @@ func (q *Queries) RestoreTenant(ctx context.Context, arg RestoreTenantParams) (T
 		&i.PurgeAfter,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -708,7 +814,7 @@ func (q *Queries) SetLastUsedTenant(ctx context.Context, arg SetLastUsedTenantPa
 const setMembershipStatus = `-- name: SetMembershipStatus :one
 UPDATE memberships SET status = $1, version = version + 1, updated_at = now()
 WHERE tenant_id = $2 AND account_id = $3 AND status <> $1
-RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version
+RETURNING id, tenant_id, account_id, status, attributes, added_by, added_via, created_at, updated_at, version, tenant_admin
 `
 
 type SetMembershipStatusParams struct {
@@ -732,14 +838,15 @@ func (q *Queries) SetMembershipStatus(ctx context.Context, arg SetMembershipStat
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Version,
+		&i.TenantAdmin,
 	)
 	return i, err
 }
 
 const suspendTenant = `-- name: SuspendTenant :one
-UPDATE tenants SET status = 'suspended', suspended_at = $1::timestamptz, purge_after = $2::timestamptz, updated_at = now()
+UPDATE tenants SET status = 'suspended', suspended_at = $1::timestamptz, purge_after = $2::timestamptz, version = version + 1, updated_at = now()
 WHERE id = $3 AND status = 'active'
-RETURNING id, slug, name, status, suspended_at, purge_after, created_at, updated_at
+RETURNING id, slug, name, status, suspended_at, purge_after, created_at, updated_at, version
 `
 
 type SuspendTenantParams struct {
@@ -761,6 +868,7 @@ func (q *Queries) SuspendTenant(ctx context.Context, arg SuspendTenantParams) (T
 		&i.PurgeAfter,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -818,4 +926,31 @@ type TouchMembershipParams struct {
 func (q *Queries) TouchMembership(ctx context.Context, arg TouchMembershipParams) error {
 	_, err := q.db.Exec(ctx, touchMembership, arg.ID, arg.TenantID)
 	return err
+}
+
+const updateTenant = `-- name: UpdateTenant :one
+UPDATE tenants SET slug = $1, name = $2, version = version + 1, updated_at = now() WHERE id = $3 RETURNING id, slug, name, status, suspended_at, purge_after, created_at, updated_at, version
+`
+
+type UpdateTenantParams struct {
+	Slug string
+	Name string
+	ID   uuid.UUID
+}
+
+func (q *Queries) UpdateTenant(ctx context.Context, arg UpdateTenantParams) (Tenant, error) {
+	row := q.db.QueryRow(ctx, updateTenant, arg.Slug, arg.Name, arg.ID)
+	var i Tenant
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Status,
+		&i.SuspendedAt,
+		&i.PurgeAfter,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Version,
+	)
+	return i, err
 }

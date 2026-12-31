@@ -72,15 +72,12 @@ func NewKeyStore(pool *db.Pool, keyring *iamcrypto.Keyring) *KeyStore {
 // EnsureActiveKey makes sure a key is active: it promotes an announced
 // ("next") key if there is one, otherwise creates and activates an ES256 key.
 // It is safe when several instances start at once: the work is serialised by
-// an advisory lock. Scheduled rotation (next → active → retired) belongs to
-// the worker.
+// an advisory lock. Rotate moves keys on (next → active → retired).
 func (s *KeyStore) EnsureActiveKey(ctx context.Context) (created bool, err error) {
 	err = s.pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		if err := q.AdvisoryXactLock(ctx, dbgen.AdvisoryXactLockParams{
-			Namespace: db.LockNamespace, Key: db.LockSigningKeys,
-		}); err != nil {
-			return fmt.Errorf("lock signing keys: %w", err)
+		if err := lockKeys(ctx, q); err != nil {
+			return err
 		}
 		if _, err := q.GetActiveSigningKey(ctx); err == nil {
 			return nil
@@ -213,6 +210,7 @@ const (
 // SignWithType signs payload as a compact JWS with the active key, its kid
 // and the given typ header, through s (the key never leaves the Signer).
 func SignWithType(ctx context.Context, s Signer, typ string, payload []byte) (string, error) {
+	s = Current(s)
 	signer, err := jose.NewSigner(
 		jose.SigningKey{Algorithm: s.Algorithm(), Key: OpaqueSigner(ctx, s)},
 		(&jose.SignerOptions{}).WithType(jose.ContentType(typ)).WithHeader(jose.HeaderKey("kid"), s.KeyID()),

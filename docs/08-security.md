@@ -36,6 +36,8 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
 - All signing goes through a `Signer` interface. In v1 it is backed by envelope-decrypted keys held in memory; later it can be backed by Vault Transit or a cloud KMS without changing callers.
 - **Master key rotation:** add the new version → the worker re-encrypts every row (signing keys, `totp_credentials.secret_enc`, webhook secrets, …) → the old version is removed. Both versions are readable while this runs. Recovery codes are HMACs, which cannot be re-keyed: each row records its key version, and removing a version voids the codes made under it (the Account gets a new set when it next enrolls a factor; its owner can replace them in the account portal). A seed or code under a removed version is skipped, so it never blocks the Account's other factors.
 - **Signing key rotation:** a `next` key is published in JWKS ahead of time → it becomes `active` → the previous key is `retired`, and stays in JWKS for the longest token TTL plus a buffer → then it is removed.
+  - Built in 123ru7v3che: a Platform Admin rotates on the page *Signing keys* or with `POST /api/v1/platform/keys:rotate`. A rotation makes the `next` key active and publishes a new `next` one. It is refused within 10 minutes of the last one, so that every verifier has seen the key before it signs. Every instance looks for a new active key once a minute and signs with the old one until then, which is safe because it stays published.
+  - Rotating on a schedule and removing retired keys is 123ru7v3kbd.
 - The master key never appears in environment variables, images, logs or the database.
 
 ## 4. Web security (htmx UIs)
@@ -74,9 +76,20 @@ Master key (32 bytes, Docker secret /run/secrets/iam_master_key, versioned)
 
 ## 6. Platform Admin safeguards (ADR 0005)
 
-- Passkey-only, with 15 min idle / 1 h absolute sessions; the console can be restricted by IP or VPN at the load balancer.
+- Passkey-only, with 15 min idle / 1 h absolute sessions; the console can be restricted by IP or VPN at the load balancer ([11](11-operations.md) §2).
 - A reason is required on every action, the action is audited, and the affected Tenant Admins and Accounts are notified.
 - No impersonation. Granting the Platform Admin role requires an existing Platform Admin plus a reason.
+
+How it is built (123ru7v3che, `internal/platformadmin`):
+
+- **A session of its own.** The console has its own sign-in page, cookie (`__Host-iam_platform`, `SameSite=Strict`) and IAM Sessions. An ordinary IAM Session never opens the console, not even a Platform Admin's, and a console session opens nothing else. So a stolen everyday session gives no power over the Platform.
+- **Passkeys of Platform Admins** are added and removed in the console only, after a recent sign-in there. The account portal, `/api/v1/me` and the sign-in pages refuse it: a stolen password could otherwise add a passkey and open the console with it. The last one that can sign in cannot be removed. Only a passkey that asked for a PIN, fingerprint or face counts, since the console's sign-in requires it.
+- **Checked on every request.** The session, that the Account is active and that it still has the role. Removing the role also ends its sessions.
+- **The reason of the visit** is asked at the sign-in and is recorded with everything the Platform Admin looks at. Each change asks for its own. The service refuses to work without one, whatever the page or the API lets through.
+- **One hour, whatever happens.** Using the passkey again makes the sign-in recent but does not move the end of the session.
+- **A recent passkey sign-in** (10 min) is needed to give the role, add a Member directly or delete a Tenant.
+- **Not from a Tenant.** `platform:*` is not among the scopes a Client can have, and the role is a row that only a Platform transaction can write (RLS).
+- **Nobody is locked out.** The last Platform Admin who can sign in cannot lose the role or delete their Account. A Platform Admin who loses every passkey gets back in through another one, who removes the role, resets the MFA and gives the role again. If there is no other one, the role has to be removed in the database before `iam admin bootstrap` works again ([11](11-operations.md) §4): the IAM cannot know that a device is lost.
 
 ## 7. Threat model (STRIDE summary)
 

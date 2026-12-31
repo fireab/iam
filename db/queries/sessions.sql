@@ -1,14 +1,25 @@
 -- name: InsertSession :one
 INSERT INTO iam_sessions (id, token_hash, account_id, auth_time, amr, acr, user_agent, ip, device_label,
-                          idle_timeout_s, absolute_s, idle_expires_at, expires_at, login_kind)
+                          idle_timeout_s, absolute_s, idle_expires_at, expires_at, login_kind, platform_reason)
 VALUES (@id, @token_hash, @account_id, @auth_time, @amr, @acr, sqlc.narg(user_agent), sqlc.narg(ip), sqlc.narg(device_label),
-        @idle_timeout_s, @absolute_s, @idle_expires_at, @expires_at, @login_kind)
+        @idle_timeout_s, @absolute_s, @idle_expires_at, @expires_at, @login_kind, sqlc.narg(platform_reason))
 RETURNING *;
 
 -- name: GetActiveSessionByTokenHash :one
+-- Not one of the Platform console.
 SELECT * FROM iam_sessions
-WHERE token_hash = @token_hash AND status = 'active'
+WHERE token_hash = @token_hash AND status = 'active' AND platform_reason IS NULL
   AND idle_expires_at > now() AND expires_at > now();
+
+-- name: UsePlatformSession :one
+-- An active session of the Platform console. A use: its idle window starts
+-- over.
+UPDATE iam_sessions
+SET last_seen_at    = now(),
+    idle_expires_at = least(now() + make_interval(secs => idle_timeout_s), expires_at)
+WHERE token_hash = @token_hash AND status = 'active' AND platform_reason IS NOT NULL
+  AND idle_expires_at > now() AND expires_at > now()
+RETURNING *;
 
 -- name: GetSessionStatus :one
 SELECT status FROM iam_sessions WHERE id = @id;
@@ -47,13 +58,13 @@ WHERE id = @id AND status = 'active' AND idle_expires_at > now() AND expires_at 
 -- A fresh primary authentication (Step-up rule 1): auth_time moves on, and
 -- with it the absolute end (counted from auth_time); the idle window starts
 -- over. The factors stay: the session's other Grants keep the level they
--- reached.
+-- reached. A session of the Platform console keeps its absolute end.
 UPDATE iam_sessions
 SET auth_time       = @auth_time,
     last_seen_at    = now(),
-    expires_at      = greatest(expires_at, sqlc.arg(auth_time)::timestamptz + make_interval(secs => absolute_s)),
+    expires_at      = CASE WHEN platform_reason IS NULL THEN greatest(expires_at, sqlc.arg(auth_time)::timestamptz + make_interval(secs => absolute_s)) ELSE expires_at END,
     idle_expires_at = least(now() + make_interval(secs => idle_timeout_s),
-                            greatest(expires_at, sqlc.arg(auth_time)::timestamptz + make_interval(secs => absolute_s)))
+                            CASE WHEN platform_reason IS NULL THEN greatest(expires_at, sqlc.arg(auth_time)::timestamptz + make_interval(secs => absolute_s)) ELSE expires_at END)
 WHERE token_hash = @token_hash AND account_id = @account_id AND status = 'active'
   AND idle_expires_at > now() AND expires_at > now()
 RETURNING *;
@@ -112,3 +123,6 @@ WHERE id IN (
   WHERE least(s.revoked_at, s.idle_expires_at, s.expires_at) <= @before::timestamptz
     AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.session_id = s.id)
   FOR UPDATE SKIP LOCKED);
+
+-- name: ListTenantsWithGrants :many
+SELECT DISTINCT tenant_id FROM grants WHERE client_id = @client_id AND status = 'active' ORDER BY tenant_id;

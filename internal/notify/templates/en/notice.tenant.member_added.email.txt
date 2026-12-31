@@ -1,0 +1,7 @@
+Subject: A member was added to {{.Tenant}}
+
+A Platform Admin added a member to {{.Tenant}} directly, without an invitation. The audit log shows whom.
+
+Reason given: {{.Reason}}
+
+If you think this is a mistake, contact support.

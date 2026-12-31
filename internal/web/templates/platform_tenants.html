@@ -1,0 +1,25 @@
+{{define "content"}}
+<form method="get" action="/platform/tenants" class="filter">
+  <div><label for="status">{{.M "platform.status"}}</label><select id="status" name="status"><option value="">{{.M "platform.all"}}</option>{{range .Data.Statuses}}<option value="{{.}}"{{if eq . $.Data.Status}} selected{{end}}>{{$.M (print "platform.status." .)}}</option>{{end}}</select></div>
+  <button type="submit" class="secondary">{{.M "platform.filter"}}</button>
+</form>
+{{if .Data.Rows}}<table>
+<thead><tr><th scope="col">{{.M "platform.name"}}</th><th scope="col">{{.M "platform.slug"}}</th><th scope="col">{{.M "platform.status"}}</th><th scope="col">{{.M "platform.created"}}</th></tr></thead>
+<tbody>
+{{range .Data.Rows}}<tr><td><a href="/platform/tenants/{{.ID}}">{{.Name}}</a></td><td>{{.Slug}}</td><td>{{template "status" args $ .Status}}</td><td>{{.Created}}</td></tr>
+{{end}}</tbody></table>
+{{else}}<p>{{.M "platform.none"}}</p>{{end}}
+{{if .Data.Next}}<p class="alt"><a href="/platform/tenants?status={{.Data.Status}}&amp;after={{.Data.Next}}">{{.M "platform.next"}}</a></p>{{end}}
+<section>
+<h2>{{.M "platform.tenant.create"}}</h2>
+<form method="post" action="/platform/tenants">
+  <label for="name">{{.M "platform.name"}}</label>
+  <input id="name" name="name" type="text" required>
+  <label for="slug">{{.M "platform.slug"}}</label>
+  <input id="slug" name="slug" type="text" autocapitalize="none" spellcheck="false" required>
+  <p class="hint">{{.M "platform.slug.hint"}}</p>
+  {{template "reason" args . "create"}}
+  <button type="submit">{{.M "platform.tenant.create"}}</button>
+</form>
+</section>
+{{end}}
