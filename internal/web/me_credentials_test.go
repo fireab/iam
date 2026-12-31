@@ -350,7 +350,8 @@ func TestUncheckedPasswordIsNoSuccess(t *testing.T) {
 	e := newEnv(t, fastArgon2)
 	c := e.meAPI(t).caller(t)
 	deps := e.accounts.Deps
-	deps.Attempts = account.Attempts{Limiter: ratelimit.New(e.rdb), Policy: ratelimit.FailurePolicy{
+	// Test runs share the Redis: a key of its own, so that none counts another's.
+	deps.Attempts = account.Attempts{Limiter: ratelimit.New(e.rdb), Subjects: ratelimit.Subjects(uuid.NewString()), Policy: ratelimit.FailurePolicy{
 		Window: 15 * time.Minute, BackoffAfter: 3, BackoffBase: time.Minute, BackoffMax: time.Minute, LockAfter: 3, LockFor: 15 * time.Minute,
 	}}
 	works := account.New(deps)

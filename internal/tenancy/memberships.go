@@ -62,8 +62,8 @@ type Membership struct {
 	// also by a suspension, or zero. Grants end by themselves; it is for the Tenant
 	// console, which has none.
 	SessionsRevokedAt time.Time
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // NewMembership describes a Membership to create.
