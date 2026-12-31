@@ -185,13 +185,13 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 		}
 		people := onboarding.New(infra.pool, passwords, codes.Sends)
 		factors := mfa.NewService(infra.pool, infra.keyring, limiter, mfaIssuer, sessions)
-		accounts := account.New(account.Deps{
-			Pool: infra.pool, Redis: infra.rdb, Passwords: passwords, MFA: factors, Passkeys: passkeys, Contact: codes, Sessions: sessions,
-			MinPassword: resets.AccountMinLength, PhoneRegion: cfg.Notify.PhoneRegion,
-			Attempts: account.Attempts{Limiter: limiter, Policy: loginLimits.Failures, Subjects: idKey},
-		})
 		admins := platformadmin.New(platformadmin.Deps{
 			Pool: infra.pool, Redis: infra.rdb, Sessions: sessions, MFA: factors, Passkeys: passkeys, Keys: keys,
+		})
+		accounts := account.New(account.Deps{
+			Pool: infra.pool, Redis: infra.rdb, Passwords: passwords, MFA: factors, Passkeys: passkeys, Contact: codes, Sessions: sessions,
+			MinPassword: resets.AccountMinLength, PhoneRegion: cfg.Notify.PhoneRegion, MayLeave: admins.MayLeave,
+			Attempts: account.Attempts{Limiter: limiter, Policy: loginLimits.Failures, Subjects: idKey},
 		})
 		login, err := web.NewLogin(web.LoginConfig{
 			Requests: provider, Pool: infra.pool, Passwords: passwords,

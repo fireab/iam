@@ -44,6 +44,18 @@ secrets:
 
 Worker jobs take a PostgreSQL advisory lock, so running one worker per host is safe.
 
+**Restricting the Platform console.** The IAM does not filter by address. Allow the paths `/platform`, `/platform/*` and `/api/v1/platform/*` at the load balancer only from the operators' network or VPN, and answer `403` to everybody else. They are used by nothing but the Platform console: the sign-in of the console is under `/platform` too, and its style sheet and scripts (`/login/static/*`) are public. With nginx:
+
+```nginx
+location ~ ^/(platform|api/v1/platform)(/|$) {
+  allow 10.20.0.0/16;   # the VPN
+  deny  all;
+  proxy_pass http://iam;
+}
+```
+
+Match the path after decoding and normalising it, as nginx does, so that `/%70latform` or `//platform` does not get around the rule.
+
 ## 3. Release process
 
 1. CI builds an immutable image tagged with the git SHA and signs it (cosign).
@@ -53,7 +65,11 @@ Worker jobs take a PostgreSQL advisory lock, so running one worker per host is s
 
 ## 4. Bootstrap
 
-`iam admin bootstrap --email ops@example.com` creates the first Platform Admin with an invitation link that requires passkey enrollment, creates the first signing key, and seeds the default notification templates (en, am). It refuses to run if a Platform Admin already exists.
+`iam admin bootstrap --email ops@example.com` makes that Account the first Platform Admin and prints a link, `/platform/setup/{token}`, which registers its passkey. It creates the Account if there is none with this address.
+
+- The link works for 24 hours, until a passkey is registered with it. Treat it as a password: who opens it first gets the console. Running the command again makes another link; registering a passkey ends them all.
+- It refuses to run once a Platform Admin can sign in to the console (active, with a passkey). The next ones are added in the console.
+- `iam serve` creates the signing keys it needs when it starts, and the notification templates (en, am) are part of the program: neither has to be seeded.
 
 ## 5. Backups & disaster recovery
 

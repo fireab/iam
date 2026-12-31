@@ -3,6 +3,7 @@ package web_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
@@ -11,16 +12,20 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/fireab/iam/internal/account"
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/mfa/passkeytest"
 	"github.com/fireab/iam/internal/notice"
+	"github.com/fireab/iam/internal/platformadmin"
 	"github.com/fireab/iam/internal/session"
+	"github.com/fireab/iam/internal/token"
 )
 
 const (
@@ -560,5 +565,27 @@ func TestConsoleKeys(t *testing.T) {
 	}
 	if !kids[old] || !kids[e.signer.KeyID()] || len(kids) != 3 {
 		t.Errorf("JWKS = %v, want the old, the current and the next key", kids)
+	}
+}
+
+// TestLastPlatformAdminStays: the only Platform Admin cannot delete their own
+// Account, on the portal or with the API, until there is another one.
+func TestLastPlatformAdminStays(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	e.console(t)
+	admin := e.accountOf(t, adminEmail)
+	leave := func() error {
+		_, err := e.accounts.Delete(t.Context(), account.Caller{
+			AccountID: admin, AuthTime: time.Now(), ACR: token.ACRPhishingResistant, Actor: audit.Actor{Type: audit.ActorAccount, ID: &admin},
+		})
+		return err
+	}
+	if err := leave(); !errors.Is(err, platformadmin.ErrLastAdmin) {
+		t.Fatalf("the last one = %v", err)
+	}
+	e.givePasskey(t, e.acct.ID, passkeytest.New(e.srv.URL, rpID))
+	e.exec(t, `INSERT INTO platform_admins (account_id) VALUES ($1)`, e.acct.ID)
+	if err := leave(); err != nil {
+		t.Errorf("one of two = %v", err)
 	}
 }

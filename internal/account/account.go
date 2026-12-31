@@ -78,6 +78,10 @@ type Deps struct {
 	// PhoneRegion is the country of phone numbers typed without one.
 	PhoneRegion string
 	Attempts    Attempts
+	// MayLeave refuses the deletion of an Account the Platform cannot do
+	// without, such as the last Platform
+	// Admin's; its error is returned as it is. nil refuses none.
+	MayLeave func(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) error
 }
 
 // Service changes an Account for its owner.
@@ -472,7 +476,17 @@ func (s *Service) Delete(ctx context.Context, c Caller) (time.Time, error) {
 		return time.Time{}, err
 	}
 	var purge time.Time
-	err = s.change(ctx, c, func(tx pgx.Tx) error {
+	err = s.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		// Before the Account is locked: it takes the Platform Admins' lock,
+		// which others take first too.
+		if s.MayLeave != nil {
+			if err := s.MayLeave(ctx, tx, c.AccountID); err != nil {
+				return err
+			}
+		}
+		if err := identity.LockActive(ctx, tx, c.AccountID); err != nil {
+			return err
+		}
 		var err error
 		if purge, err = identity.RequestDeletion(ctx, tx, c.AccountID, c.Actor); err != nil {
 			return err

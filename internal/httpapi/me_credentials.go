@@ -15,6 +15,7 @@ import (
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/identity"
 	"github.com/fireab/iam/internal/mfa"
+	"github.com/fireab/iam/internal/platformadmin"
 )
 
 // The /me operations that change how the Account signs in, and its deletion.
@@ -41,6 +42,8 @@ func accountError(err error) error {
 		return &Error{Status: http.StatusConflict, Code: "in_use", Title: "SMS codes go to this phone", Detail: "Turn the SMS factor off first"}
 	case errors.Is(err, identity.ErrNotVerified):
 		return &Error{Status: http.StatusConflict, Code: "invalid_state", Title: "The Identifier is not verified"}
+	case errors.Is(err, platformadmin.ErrLastAdmin):
+		return &Error{Status: http.StatusConflict, Code: "last_platform_admin", Title: "You are the only Platform Admin"}
 	case errors.Is(err, identity.ErrNotActive):
 		return &Error{Status: http.StatusConflict, Code: "invalid_state", Title: "The Account is not active"}
 	case errors.Is(err, identity.ErrWrongPassword):

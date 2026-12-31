@@ -234,6 +234,7 @@
   "account.done.signed_out": "ወጥተዋል።",
   "account.error.username": "በፊደል የሚጀምር ከ3 እስከ 32 የእንግሊዝኛ ፊደላት፣ ቁጥሮች፣ ነጥብ፣ ሰረዝ ወይም የስር መስመር ይጠቀሙ።",
   "account.error.name": "ቢበዛ 200 ቁምፊ ያለው ስም ያስገቡ።",
+  "account.error.last_admin": "ብቸኛው የመድረክ አስተዳዳሪ እርስዎ ነዎት። መለያዎን ከመሰረዝዎ በፊት ሌላ ያክሉ።",
   "account.error.last_identifier": "ይህ ብቸኛው የተረጋገጠ የኢሜይል አድራሻዎ ወይም ስልክ ቁጥርዎ ነው። መጀመሪያ ሌላ ይጨምሩ።",
   "account.error.sms_phone": "ኮዶችዎ ወደዚህ ስልክ ይላካሉ። መጀመሪያ በጽሑፍ መልእክት የሚላኩ ኮዶችን ያጥፉ።",
   "account.error.sms_country": "ከድርጅቶችዎ ማንኛውም አሁን ወደዚያ ቁጥር የጽሑፍ መልእክት መላክ አይችልም።",

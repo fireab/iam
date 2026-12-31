@@ -6097,7 +6097,7 @@ paths:
         Errors of its own:
 
         - `403 reauthentication_required`: the sign-in is more than 10 minutes old, or it did not pass the second factor the Account has: sign in again first.
-        - `409 last_platform_admin`: you are the only Platform Admin. Not answered yet: Platform Admins come with the platform console.
+        - `409 last_platform_admin`: you are the only Platform Admin who can sign in to the console.
       x-status: implemented
       x-ticket: 123ru7v3chc
       security:

@@ -145,11 +145,10 @@ CREATE TABLE sms_factor (
   enabled_at    timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE platform_admins (
-  account_id  uuid PRIMARY KEY REFERENCES accounts(id),
-  granted_by  uuid REFERENCES accounts(id),
-  granted_at  timestamptz NOT NULL DEFAULT now(),
-  reason      text NOT NULL
+CREATE TABLE platform_admins (                 -- 00035, 123ru7v3che
+  account_id  uuid PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  granted_by  uuid,                          -- NULL: the first one; the reason is in the audit log
+  granted_at  timestamptz NOT NULL DEFAULT now()
 );
 
 -- v2 ready: inbound federation
@@ -176,7 +175,8 @@ CREATE TABLE tenants (
   suspended_at  timestamptz,
   purge_after   timestamptz,
   created_at    timestamptz NOT NULL DEFAULT now(),
-  updated_at    timestamptz NOT NULL DEFAULT now()
+  updated_at    timestamptz NOT NULL DEFAULT now(),
+  version       bigint NOT NULL DEFAULT 1    -- 00035: the ETag
 );
 
 -- RLS on tenants keys on id: a tenant-scoped transaction sees only its Tenant.
@@ -204,6 +204,7 @@ CREATE TABLE memberships (
   created_at  timestamptz NOT NULL DEFAULT now(),
   updated_at  timestamptz NOT NULL DEFAULT now(),
   version     bigint NOT NULL DEFAULT 1,     -- 00030: the ETag; grows with status, attributes and Roles
+  tenant_admin boolean NOT NULL DEFAULT false, -- 00035: a Tenant Admin (docs/04 F14)
   CONSTRAINT memberships_tenant_account UNIQUE (tenant_id, account_id),
   CONSTRAINT memberships_id_tenant UNIQUE (id, tenant_id)   -- 00022, for membership_roles
 );
@@ -492,7 +493,9 @@ CREATE TABLE iam_sessions (
   expires_at      timestamptz NOT NULL,       -- auth_time + absolute_s; only grows
   revoked_at      timestamptz,
   revoked_reason  text,
-  created_at      timestamptz NOT NULL DEFAULT now()
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  platform_reason text                        -- 00035: a session of the Platform console, and why it was opened
+                  CHECK (char_length(platform_reason) BETWEEN 1 AND 500)
 );
 CREATE INDEX ON iam_sessions (account_id, last_seen_at DESC) WHERE status = 'active';  -- device list
 

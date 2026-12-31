@@ -201,11 +201,11 @@ func newEnv(t *testing.T, params identity.Argon2Params, limits ...envLimits) *en
 	if err != nil {
 		t.Fatal(err)
 	}
+	admins := platformadmin.New(platformadmin.Deps{Pool: d.Pool, Redis: rdb, Sessions: sessions, MFA: factors, Passkeys: passkeys, Keys: keys})
 	accounts := account.New(account.Deps{
 		Pool: d.Pool, Redis: rdb, Passwords: passwords, MFA: factors, Passkeys: passkeys, Contact: codes, Sessions: sessions,
-		MinPassword: resets.AccountMinLength, PhoneRegion: "ET",
+		MinPassword: resets.AccountMinLength, PhoneRegion: "ET", MayLeave: admins.MayLeave,
 	})
-	admins := platformadmin.New(platformadmin.Deps{Pool: d.Pool, Redis: rdb, Sessions: sessions, MFA: factors, Passkeys: passkeys, Keys: keys})
 	login, err := web.NewLogin(web.LoginConfig{
 		Requests: provider, Pool: d.Pool, Passwords: passwords, Recovery: resets, Sessions: sessions,
 		MFA: factors, Passkeys: passkeys, Invitations: onboarding.New(d.Pool, passwords, codes.Sends), Accounts: accounts, Admin: admins,

@@ -130,7 +130,7 @@ func (s *Service) RevokeAdmin(ctx context.Context, c Caller, id uuid.UUID) error
 		if n == 0 {
 			return ErrNotAdmin
 		}
-		switch left, err := anyUsable(ctx, tx); {
+		switch left, err := anyUsable(ctx, tx, uuid.Nil); {
 		case err != nil:
 			return err
 		case !left:
@@ -160,7 +160,7 @@ func usable(ctx context.Context, tx pgx.Tx, id uuid.UUID) (bool, error) {
 }
 
 // anyUsable reports whether some Platform Admin can open the console.
-func anyUsable(ctx context.Context, tx pgx.Tx) (bool, error) {
+func anyUsable(ctx context.Context, tx pgx.Tx, except uuid.UUID) (bool, error) {
 	after := uuid.Nil
 	for {
 		rows, err := dbgen.New(tx).ListPlatformAdmins(ctx, dbgen.ListPlatformAdminsParams{After: after, PageSize: 100})
@@ -168,15 +168,40 @@ func anyUsable(ctx context.Context, tx pgx.Tx) (bool, error) {
 			return false, fmt.Errorf("platformadmin: list admins: %w", err)
 		}
 		for _, r := range rows {
+			after = r.AccountID
+			if r.AccountID == except {
+				continue
+			}
 			if ok, err := usable(ctx, tx, r.AccountID); err != nil || ok {
 				return ok, err
 			}
-			after = r.AccountID
 		}
 		if len(rows) < 100 {
 			return false, nil
 		}
 	}
+}
+
+// MayLeave refuses the deletion of the last Platform Admin's Account by its
+// owner with ErrLastAdmin.
+func (s *Service) MayLeave(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	if err := lockAdmins(ctx, tx); err != nil {
+		return err
+	}
+	_, err := dbgen.New(tx).GetPlatformAdmin(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("platformadmin: get admin: %w", err)
+	}
+	switch left, err := anyUsable(ctx, tx, id); {
+	case err != nil:
+		return err
+	case !left:
+		return ErrLastAdmin
+	}
+	return nil
 }
 
 // setupTTL is how long the first Platform Admin's setup link works.
@@ -198,7 +223,7 @@ func (s *Service) Bootstrap(ctx context.Context, email string) (string, error) {
 		if err := lockAdmins(ctx, tx); err != nil {
 			return err
 		}
-		switch any, err := anyUsable(ctx, tx); {
+		switch any, err := anyUsable(ctx, tx, uuid.Nil); {
 		case err != nil:
 			return err
 		case any:
@@ -269,7 +294,7 @@ func (s *Service) maySetUp(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 	if err := mayOpen(ctx, tx, id); err != nil {
 		return err
 	}
-	if any, err := anyUsable(ctx, tx); err != nil || any {
+	if any, err := anyUsable(ctx, tx, uuid.Nil); err != nil || any {
 		if any {
 			err = ErrNotAdmin
 		}
