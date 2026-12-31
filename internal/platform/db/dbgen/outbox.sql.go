@@ -70,6 +70,16 @@ func (q *Queries) CountDeadOutbox(ctx context.Context) (int64, error) {
 	return dead, err
 }
 
+const deleteNoticesOf = `-- name: DeleteNoticesOf :exec
+DELETE FROM outbox_events WHERE type = 'account.security_notice' AND payload->>'account_id' = $1::text
+`
+
+// Whatever state they are in: the Account is gone.
+func (q *Queries) DeleteNoticesOf(ctx context.Context, accountID string) error {
+	_, err := q.db.Exec(ctx, deleteNoticesOf, accountID)
+	return err
+}
+
 const ensureAuditPartitions = `-- name: EnsureAuditPartitions :exec
 SELECT audit_ensure_partitions($1::int)
 `

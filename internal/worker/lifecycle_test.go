@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"slices"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/platform/config"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbtest"
 	"github.com/fireab/iam/internal/session"
@@ -170,6 +172,7 @@ func TestAccountPurge(t *testing.T) {
 			by      audit.Actor
 			subject uuid.UUID
 		}{
+			{audit.Actor{Type: audit.ActorPlatformAdmin, ID: &gone, Reason: "as an admin", IP: &ip, UserAgent: "Firefox"}, other},
 			{self(gone), gone}, {self(gone), other}, {self(other), other}, {self(other), gone},
 			{audit.Actor{Type: audit.ActorPlatformAdmin, ID: &admin, Reason: "told us their bank details", IP: &adminIP, UserAgent: "Admin"}, gone},
 		} {
@@ -199,9 +202,25 @@ func TestAccountPurge(t *testing.T) {
 	if n := runAt(t, d, "account_purge", due.Add(-time.Second)); n != 0 {
 		t.Fatalf("purged %d accounts a second before the 14 days were over", n)
 	}
-	// On day 13 one is cancelled. The other gets an Invitation meanwhile.
-	platform(t, d, func(ctx context.Context, tx pgx.Tx) error { return identity.CancelDeletion(ctx, tx, kept, self(kept)) })
+	// One is cancelled in the last second. The other gets an Invitation
+	// meanwhile, and a Platform Admin disables it: its owner still asked first.
+	cancel := func(id uuid.UUID, at time.Time) error {
+		ctx := context.Background()
+		return d.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error { return identity.CancelDeletion(ctx, tx, id, at, self(id)) })
+	}
+	if err := cancel(gone, due); !errors.Is(err, identity.ErrNotFound) {
+		t.Errorf("cancelled when the 14 days were over: %v", err)
+	}
+	if err := cancel(kept, due.Add(-time.Second)); err != nil {
+		t.Errorf("not cancelled in the last second: %v", err)
+	}
 	addMember(t, d, acme, gone)
+	platform(t, d, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := identity.DisableAccount(ctx, tx, gone, "", session.NewStore(d.Pool, nil), audit.Actor{Type: audit.ActorPlatformAdmin, ID: &admin, Reason: "a private matter"})
+		return err
+	})
+	notices := `SELECT count(*) FROM outbox_events WHERE type = 'account.security_notice' AND payload::text LIKE '%private matter%'`
+	want(t, d, "disabled", map[string]int{notices: 1})
 
 	if n := runAt(t, d, "account_purge", due); n != 1 {
 		t.Fatalf("purged %d accounts when the 14 days were over, want 1", n)
@@ -216,13 +235,14 @@ func TestAccountPurge(t *testing.T) {
 		`SELECT count(*) FROM outbox_events WHERE type = 'membership.removed' AND payload->>'reason' = 'account_deleted' AND payload->>'account_id' = $1::text`: 2,
 		`SELECT count(*) FROM audit_events WHERE action = 'account.purged' AND subject_account_id = $1 AND details->>'reason' = 'deletion_requested'`:           1,
 		// Its events are all there, without personal data...
-		`SELECT count(*) FROM audit_events WHERE action = 'test.done' AND (subject_account_id = $1 OR actor_id = $1)`:         4,
+		`SELECT count(*) FROM audit_events WHERE action = 'test.done' AND (subject_account_id = $1 OR actor_id = $1)`:         5,
 		`SELECT count(*) FROM audit_events WHERE actor_id = $1 AND (ip IS NOT NULL OR user_agent IS NOT NULL)`:                0,
 		`SELECT count(*) FROM audit_events WHERE subject_account_id = $1 AND reason IS NOT NULL`:                              0,
 		`SELECT count(*) FROM audit_events WHERE action = 'login.failed' AND subject_account_id = $1 AND ip IS NOT NULL`:      0,
 		`SELECT count(*) FROM audit_events WHERE action = 'login.failed' AND subject_account_id = $1 AND origin_salt IS NULL`: 1,
 	}, gone)
 	want(t, d, "others", map[string]int{
+		notices: 0, // nor does the outbox keep what was written about it
 		`SELECT count(*) FROM accounts WHERE status = 'active'`: 2,
 		// ...while other people's IP stays, also on what they did to it.
 		`SELECT count(*) FROM audit_events WHERE action = 'test.done' AND ip IS NOT NULL`: 3,
@@ -419,7 +439,8 @@ func TestTenantPurgeReachesEveryTable(t *testing.T) {
 	})
 }
 
-// TestRetention checks both sides of every boundary in docs/05 §5.
+// TestRetention checks both sides of every boundary in docs/05 §5. That of the
+// audit log, which the database computes, is in internal/audit.
 func TestRetention(t *testing.T) {
 	d := dbtest.New(t)
 	acme := newTenant(t, d, "acme")
@@ -432,6 +453,11 @@ func TestRetention(t *testing.T) {
 		{"session_purge", "refresh_tokens", `UPDATE refresh_tokens SET used_at = $1`, 30 * day},
 		{"session_purge", "refresh_tokens", `UPDATE refresh_tokens SET revoked_at = $1`, 30 * day},
 		{"session_purge", "refresh_tokens", `UPDATE refresh_tokens SET idle_expires_at = $1`, 30 * day},
+		{"session_purge", "refresh_tokens", `UPDATE refresh_tokens SET expires_at = $1`, 30 * day},
+		{"webhook_purge", "webhook_deliveries", `WITH o AS (INSERT INTO outbox_events (id, type, payload) VALUES (gen_random_uuid(), 'x', '{}') RETURNING id)
+			INSERT INTO webhook_deliveries (id, endpoint_id, tenant_id, event_id, status, next_attempt_at, queued_at)
+			SELECT gen_random_uuid(), gen_random_uuid(), t.id, o.id, 'delivered', NULL, $1 FROM tenants t, o`, 30 * day},
+		{"session_purge", "iam_sessions", `WITH g AS (UPDATE grants SET expires_at = $1) UPDATE iam_sessions SET expires_at = $1`, 90 * day},
 		{"session_purge", "grants", `UPDATE grants SET status = 'revoked', revoked_at = $1`, 90 * day},
 		{"session_purge", "grants", `UPDATE grants SET expires_at = $1`, 90 * day},
 		{"session_purge", "iam_sessions", `WITH g AS (UPDATE grants SET expires_at = $1) UPDATE iam_sessions SET revoked_at = $1`, 90 * day},
@@ -481,7 +507,8 @@ func TestTwoWorkersPurgeOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, w := range workers {
 		wg.Go(func() {
-			if !w.run(ctx, job, time.Now()) {
+			w.run(ctx, job, time.Now())
+			if n := testutil.ToFloat64(w.runs.WithLabelValues(job.Name, "failure")); n != 0 {
 				t.Error("the run failed")
 			}
 		})
@@ -522,8 +549,13 @@ func TestFailedJob(t *testing.T) {
 		})
 	}}
 	s := newScheduler(d.Pool, []Job{job})
-	if s.run(ctx, job, time.Now()) {
-		t.Error("the failed run counts as good")
+	if next := s.run(ctx, job, time.Now()); next != retryAfter {
+		t.Errorf("a failed job runs again in %v, want %v", next, retryAfter)
+	}
+	// What it did is recorded, though the run failed.
+	want(t, d, "failed", map[string]int{`SELECT count(*) FROM audit_events WHERE action = 'job.completed' AND result = 'failure' AND (details->>'affected')::int = 1`: 1})
+	if n := testutil.ToFloat64(s.affected.WithLabelValues("test")); n != 1 {
+		t.Errorf("%v changes counted, want 1", n)
 	}
 	if !slices.Equal(did, []uuid.UUID{good}) {
 		t.Errorf("did %v, want the one after the failure too", did)
@@ -536,10 +568,71 @@ func TestFailedJob(t *testing.T) {
 	}
 	fail = false
 	now := time.Now()
-	if !s.run(ctx, job, now) || len(did) != 3 {
+	if next := s.run(ctx, job, now); next != time.Hour || len(did) != 3 {
 		t.Errorf("the job did not run again after its failure: did %v", did)
 	}
 	if n := testutil.ToFloat64(s.success.WithLabelValues("test")); n != float64(now.Unix()) {
 		t.Errorf("last success = %v, want %d", n, now.Unix())
+	}
+}
+
+// TestRunAfterRestart: a worker that starts between two runs waits for what is
+// left of the interval, not for a whole one.
+func TestRunAfterRestart(t *testing.T) {
+	d := dbtest.New(t)
+	job := Job{Name: "daily", LockKey: db.LockJobAccountPurge, Interval: day, Run: func(context.Context, JobRun) (int64, error) { return 0, nil }}
+	now := time.Now()
+	newScheduler(d.Pool, []Job{job}).run(context.Background(), job, now)
+	next := newScheduler(d.Pool, []Job{job}).run(context.Background(), job, now.Add(23*time.Hour))
+	if next < 59*time.Minute || next > 61*time.Minute {
+		t.Errorf("the next run is in %v, want an hour", next)
+	}
+}
+
+// TestSmallPool: the jobs all start together, and some need a second
+// connection. The smallest pool must do for them.
+func TestSmallPool(t *testing.T) {
+	d := dbtest.New(t)
+	u, err := url.Parse(d.AppURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("pool_max_conns", "1")
+	u.RawQuery = q.Encode()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pool, err := db.Open(ctx, config.Secret(u.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	wait := newScheduler(pool, defaultJobs()).start(ctx)
+	for ctx.Err() == nil && count(t, d, `SELECT count(*) FROM worker_job_runs`) < len(defaultJobs()) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if ctx.Err() != nil {
+		t.Errorf("only %d of %d jobs ran", count(t, d, `SELECT count(*) FROM worker_job_runs`), len(defaultJobs()))
+	}
+	cancel()
+	wait()
+}
+
+// TestSessionPurgeWaitsForNobody: a Grant in use is left for the next run.
+func TestSessionPurgeWaitsForNobody(t *testing.T) {
+	d := dbtest.New(t)
+	grant := newGrant(t, d, newTenant(t, d, "acme"), newAccount(t, d, "ana@example.com"))
+	exec(t, d, `UPDATE refresh_tokens SET used_at = now() - interval '31 days'`)
+	platform(t, d, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM grants WHERE id = $1 FOR NO KEY UPDATE`, grant); err != nil {
+			return err
+		}
+		if n := runAt(t, d, "session_purge", time.Now()); n != 0 {
+			t.Errorf("deleted %d tokens of a Grant in use", n)
+		}
+		return nil
+	})
+	if n := runAt(t, d, "session_purge", time.Now()); n != 1 {
+		t.Errorf("deleted %d tokens afterwards, want 1", n)
 	}
 }

@@ -10,13 +10,16 @@ UPDATE accounts a SET last_login_at = s.last
 FROM (SELECT account_id, max(auth_time) AS last FROM iam_sessions GROUP BY account_id) s
 WHERE s.account_id = a.id AND a.last_login_at IS NULL;
 
-CREATE INDEX accounts_deletion_due ON accounts (deletion_requested_at) WHERE status = 'pending_deletion';
+CREATE INDEX accounts_deletion_due ON accounts (deletion_requested_at) WHERE deletion_requested_at IS NOT NULL;
 CREATE INDEX tenants_purge_due ON tenants (purge_after) WHERE status = 'suspended';
 
 -- What a purge follows from the row it deletes.
 CREATE INDEX iam_sessions_account ON iam_sessions (account_id);
 CREATE INDEX grants_account ON grants (account_id);
 CREATE INDEX refresh_tokens_parent ON refresh_tokens (parent_id) WHERE parent_id IS NOT NULL;
+
+-- A notice holds what a Platform Admin wrote; the purge finds it by Account.
+CREATE INDEX outbox_events_notices ON outbox_events ((payload->>'account_id')) WHERE type = 'account.security_notice';
 
 -- Personal data in the audit log. The hash of an event no longer covers its
 -- personal data itself but a salted hash of it: the origin (ip, user_agent)
@@ -60,6 +63,24 @@ CREATE TABLE audit_chain_checkpoints (
   dropped_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- How far a chain goes that began before hash_version 2. Only events up to
+-- there may have a lower one, or calling an event old would hide an edit.
+CREATE TABLE audit_legacy_chains (
+  chain_key text PRIMARY KEY,
+  last_seq  bigint NOT NULL
+);
+INSERT INTO audit_legacy_chains SELECT chain_key, max(seq) FROM audit_events GROUP BY chain_key;
+
+-- Chain keys are Tenant and Account IDs: a Tenant sees its own only.
+ALTER TABLE audit_chain_checkpoints ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_chain_checkpoints FORCE ROW LEVEL SECURITY;
+CREATE POLICY own_chain ON audit_chain_checkpoints
+  USING (public.app_scope() IN ('platform', 'account') OR chain_key = public.app_tenant_id()::text);
+ALTER TABLE audit_legacy_chains ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_legacy_chains FORCE ROW LEVEL SECURITY;
+CREATE POLICY own_chain ON audit_legacy_chains
+  USING (public.app_scope() IN ('platform', 'account') OR chain_key = public.app_tenant_id()::text);
+
 -- The one change an event allows: its personal data goes and nothing else
 -- changes. Only the table's owner has the right to UPDATE, so only
 -- audit_scrub_account, below, gets here.
@@ -95,7 +116,7 @@ END $$;
 
 -- audit_scrub_account(a) removes the personal data of a purged Account from
 -- the audit log and returns from how many events: where a request came from,
--- if the Account made it or nobody else is known to have, and the reasons
+-- if the Account made it (as a Platform Admin too) or nobody else is known to have, and the reasons
 -- given about the Account. IDs, action, time and result stay. It refuses an
 -- Account that still exists.
 -- +goose StatementBegin
@@ -116,7 +137,7 @@ BEGIN
   SET ip = NULL, user_agent = NULL, origin_salt = NULL,
       hash_version = CASE hash_version WHEN 1 THEN 0 ELSE hash_version END
   WHERE (ip IS NOT NULL OR user_agent IS NOT NULL)
-    AND ((actor_type = 'account' AND actor_id = a)
+    AND ((actor_type IN ('account', 'platform_admin') AND actor_id = a)
       OR (subject_account_id = a AND (actor_type = 'system' OR (actor_type = 'account' AND actor_id IS NULL))));
   GET DIAGNOSTICS n = ROW_COUNT;
   UPDATE audit_events
@@ -134,11 +155,12 @@ END $$;
 -- 12 months, whoever asks. Each chain gets a checkpoint first.
 -- +goose StatementBegin
 CREATE FUNCTION audit_drop_partitions(keep_months int) RETURNS int
-  LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '5s' AS $$
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
   cutoff date;
   part   text;
   parts  text[];
+  tries  int := 0;
 BEGIN
   IF app_scope() IS DISTINCT FROM 'platform' THEN
     RAISE EXCEPTION 'audit_drop_partitions needs platform scope' USING ERRCODE = 'insufficient_privilege';
@@ -158,9 +180,21 @@ BEGIN
        ON CONFLICT (chain_key) DO UPDATE SET seq = EXCLUDED.seq, hash = EXCLUDED.hash, dropped_at = now()
        WHERE k.seq < EXCLUDED.seq', part);
   END LOOP;
-  -- Last, since it keeps everybody from writing to the log until the end of
-  -- the transaction. lock_timeout: nobody waits long behind it either; the
-  -- job tries again.
+  -- Last, since it keeps everybody from the log until the end of the
+  -- transaction. It never queues for the lock: whoever came after would wait
+  -- behind it, and could deadlock with it.
+  WHILE cardinality(parts) > 0 LOOP
+    BEGIN
+      LOCK TABLE audit_events IN ACCESS EXCLUSIVE MODE NOWAIT;
+      EXIT;
+    EXCEPTION WHEN lock_not_available THEN
+      tries := tries + 1;
+      IF tries >= 100 THEN
+        RAISE;
+      END IF;
+      PERFORM pg_sleep(0.05);
+    END;
+  END LOOP;
   FOREACH part IN ARRAY parts LOOP
     EXECUTE format('DROP TABLE %I', part);
   END LOOP;
@@ -198,15 +232,16 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- Only audit_drop_partitions writes checkpoints.
-  REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON audit_chain_checkpoints FROM PUBLIC;
+  -- Only audit_drop_partitions writes checkpoints, and only the migration the
+  -- legacy chains.
+  REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON audit_chain_checkpoints, audit_legacy_chains FROM PUBLIC;
   FOR r IN
-    SELECT DISTINCT grantee FROM information_schema.role_table_grants
-    WHERE table_schema = 'public' AND table_name = 'audit_chain_checkpoints'
+    SELECT DISTINCT grantee, table_name FROM information_schema.role_table_grants
+    WHERE table_schema = 'public' AND table_name IN ('audit_chain_checkpoints', 'audit_legacy_chains')
       AND privilege_type IN ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')
       AND grantee <> (SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'audit_chain_checkpoints'::regclass)
   LOOP
-    EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON audit_chain_checkpoints FROM %I', r.grantee);
+    EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON %I FROM %I', r.table_name, r.grantee);
   END LOOP;
 
   REVOKE EXECUTE ON FUNCTION audit_ensure_partitions(int), audit_drop_partitions(int), audit_scrub_account(uuid) FROM PUBLIC;
@@ -222,7 +257,8 @@ END $$;
 SELECT audit_restrict_grants();
 
 -- +goose Down
--- Events written meanwhile (hash_version 2) no longer verify afterwards.
+-- Events written meanwhile (hash_version 2), and older ones that were
+-- scrubbed, no longer verify afterwards.
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION audit_restrict_grants() RETURNS void
   LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
@@ -273,12 +309,14 @@ BEGIN
 END $$;
 -- +goose StatementEnd
 ALTER FUNCTION audit_events_append_only() RESET search_path;
+DROP TABLE audit_legacy_chains;
 DROP TABLE audit_chain_checkpoints;
 DROP INDEX audit_events_actor;
 ALTER TABLE audit_events DROP CONSTRAINT audit_events_admin_reason;
 ALTER TABLE audit_events ADD CHECK (actor_type <> 'platform_admin' OR (reason IS NOT NULL AND reason <> '')) NOT VALID;
 ALTER TABLE audit_events
   DROP COLUMN reason_hash, DROP COLUMN reason_salt, DROP COLUMN origin_hash, DROP COLUMN origin_salt, DROP COLUMN hash_version;
+DROP INDEX outbox_events_notices;
 DROP INDEX refresh_tokens_parent;
 DROP INDEX grants_account;
 DROP INDEX iam_sessions_account;

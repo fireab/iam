@@ -611,7 +611,8 @@ CREATE TABLE audit_chain_checkpoints (     -- the last event retention dropped f
   hash       bytea NOT NULL,
   dropped_at timestamptz NOT NULL DEFAULT now()
 );
--- App DB role: SELECT only.
+-- App DB role: SELECT only; a Tenant sees its own chain. The same goes for
+-- audit_legacy_chains (chain_key, last_seq): how far hash_version 0 and 1 may go.
 
 CREATE TABLE outbox_events (
   id              uuid PRIMARY KEY,
@@ -782,12 +783,12 @@ Every key carries the prefix `iam:` and is built by the helpers in `internal/pla
 | Orphaned Accounts idle 12 months | warn at 11 months, purge at 12 |
 | `used_client_assertions`, `idempotency_keys` | delete after expiry |
 
-Built in 123ru7v3chk (`internal/worker`): each rule is a job that takes an advisory lock, so one worker does it, once per interval. The time counts from the first of the events named, and a row goes at the moment its time is over, not before. A job that works on Accounts or Tenants does each in its own transaction and checks again, under a lock, that it is still due; one that fails does not stop the others. A failed job runs again after 5 minutes. Metrics and alerts: [11 §6](11-operations.md). A run that changed something is audited as `job.completed` (job, count) on the platform chain.
+Built in 123ru7v3chk (`internal/worker`): each rule is a job that takes an advisory lock, so one worker does it, once per interval. The time counts from the first of the events named, and a row goes at the moment its time is over, not before. A job that works on Accounts or Tenants does each in its own transaction and checks again, under a lock, that it is still due; one that fails does not stop the others. A failed job runs again after 5 minutes. A worker runs one job at a time, since a run can hold two database connections. Metrics and alerts: [11 §6](11-operations.md). A run that changed something is audited as `job.completed` (job, count) on the platform chain, with the result `failure` if part of it is still to do. The purge of old tokens, Grants and sessions waits for nobody: a Grant in use is left for the next run. A used refresh token is known for 30 days; replayed later it is refused like any unknown token, without revoking the Grant.
 
-**Scrubbing an Account** (`audit_scrub_account`). What goes: the IP and User-Agent of the events the Account caused, or that have it as subject and no known actor (a failed sign-in), and the reasons written about it. What stays: IDs, action, time, result, and `details`, which by rule hold no personal data (IDs, kinds, counts, keys). Somebody else's IP stays, also on an event about the Account.
+**Scrubbing an Account** (`audit_scrub_account`). What goes: the IP and User-Agent of the events the Account caused (also as a Platform Admin), or that have it as subject and no known actor (a failed sign-in), the reasons written about it, and the security notices to it in the outbox, which repeat them. What stays: IDs, action, time, result, and `details`, which by rule hold no personal data (IDs, kinds, counts, keys). Somebody else's IP stays, also on an event about the Account.
 
 - The chain still verifies. Its hash covers a salted hash of the personal data instead of the data; scrubbing deletes the data and the salt. Without the salt, the hash that stays cannot be used to try out IP addresses.
-- Events from before this (`hash_version` 1) have the data in their hash. A scrubbed one becomes version 0: only its place in the chain is checked. `audit.Verify` accepts versions 0 and 1 only before the first version 2 of a chain.
+- Events from before this (`hash_version` 1) have the data in their hash. A scrubbed one becomes version 0: only its place in the chain is checked. `audit.Verify` accepts versions 0 and 1 only up to where the chain was when this came (`audit_legacy_chains`), so that calling an event old cannot hide an edit.
 - The function refuses an Account that still exists, and the append-only trigger lets nothing through but this change.
 
-**Audit retention** (`audit_drop_partitions`). A month is dropped when its last day is more than 12 months ago; the function never keeps less, whoever calls it. Each chain first gets a checkpoint, from which new events and `audit.Verify` continue. Dropping stops all writes to the log for a moment, so it waits at most 5 s for its lock and otherwise tries again later.
+**Audit retention** (`audit_drop_partitions`). A month is dropped when its last day is more than 12 months ago; the function never keeps less, whoever calls it. Each chain first gets a checkpoint, from which new events and `audit.Verify` continue. Dropping keeps everybody from the log for a moment, so it never queues for its lock: it tries for about 5 s, and otherwise again at the next run.

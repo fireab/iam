@@ -8,10 +8,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 	"github.com/fireab/iam/internal/session"
 )
@@ -28,8 +28,6 @@ var (
 	ErrNotRestorable = errors.New("tenancy: tenant cannot be restored")
 )
 
-func at(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
-
 // SuspendTenant suspends an active Tenant at now, inside a platform-scoped tx,
 // and returns when its data is purged unless it is restored before. Nobody can
 // sign in to it and its Service Clients stop working, since both need an
@@ -41,7 +39,7 @@ func SuspendTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, now time.
 		return time.Time{}, err
 	}
 	purge := now.Add(SuspensionGrace)
-	if _, err := dbgen.New(tx).SuspendTenant(ctx, dbgen.SuspendTenantParams{ID: tenantID, Now: at(now), PurgeAfter: at(purge)}); err != nil {
+	if _, err := dbgen.New(tx).SuspendTenant(ctx, dbgen.SuspendTenantParams{ID: tenantID, Now: db.At(now), PurgeAfter: db.At(purge)}); err != nil {
 		return time.Time{}, statusUnchanged(ctx, tx, tenantID, err, ErrNotActive)
 	}
 	n, err := session.RevokeTenantGrants(ctx, tx, tenantID)
@@ -66,7 +64,7 @@ func RestoreTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, now time.
 	if err := session.RequireReason(by); err != nil {
 		return err
 	}
-	if _, err := dbgen.New(tx).RestoreTenant(ctx, dbgen.RestoreTenantParams{ID: tenantID, Now: at(now)}); err != nil {
+	if _, err := dbgen.New(tx).RestoreTenant(ctx, dbgen.RestoreTenantParams{ID: tenantID, Now: db.At(now)}); err != nil {
 		return statusUnchanged(ctx, tx, tenantID, err, ErrNotRestorable)
 	}
 	return recordTenant(ctx, tx, tenantID, "tenant.restored", nil, by)
@@ -86,7 +84,7 @@ func statusUnchanged(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, err, re
 
 // TenantsToPurge lists suspended Tenants whose SuspensionGrace is over at now.
 func TenantsToPurge(ctx context.Context, tx pgx.Tx, now time.Time, limit int32) ([]uuid.UUID, error) {
-	ids, err := dbgen.New(tx).ListTenantsToPurge(ctx, dbgen.ListTenantsToPurgeParams{Now: at(now), Batch: limit})
+	ids, err := dbgen.New(tx).ListTenantsToPurge(ctx, dbgen.ListTenantsToPurgeParams{Now: db.At(now), Batch: limit})
 	if err != nil {
 		return nil, fmt.Errorf("tenancy: list tenants to purge: %w", err)
 	}
@@ -101,16 +99,16 @@ func TenantsToPurge(ctx context.Context, tx pgx.Tx, now time.Time, limit int32) 
 // tenant.purged. false: it was restored meanwhile, or is purged already.
 func PurgeTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, now time.Time) (bool, error) {
 	q := dbgen.New(tx)
-	t, err := q.LockTenantToPurge(ctx, dbgen.LockTenantToPurgeParams{ID: tenantID, Now: at(now)})
+	t, err := q.LockTenantToPurge(ctx, dbgen.LockTenantToPurgeParams{ID: tenantID, Now: db.At(now)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("tenancy: lock tenant: %w", err)
 	}
-	had, err := q.CountTenantData(ctx, tenantID)
+	members, err := q.CountMembers(ctx, tenantID)
 	if err != nil {
-		return false, fmt.Errorf("tenancy: count tenant data: %w", err)
+		return false, fmt.Errorf("tenancy: count members: %w", err)
 	}
 	// Deleting the row deletes whatever refers to it, also in tables that are
 	// added later.
@@ -122,7 +120,7 @@ func PurgeTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, now time.Ti
 	}); err != nil {
 		return false, fmt.Errorf("tenancy: keep deleted tenant: %w", err)
 	}
-	return true, recordTenant(ctx, tx, tenantID, "tenant.purged", map[string]any{"members": had.Members, "clients": had.Clients}, audit.Actor{Type: audit.ActorSystem})
+	return true, recordTenant(ctx, tx, tenantID, "tenant.purged", map[string]any{"members": members}, audit.Actor{Type: audit.ActorSystem})
 }
 
 func recordTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, action string, details map[string]any, by audit.Actor) error {

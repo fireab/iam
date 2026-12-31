@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 )
@@ -22,16 +21,15 @@ const (
 // is over at now, in a platform-scoped tx, and returns how many.
 func Purge(ctx context.Context, tx pgx.Tx, now time.Time) (int64, error) {
 	q := dbgen.New(tx)
-	over := func(d time.Duration) pgtype.Timestamptz { return pgtype.Timestamptz{Time: now.Add(-d), Valid: true} }
-	tokens, err := q.PurgeRefreshTokens(ctx, over(refreshTokenRetention))
+	tokens, err := q.PurgeRefreshTokens(ctx, ts(now.Add(-refreshTokenRetention)))
 	if err != nil {
 		return 0, fmt.Errorf("session: purge refresh tokens: %w", err)
 	}
-	grants, err := q.PurgeGrants(ctx, over(sessionRetention))
+	grants, err := q.PurgeGrants(ctx, ts(now.Add(-sessionRetention)))
 	if err != nil {
 		return 0, fmt.Errorf("session: purge grants: %w", err)
 	}
-	sessions, err := q.PurgeSessions(ctx, over(sessionRetention))
+	sessions, err := q.PurgeSessions(ctx, ts(now.Add(-sessionRetention)))
 	if err != nil {
 		return 0, fmt.Errorf("session: purge sessions: %w", err)
 	}

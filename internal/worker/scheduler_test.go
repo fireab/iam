@@ -120,9 +120,7 @@ func TestJobLockSkipsConcurrentRun(t *testing.T) {
 		})
 	}()
 	<-held
-	if !newScheduler(d.Pool, []Job{job}).run(ctx, job, time.Now()) {
-		t.Fatal("the run failed")
-	}
+	newScheduler(d.Pool, []Job{job}).run(ctx, job, time.Now())
 	if runs != 0 {
 		t.Fatalf("job ran while another worker held its lock")
 	}
@@ -130,9 +128,7 @@ func TestJobLockSkipsConcurrentRun(t *testing.T) {
 	<-gone
 
 	// Once released, it runs.
-	if !newScheduler(d.Pool, []Job{job}).run(ctx, job, time.Now()) {
-		t.Fatal("the run failed")
-	}
+	newScheduler(d.Pool, []Job{job}).run(ctx, job, time.Now())
 	if runs != 1 {
 		t.Fatalf("job ran %d times after release, want 1", runs)
 	}
@@ -144,12 +140,8 @@ func TestJobRunsOncePerInterval(t *testing.T) {
 	runs := 0
 	job := Job{Name: "hourly", LockKey: db.LockJobOutboxPurge, Interval: time.Hour, Run: func(context.Context, JobRun) (int64, error) { runs++; return 0, nil }}
 	// Two workers starting one after the other: only the first runs it.
-	if !newScheduler(d.Pool, []Job{job}).run(ctx, job, time.Now()) {
-		t.Fatal("the run failed")
-	}
-	if !newScheduler(d.Pool, []Job{job}).run(ctx, job, time.Now()) {
-		t.Fatal("the run failed")
-	}
+	newScheduler(d.Pool, []Job{job}).run(ctx, job, time.Now())
+	newScheduler(d.Pool, []Job{job}).run(ctx, job, time.Now())
 	if runs != 1 {
 		t.Fatalf("job ran %d times within one interval, want 1", runs)
 	}

@@ -382,7 +382,10 @@ func (q *Queries) MarkRefreshTokenUsed(ctx context.Context, id uuid.UUID) error 
 }
 
 const purgeGrants = `-- name: PurgeGrants :execrows
-DELETE FROM grants WHERE least(revoked_at, expires_at) <= $1::timestamptz
+DELETE FROM grants
+WHERE id IN (
+  SELECT g.id FROM grants g WHERE least(g.revoked_at, g.expires_at) <= $1::timestamptz
+  FOR UPDATE SKIP LOCKED)
 `
 
 func (q *Queries) PurgeGrants(ctx context.Context, before pgtype.Timestamptz) (int64, error) {
@@ -395,10 +398,15 @@ func (q *Queries) PurgeGrants(ctx context.Context, before pgtype.Timestamptz) (i
 
 const purgeRefreshTokens = `-- name: PurgeRefreshTokens :execrows
 DELETE FROM refresh_tokens
-WHERE least(used_at, revoked_at, idle_expires_at, expires_at) <= $1::timestamptz
+WHERE id IN (
+  SELECT rt.id FROM refresh_tokens rt JOIN grants g ON g.id = rt.grant_id
+  WHERE least(rt.used_at, rt.revoked_at, rt.idle_expires_at, rt.expires_at) <= $1::timestamptz
+  FOR NO KEY UPDATE OF g SKIP LOCKED)
 `
 
 // Retention (docs/05 §5): used, revoked or expired before the given time.
+// Grants are locked before their tokens, and one in use is left for the next
+// run, so this never waits for a refresh or a revocation.
 func (q *Queries) PurgeRefreshTokens(ctx context.Context, before pgtype.Timestamptz) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeRefreshTokens, before)
 	if err != nil {

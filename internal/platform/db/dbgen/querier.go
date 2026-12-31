@@ -52,8 +52,8 @@ type Querier interface {
 	ConfirmTOTP(ctx context.Context, arg ConfirmTOTPParams) error
 	CountConfirmedTOTP(ctx context.Context, accountID uuid.UUID) (int64, error)
 	CountDeadOutbox(ctx context.Context) (int64, error)
+	CountMembers(ctx context.Context, tenantID uuid.UUID) (int64, error)
 	CountPasskeys(ctx context.Context, accountID uuid.UUID) (int64, error)
-	CountTenantData(ctx context.Context, id uuid.UUID) (CountTenantDataRow, error)
 	CountUnusedRecoveryCodes(ctx context.Context, accountID uuid.UUID) (int64, error)
 	CountWebhookEndpoints(ctx context.Context, tenantID uuid.UUID) (int64, error)
 	// The RLS scope and Active Tenant of the current transaction (for tests and
@@ -73,6 +73,8 @@ type Querier interface {
 	DeleteIdentifier(ctx context.Context, arg DeleteIdentifierParams) (int64, error)
 	DeleteMappingsNeedingScope(ctx context.Context, arg DeleteMappingsNeedingScopeParams) ([]string, error)
 	DeleteMembership(ctx context.Context, arg DeleteMembershipParams) (Membership, error)
+	// Whatever state they are in: the Account is gone.
+	DeleteNoticesOf(ctx context.Context, accountID string) error
 	DeletePasskey(ctx context.Context, arg DeletePasskeyParams) (int64, error)
 	// An Account has at most one unconfirmed enrollment: starting a new one
 	// (or confirming) drops the others.
@@ -110,7 +112,7 @@ type Querier interface {
 	EndSessions(ctx context.Context, arg EndSessionsParams) ([]EndSessionsRow, error)
 	EnsureAuditPartitions(ctx context.Context, monthsAhead int32) error
 	// Those being answered or sent at this moment wait for the next run.
-	ExpireInvitations(ctx context.Context, batch int32) ([]ExpireInvitationsRow, error)
+	ExpireInvitations(ctx context.Context, arg ExpireInvitationsParams) ([]ExpireInvitationsRow, error)
 	// The Roles a Tenant can give, by ID or by name: its own Clients' and those
 	// of the Platform Clients it has enabled.
 	FindTenantRoles(ctx context.Context, arg FindTenantRolesParams) ([]FindTenantRolesRow, error)
@@ -144,6 +146,8 @@ type Querier interface {
 	GetInvitationByToken(ctx context.Context, tokenHash []byte) (GetInvitationByTokenRow, error)
 	// An open Invitation with what its message needs; no row once it is closed.
 	GetInvitationToSend(ctx context.Context, arg GetInvitationToSendParams) (GetInvitationToSendRow, error)
+	// The last event that may have hash_version 0 or 1; 0 for none.
+	GetLegacyChainEnd(ctx context.Context, chainKey string) (int64, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (Membership, error)
 	GetPasswordCredential(ctx context.Context, accountID uuid.UUID) (PasswordCredential, error)
 	GetPendingTOTP(ctx context.Context, arg GetPendingTOTPParams) (TotpCredential, error)
@@ -278,6 +282,7 @@ type Querier interface {
 	// A page of a Client's Roles as seen from the Tenant, or one of them.
 	ListClientRoles(ctx context.Context, arg ListClientRolesParams) ([]ListClientRolesRow, error)
 	ListConfirmedTOTP(ctx context.Context, accountID uuid.UUID) ([]TotpCredential, error)
+	// Also one that a Platform Admin disabled meanwhile: its owner asked first.
 	ListDeletionsDue(ctx context.Context, arg ListDeletionsDueParams) ([]uuid.UUID, error)
 	// The Tenants an Account may sign in to with a Client (Active Tenant
 	// resolution, docs/03 §5): active Membership in an active Tenant, and the
@@ -427,6 +432,8 @@ type Querier interface {
 	// replay needs the payload.
 	PurgeProcessedOutbox(ctx context.Context, arg PurgeProcessedOutboxParams) (int64, error)
 	// Retention (docs/05 §5): used, revoked or expired before the given time.
+	// Grants are locked before their tokens, and one in use is left for the next
+	// run, so this never waits for a refresh or a revocation.
 	PurgeRefreshTokens(ctx context.Context, before pgtype.Timestamptz) (int64, error)
 	PurgeSMSUsage(ctx context.Context, before pgtype.Date) (int64, error)
 	// Retention (docs/05 §5): over before the given time. One that still has a

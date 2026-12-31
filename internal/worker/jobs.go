@@ -43,16 +43,14 @@ func defaultJobs() []Job {
 		{Name: "audit_partitions", LockKey: db.LockJobAuditPartitions, Interval: 24 * time.Hour, Run: func(ctx context.Context, r JobRun) (int64, error) {
 			return 0, dbgen.New(r.Tx).EnsureAuditPartitions(ctx, auditMonthsAhead)
 		}},
-		{Name: "audit_retention", LockKey: db.LockJobAuditRetention, Interval: 24 * time.Hour, Run: func(ctx context.Context, r JobRun) (int64, error) {
-			return audit.DropOld(ctx, r.Tx)
-		}},
+		{Name: "audit_retention", LockKey: db.LockJobAuditRetention, Interval: 24 * time.Hour, Run: dropOldAudit},
 		// Used private_key_jwt jti values are needed only until their
 		// assertion expires (docs/05 §2.4).
 		{Name: "client_assertion_purge", LockKey: db.LockJobAssertionPurge, Interval: time.Hour, Run: func(ctx context.Context, r JobRun) (int64, error) {
-			return dbgen.New(r.Tx).PurgeUsedClientAssertions(ctx, at(r.Now.Add(-assertionMargin)))
+			return dbgen.New(r.Tx).PurgeUsedClientAssertions(ctx, db.At(r.Now.Add(-assertionMargin)))
 		}},
 		{Name: "idempotency_purge", LockKey: db.LockJobIdempotency, Interval: time.Hour, Run: func(ctx context.Context, r JobRun) (int64, error) {
-			return dbgen.New(r.Tx).PurgeIdempotencyKeys(ctx, at(r.Now))
+			return dbgen.New(r.Tx).PurgeIdempotencyKeys(ctx, db.At(r.Now))
 		}},
 		// The link stops working on time without it; this is for the audit log
 		// and the Tenant's list (docs/04 F8).
@@ -62,7 +60,7 @@ func defaultJobs() []Job {
 		}},
 		{Name: "outbox_purge", LockKey: db.LockJobOutboxPurge, Interval: time.Hour, Run: func(ctx context.Context, r JobRun) (int64, error) {
 			return dbgen.New(r.Tx).PurgeProcessedOutbox(ctx, dbgen.PurgeProcessedOutboxParams{
-				ProcessedBefore: at(r.Now.Add(-outboxRetention)), DeadBefore: at(r.Now.Add(-outboxDeadRetention)),
+				ProcessedBefore: db.At(r.Now.Add(-outboxRetention)), DeadBefore: db.At(r.Now.Add(-outboxDeadRetention)),
 			})
 		}},
 		{Name: "session_purge", LockKey: db.LockJobSessionPurge, Interval: 24 * time.Hour, Run: func(ctx context.Context, r JobRun) (int64, error) {
@@ -77,7 +75,15 @@ func defaultJobs() []Job {
 	}
 }
 
-func at(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
+// dropOldAudit has its own transaction, so that nobody waits for the audit log
+// while run waits for a chain of it.
+func dropOldAudit(ctx context.Context, r JobRun) (n int64, err error) {
+	err = r.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
+		n, err = audit.DropOld(ctx, tx)
+		return err
+	})
+	return n, err
+}
 
 // expireInvitations has its own transaction: it holds the audit chains of
 // Tenants, and run then takes the platform's.
@@ -85,7 +91,7 @@ func expireInvitations(ctx context.Context, r JobRun) (int64, error) {
 	var n int
 	err := r.Pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		var err error
-		n, err = tenancy.ExpireInvitations(ctx, tx)
+		n, err = tenancy.ExpireInvitations(ctx, tx, r.Now)
 		return err
 	})
 	return int64(n), err
@@ -96,7 +102,8 @@ type lister func(ctx context.Context, tx pgx.Tx, now time.Time, limit int32) ([]
 
 // forEach lists what is due and does each in a transaction of its own. do
 // checks again that it still is, and reports whether it changed anything. One
-// that fails is left for the next run, which the error brings forward.
+// that fails is left for the next run, which the error brings forward; the
+// number returned with it counts the others.
 func forEach(ctx context.Context, r JobRun, due lister, do func(tx pgx.Tx, id uuid.UUID) (bool, error)) (int64, error) {
 	ids, err := due(ctx, r.Tx, r.Now, itemsPerRun)
 	if err != nil {

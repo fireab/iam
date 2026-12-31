@@ -335,7 +335,7 @@ const retention = 30 * 24 * time.Hour
 // Purge deletes the deliveries that ended and whose retention is over at now,
 // and returns how many.
 func Purge(ctx context.Context, tx pgx.Tx, now time.Time) (int64, error) {
-	n, err := dbgen.New(tx).PurgeWebhookDeliveries(ctx, pgtype.Timestamptz{Time: now.Add(-retention), Valid: true})
+	n, err := dbgen.New(tx).PurgeWebhookDeliveries(ctx, db.At(now.Add(-retention)))
 	if err != nil {
 		return 0, fmt.Errorf("webhooks: purge: %w", err)
 	}

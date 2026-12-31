@@ -29,11 +29,16 @@ func (q *Queries) AcceptInvitation(ctx context.Context, arg AcceptInvitationPara
 const expireInvitations = `-- name: ExpireInvitations :many
 UPDATE invitations SET status = 'expired'
 WHERE id IN (
-  SELECT i.id FROM invitations i WHERE i.status = 'pending' AND i.expires_at <= now()
-  ORDER BY i.expires_at LIMIT $1 FOR UPDATE SKIP LOCKED
+  SELECT i.id FROM invitations i WHERE i.status = 'pending' AND i.expires_at <= $1::timestamptz
+  ORDER BY i.expires_at LIMIT $2 FOR UPDATE SKIP LOCKED
 )
 RETURNING id, tenant_id
 `
+
+type ExpireInvitationsParams struct {
+	Now   pgtype.Timestamptz
+	Batch int32
+}
 
 type ExpireInvitationsRow struct {
 	ID       uuid.UUID
@@ -41,8 +46,8 @@ type ExpireInvitationsRow struct {
 }
 
 // Those being answered or sent at this moment wait for the next run.
-func (q *Queries) ExpireInvitations(ctx context.Context, batch int32) ([]ExpireInvitationsRow, error) {
-	rows, err := q.db.Query(ctx, expireInvitations, batch)
+func (q *Queries) ExpireInvitations(ctx context.Context, arg ExpireInvitationsParams) ([]ExpireInvitationsRow, error) {
+	rows, err := q.db.Query(ctx, expireInvitations, arg.Now, arg.Batch)
 	if err != nil {
 		return nil, err
 	}

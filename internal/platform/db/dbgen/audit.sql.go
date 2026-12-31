@@ -63,6 +63,18 @@ func (q *Queries) GetAuditCheckpoint(ctx context.Context, chainKey string) (GetA
 	return i, err
 }
 
+const getLegacyChainEnd = `-- name: GetLegacyChainEnd :one
+SELECT coalesce(max(last_seq), 0)::bigint AS last_seq FROM audit_legacy_chains WHERE chain_key = $1
+`
+
+// The last event that may have hash_version 0 or 1; 0 for none.
+func (q *Queries) GetLegacyChainEnd(ctx context.Context, chainKey string) (int64, error) {
+	row := q.db.QueryRow(ctx, getLegacyChainEnd, chainKey)
+	var last_seq int64
+	err := row.Scan(&last_seq)
+	return last_seq, err
+}
+
 const insertAuditEvent = `-- name: InsertAuditEvent :exec
 INSERT INTO audit_events (
   id, occurred_at, chain_key, seq, tenant_id, actor_type, actor_id, action,

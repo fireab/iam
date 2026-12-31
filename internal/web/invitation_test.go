@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -436,7 +437,7 @@ func TestInvitationExpiresAndIsResent(t *testing.T) {
 	expire := func() (n int) {
 		if err := e.d.Pool.InPlatformTx(t.Context(), func(tx pgx.Tx) error {
 			var err error
-			n, err = tenancy.ExpireInvitations(t.Context(), tx)
+			n, err = tenancy.ExpireInvitations(t.Context(), tx, time.Now())
 			return err
 		}); err != nil {
 			t.Fatal(err)

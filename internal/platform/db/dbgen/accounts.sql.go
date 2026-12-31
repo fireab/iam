@@ -335,7 +335,7 @@ func (q *Queries) ListAccountIdentifiers(ctx context.Context, accountID uuid.UUI
 
 const listDeletionsDue = `-- name: ListDeletionsDue :many
 SELECT id FROM accounts
-WHERE status = 'pending_deletion' AND deletion_requested_at <= $1::timestamptz
+WHERE status IN ('pending_deletion', 'disabled') AND deletion_requested_at <= $1::timestamptz
 ORDER BY deletion_requested_at LIMIT $2
 `
 
@@ -344,6 +344,7 @@ type ListDeletionsDueParams struct {
 	Batch  int32
 }
 
+// Also one that a Platform Admin disabled meanwhile: its owner asked first.
 func (q *Queries) ListDeletionsDue(ctx context.Context, arg ListDeletionsDueParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listDeletionsDue, arg.Before, arg.Batch)
 	if err != nil {
@@ -460,7 +461,7 @@ func (q *Queries) LockAccountStatus(ctx context.Context, id uuid.UUID) (AccountS
 
 const lockDeletionDue = `-- name: LockDeletionDue :one
 SELECT id FROM accounts
-WHERE id = $1 AND status = 'pending_deletion' AND deletion_requested_at <= $2::timestamptz
+WHERE id = $1 AND status IN ('pending_deletion', 'disabled') AND deletion_requested_at <= $2::timestamptz
 FOR UPDATE
 `
 
@@ -525,7 +526,7 @@ func (q *Queries) MarkOrphanWarned(ctx context.Context, arg MarkOrphanWarnedPara
 
 const purgeDeletedAccount = `-- name: PurgeDeletedAccount :execrows
 DELETE FROM accounts
-WHERE id = $1 AND status = 'pending_deletion' AND deletion_requested_at <= $2::timestamptz
+WHERE id = $1 AND status IN ('pending_deletion', 'disabled') AND deletion_requested_at <= $2::timestamptz
 `
 
 type PurgeDeletedAccountParams struct {

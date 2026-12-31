@@ -173,9 +173,8 @@ SELECT id FROM tenants WHERE status = 'suspended' AND purge_after <= @now::times
 -- name: LockTenantToPurge :one
 SELECT * FROM tenants WHERE id = @id AND status = 'suspended' AND purge_after <= @now::timestamptz FOR UPDATE;
 
--- name: CountTenantData :one
-SELECT (SELECT count(*) FROM memberships m WHERE m.tenant_id = @id) AS members,
-       (SELECT count(*) FROM clients c WHERE c.owner_tenant_id = @id::uuid) AS clients;
+-- name: CountMembers :one
+SELECT count(*) FROM memberships WHERE tenant_id = @tenant_id;
 
 -- name: DeleteTenant :exec
 -- With everything that references it.

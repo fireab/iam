@@ -387,9 +387,12 @@ func (q *Queries) LockActiveSessionOfAccount(ctx context.Context, arg LockActive
 }
 
 const purgeSessions = `-- name: PurgeSessions :execrows
-DELETE FROM iam_sessions s
-WHERE least(s.revoked_at, s.idle_expires_at, s.expires_at) <= $1::timestamptz
-  AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.session_id = s.id)
+DELETE FROM iam_sessions
+WHERE id IN (
+  SELECT s.id FROM iam_sessions s
+  WHERE least(s.revoked_at, s.idle_expires_at, s.expires_at) <= $1::timestamptz
+    AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.session_id = s.id)
+  FOR UPDATE SKIP LOCKED)
 `
 
 // Retention (docs/05 §5): over before the given time. One that still has a

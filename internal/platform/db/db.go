@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/fireab/iam/internal/platform/config"
@@ -47,6 +48,9 @@ func Open(ctx context.Context, url config.Secret) (*Pool, error) {
 		// pgx parse errors can echo the input; never pass them on.
 		return nil, errors.New("database: invalid IAM_DB_URL")
 	}
+	// A scheduled job holds one connection for its lock and a second for its
+	// work; with fewer, a worker could wait for itself.
+	cfg.MaxConns = max(cfg.MaxConns, 4)
 	cfg.MaxConnLifetime = time.Hour
 	cfg.MaxConnIdleTime = 5 * time.Minute
 	cfg.HealthCheckPeriod = 30 * time.Second
@@ -74,6 +78,9 @@ func (p *Pool) checkServer(ctx context.Context) error {
 	}
 	return nil
 }
+
+// At is t as a query parameter.
+func At(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
 
 // Ping is the readiness check.
 func (p *Pool) Ping(ctx context.Context) error { return p.pool.Ping(ctx) }

@@ -12,21 +12,15 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const countTenantData = `-- name: CountTenantData :one
-SELECT (SELECT count(*) FROM memberships m WHERE m.tenant_id = $1) AS members,
-       (SELECT count(*) FROM clients c WHERE c.owner_tenant_id = $1::uuid) AS clients
+const countMembers = `-- name: CountMembers :one
+SELECT count(*) FROM memberships WHERE tenant_id = $1
 `
 
-type CountTenantDataRow struct {
-	Members int64
-	Clients int64
-}
-
-func (q *Queries) CountTenantData(ctx context.Context, id uuid.UUID) (CountTenantDataRow, error) {
-	row := q.db.QueryRow(ctx, countTenantData, id)
-	var i CountTenantDataRow
-	err := row.Scan(&i.Members, &i.Clients)
-	return i, err
+func (q *Queries) CountMembers(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMembers, tenantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const deleteMembership = `-- name: DeleteMembership :one

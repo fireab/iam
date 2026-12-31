@@ -228,7 +228,10 @@ func Verify(ctx context.Context, tx pgx.Tx, chainKey string) (Report, error) {
 	case !errors.Is(err, pgx.ErrNoRows):
 		return report, fmt.Errorf("audit: read checkpoint: %w", err)
 	}
-	version := int16(hashScrubbed)
+	legacyEnd, err := q.GetLegacyChainEnd(ctx, chainKey)
+	if err != nil {
+		return report, fmt.Errorf("audit: read legacy chain end: %w", err)
+	}
 	for {
 		rows, err := q.ListAuditChain(ctx, dbgen.ListAuditChainParams{ChainKey: chainKey, AfterSeq: after, PageSize: verifyPageSize})
 		if err != nil {
@@ -241,14 +244,13 @@ func Verify(ctx context.Context, tx pgx.Tx, chainKey string) (Report, error) {
 				return report, fmt.Errorf("%w: %s at seq %d: expected seq %d", ErrChainBroken, chainKey, r.Seq, want)
 			case !bytes.Equal(r.PrevHash, prev):
 				return report, fmt.Errorf("%w: %s at seq %d: prev_hash does not match the previous event", ErrChainBroken, chainKey, r.Seq)
-			case version == hashCommitted && r.HashVersion != hashCommitted:
-				// Else calling a row old would be a way around its hash.
-				return report, fmt.Errorf("%w: %s at seq %d: hash version %d after version %d", ErrChainBroken, chainKey, r.Seq, r.HashVersion, version)
+			case r.HashVersion != hashCommitted && r.Seq > legacyEnd:
+				// Else calling an event old would be a way around its hash.
+				return report, fmt.Errorf("%w: %s at seq %d: hash version %d is only for older events", ErrChainBroken, chainKey, r.Seq, r.HashVersion)
 			}
 			if err := verifyRow(prev, r); err != nil {
 				return report, fmt.Errorf("%w: %s at seq %d: %w", ErrChainBroken, chainKey, r.Seq, err)
 			}
-			version = r.HashVersion
 			prev, after = r.Hash, r.Seq
 			report.Events++
 		}

@@ -87,21 +87,22 @@ WHERE id = @id AND status = 'pending_deletion' AND deletion_requested_at > @sinc
 UPDATE accounts SET last_login_at = now() WHERE id = @id AND status = 'active';
 
 -- name: ListDeletionsDue :many
+-- Also one that a Platform Admin disabled meanwhile: its owner asked first.
 SELECT id FROM accounts
-WHERE status = 'pending_deletion' AND deletion_requested_at <= @before::timestamptz
+WHERE status IN ('pending_deletion', 'disabled') AND deletion_requested_at <= @before::timestamptz
 ORDER BY deletion_requested_at LIMIT @batch;
 
 -- name: LockDeletionDue :one
 -- No row when the deletion was cancelled meanwhile. Nobody adds a Membership
 -- to it or cancels until the transaction ends.
 SELECT id FROM accounts
-WHERE id = @id AND status = 'pending_deletion' AND deletion_requested_at <= @before::timestamptz
+WHERE id = @id AND status IN ('pending_deletion', 'disabled') AND deletion_requested_at <= @before::timestamptz
 FOR UPDATE;
 
 -- name: PurgeDeletedAccount :execrows
 -- Everything that belongs to the Account goes with it.
 DELETE FROM accounts
-WHERE id = @id AND status = 'pending_deletion' AND deletion_requested_at <= @before::timestamptz;
+WHERE id = @id AND status IN ('pending_deletion', 'disabled') AND deletion_requested_at <= @before::timestamptz;
 
 -- name: ClearOrphanWarnings :exec
 -- It has a Membership again, or signed in since: the next warning starts over.

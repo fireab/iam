@@ -582,6 +582,11 @@ type AuditEventsDefault struct {
 	Hash             []byte
 }
 
+type AuditLegacyChain struct {
+	ChainKey string
+	LastSeq  int64
+}
+
 type ClaimMapping struct {
 	ID            uuid.UUID
 	ClientID      uuid.UUID

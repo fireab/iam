@@ -60,3 +60,7 @@ SELECT pg_try_advisory_xact_lock(@namespace::int, @key::int) AS locked;
 
 -- name: EnsureAuditPartitions :exec
 SELECT audit_ensure_partitions(@months_ahead::int);
+
+-- name: DeleteNoticesOf :exec
+-- Whatever state they are in: the Account is gone.
+DELETE FROM outbox_events WHERE type = 'account.security_notice' AND payload->>'account_id' = @account_id::text;

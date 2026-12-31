@@ -25,7 +25,8 @@ type Job struct {
 	LockKey  int32 // registered in db/locks.go
 	Interval time.Duration
 	// Run does the work and returns how much it changed (rows, Accounts...).
-	// What it did in r.Tx is undone when it fails.
+	// What it did in r.Tx is undone when it fails; with an error it returns how
+	// much stays changed all the same (JobRun.Pool).
 	Run func(ctx context.Context, r JobRun) (int64, error)
 }
 
@@ -40,12 +41,16 @@ type JobRun struct {
 	Now time.Time
 }
 
-// retryAfter is when a failed job runs again, if its interval is longer.
+// retryAfter is when to look again after a job failed or another worker was
+// running it, if its interval is longer.
 const retryAfter = 5 * time.Minute
 
 // scheduler runs jobs and measures them.
 type scheduler struct {
-	pool     *db.Pool
+	pool *db.Pool
+	// turn lets one job run at a time: a run can hold two connections, and
+	// several could take the whole pool and wait for each other.
+	turn     sync.Mutex
 	jobs     []Job
 	runs     *prometheus.CounterVec
 	affected *prometheus.CounterVec
@@ -78,17 +83,14 @@ func (s *scheduler) Collectors() []prometheus.Collector {
 	return []prometheus.Collector{s.runs, s.affected, s.success}
 }
 
-// start checks every job now and then on its interval, until ctx is
+// start checks every job now and then whenever run says, until ctx is
 // cancelled. It returns a function that waits for the job goroutines.
 func (s *scheduler) start(ctx context.Context) (wait func()) {
 	var wg sync.WaitGroup
 	for _, job := range s.jobs {
 		wg.Go(func() {
 			for {
-				next := job.Interval
-				if !s.run(ctx, job, time.Now()) {
-					next = min(next, retryAfter)
-				}
+				next := s.run(ctx, job, time.Now())
 				select {
 				case <-ctx.Done():
 					return
@@ -103,11 +105,15 @@ func (s *scheduler) start(ctx context.Context) (wait func()) {
 // run runs a job if this worker gets its lock and no worker has run it
 // within its interval (last runs are recorded in worker_job_runs), so each
 // job runs once per interval across all workers. A run that changed something
-// is audited as job.completed. false: it failed, and may run again at once.
-func (s *scheduler) run(ctx context.Context, job Job, now time.Time) bool {
+// is audited as job.completed. It returns when to look again.
+func (s *scheduler) run(ctx context.Context, job Job, now time.Time) (next time.Duration) {
+	s.turn.Lock()
+	defer s.turn.Unlock()
 	start := time.Now()
+	next = min(job.Interval, retryAfter)
 	ran := false
 	var n int64
+	var jobErr error
 	err := s.pool.InPlatformTx(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		locked, err := q.TryAdvisoryXactLock(ctx, dbgen.TryAdvisoryXactLockParams{
@@ -117,39 +123,57 @@ func (s *scheduler) run(ctx context.Context, job Job, now time.Time) bool {
 			return err
 		}
 		last, err := q.JobLastRun(ctx, job.Name)
-		switch {
-		case err == nil && now.Sub(last.Time) < job.Interval-time.Minute:
-			s.success.WithLabelValues(job.Name).Set(float64(last.Time.Unix()))
-			return nil // another worker ran it recently
-		case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		if since := now.Sub(last.Time); err == nil && since < job.Interval-time.Minute { // another worker, or this one before a restart
+			next = min(job.Interval, job.Interval-since)
+			s.success.WithLabelValues(job.Name).Set(float64(last.Time.Unix()))
+			return nil
 		}
 		ran = true
-		if n, err = job.Run(ctx, JobRun{Tx: tx, Pool: s.pool, Now: now}); err != nil {
-			return err
+		if n, jobErr = job.Run(ctx, JobRun{Tx: tx, Pool: s.pool, Now: now}); jobErr != nil {
+			return jobErr
 		}
-		if n > 0 {
-			if _, err := audit.Append(ctx, tx, audit.Event{
-				ActorType: audit.ActorSystem, Action: "job.completed", TargetType: "job", Result: audit.Success,
-				Details: map[string]any{"job": job.Name, "affected": n},
-			}); err != nil {
-				return fmt.Errorf("worker: %w", err)
-			}
+		if err := completed(ctx, tx, job, n, audit.Success); err != nil {
+			return err
 		}
 		return q.RecordJobRun(ctx, job.Name)
 	})
+	if jobErr != nil && n > 0 { // what it did stays, so it is recorded too
+		s.affected.WithLabelValues(job.Name).Add(float64(n))
+		if err := s.pool.InPlatformTx(context.WithoutCancel(ctx), func(tx pgx.Tx) error {
+			return completed(context.WithoutCancel(ctx), tx, job, n, audit.Failure)
+		}); err != nil {
+			slog.ErrorContext(ctx, "job not audited", "job", job.Name, "affected", n, "err", err)
+		}
+	}
 	switch {
-	case err != nil && ctx.Err() != nil:
-		return false // the worker is stopping
+	case err != nil && ctx.Err() != nil: // the worker is stopping
 	case err != nil:
 		s.runs.WithLabelValues(job.Name, "failure").Inc()
-		slog.ErrorContext(ctx, "job failed", "job", job.Name, "err", err)
-		return false
+		slog.ErrorContext(ctx, "job failed", "job", job.Name, "affected", n, "err", err)
 	case ran:
+		next = job.Interval
 		s.runs.WithLabelValues(job.Name, "success").Inc()
 		s.affected.WithLabelValues(job.Name).Add(float64(n))
 		s.success.WithLabelValues(job.Name).Set(float64(now.Unix()))
 		slog.InfoContext(ctx, "job done", "job", job.Name, "affected", n, "duration", time.Since(start).String())
 	}
-	return true
+	return next
+}
+
+// completed audits a run that changed something: failure when part of it is
+// still to do.
+func completed(ctx context.Context, tx pgx.Tx, job Job, n int64, result audit.Result) error {
+	if n == 0 {
+		return nil
+	}
+	if _, err := audit.Append(ctx, tx, audit.Event{
+		ActorType: audit.ActorSystem, Action: "job.completed", TargetType: "job", Result: result,
+		Details: map[string]any{"job": job.Name, "affected": n},
+	}); err != nil {
+		return fmt.Errorf("worker: %w", err)
+	}
+	return nil
 }

@@ -54,6 +54,7 @@ func asOld(t *testing.T, d *dbtest.DB, e Event) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	do(`INSERT INTO audit_legacy_chains SELECT chain_key, max(seq) FROM audit_events WHERE chain_key = $1 GROUP BY chain_key`, e.ChainKey())
 	do(`ALTER TABLE audit_events ENABLE TRIGGER USER`)
 }
 
@@ -154,6 +155,7 @@ func TestScrubKeepsTheChain(t *testing.T) {
 		`UPDATE audit_events SET ip = '192.0.2.1' WHERE seq = 2`,
 		`UPDATE audit_events SET ip = '192.0.2.1' WHERE seq = 3`,
 		`UPDATE audit_events SET hash_version = 0, action = 'edited' WHERE seq = 3`,
+		`UPDATE audit_events SET hash_version = 0, action = 'edited'`,
 	} {
 		do(`BEGIN`)
 		do(`CREATE TABLE before AS TABLE audit_events`)
@@ -243,8 +245,19 @@ func TestDropOldKeepsTheChain(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// A Tenant sees where its own chain goes on, and no other.
+	if err := d.Pool.InTenantTx(context.Background(), tenant, func(tx pgx.Tx) error {
+		var own, all int
+		err := tx.QueryRow(context.Background(), `SELECT count(*) FILTER (WHERE chain_key = $1), count(*) FROM audit_chain_checkpoints`, tenant.String()).Scan(&own, &all)
+		if own != 1 || all != 1 {
+			t.Errorf("a tenant sees %d checkpoints, %d of its own; want 1", all, own)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	// The application can neither shorten the retention nor write a checkpoint.
-	for _, stmt := range []string{`SELECT audit_drop_partitions(11)`, `UPDATE audit_chain_checkpoints SET seq = 9`, `DELETE FROM audit_chain_checkpoints`} {
+	for _, stmt := range []string{`SELECT audit_drop_partitions(11)`, `UPDATE audit_chain_checkpoints SET seq = 9`, `DELETE FROM audit_chain_checkpoints`, `INSERT INTO audit_legacy_chains VALUES ('platform', 99)`} {
 		if err := platformTx(t, d, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, stmt)
 			return err

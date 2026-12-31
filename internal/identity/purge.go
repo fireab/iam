@@ -8,9 +8,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
 )
 
@@ -27,11 +28,9 @@ const (
 	PurgedOrphaned = "orphaned"
 )
 
-func at(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
-
 // DeletionsDue lists Accounts whose DeletionGrace is over at now.
 func DeletionsDue(ctx context.Context, tx pgx.Tx, now time.Time, limit int32) ([]uuid.UUID, error) {
-	ids, err := dbgen.New(tx).ListDeletionsDue(ctx, dbgen.ListDeletionsDueParams{Before: at(now.Add(-DeletionGrace)), Batch: limit})
+	ids, err := dbgen.New(tx).ListDeletionsDue(ctx, dbgen.ListDeletionsDueParams{Before: db.At(now.Add(-DeletionGrace)), Batch: limit})
 	if err != nil {
 		return nil, fmt.Errorf("identity: list deletions due: %w", err)
 	}
@@ -41,7 +40,7 @@ func DeletionsDue(ctx context.Context, tx pgx.Tx, now time.Time, limit int32) ([
 // OrphansToWarn lists Orphaned Accounts that are purged OrphanWarning after
 // now, unless they sign in, and were not told yet.
 func OrphansToWarn(ctx context.Context, tx pgx.Tx, now time.Time, limit int32) ([]uuid.UUID, error) {
-	ids, err := dbgen.New(tx).ListOrphansToWarn(ctx, dbgen.ListOrphansToWarnParams{Before: at(orphanSince(now.Add(OrphanWarning))), Batch: limit})
+	ids, err := dbgen.New(tx).ListOrphansToWarn(ctx, dbgen.ListOrphansToWarnParams{Before: db.At(orphanSince(now.Add(OrphanWarning))), Batch: limit})
 	if err != nil {
 		return nil, fmt.Errorf("identity: list orphans to warn: %w", err)
 	}
@@ -51,7 +50,7 @@ func OrphansToWarn(ctx context.Context, tx pgx.Tx, now time.Time, limit int32) (
 // OrphansDue lists Orphaned Accounts to purge at now.
 func OrphansDue(ctx context.Context, tx pgx.Tx, now time.Time, limit int32) ([]uuid.UUID, error) {
 	ids, err := dbgen.New(tx).ListOrphansDue(ctx, dbgen.ListOrphansDueParams{
-		WarnedBefore: at(now.Add(-OrphanWarning)), Before: at(orphanSince(now)), Batch: limit,
+		WarnedBefore: db.At(now.Add(-OrphanWarning)), Before: db.At(orphanSince(now)), Batch: limit,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("identity: list orphans due: %w", err)
@@ -75,7 +74,7 @@ func ForgetOrphanWarnings(ctx context.Context, tx pgx.Tx) error {
 // purged, audited as account.orphan_warned. false: it is no longer one to
 // warn. The caller sends the notice.
 func MarkOrphanWarned(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, now time.Time) (bool, error) {
-	n, err := dbgen.New(tx).MarkOrphanWarned(ctx, dbgen.MarkOrphanWarnedParams{ID: accountID, Now: at(now), Before: at(orphanSince(now.Add(OrphanWarning)))})
+	n, err := dbgen.New(tx).MarkOrphanWarned(ctx, dbgen.MarkOrphanWarnedParams{ID: accountID, Now: db.At(now), Before: db.At(orphanSince(now.Add(OrphanWarning)))})
 	if err != nil {
 		return false, fmt.Errorf("identity: mark orphan warned: %w", err)
 	}
@@ -91,17 +90,18 @@ func MarkOrphanWarned(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, now t
 // go unseen. false: the Account is gone already.
 func LockOrphan(ctx context.Context, tx pgx.Tx, accountID uuid.UUID) (bool, error) {
 	_, err := dbgen.New(tx).LockAccount(ctx, accountID)
-	return found(err)
+	return lockResult(err)
 }
 
 // LockDeletionDue does the same for an Account whose DeletionGrace is over at
 // now. false: its deletion is not due, or was cancelled.
 func LockDeletionDue(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, now time.Time) (bool, error) {
-	_, err := dbgen.New(tx).LockDeletionDue(ctx, dbgen.LockDeletionDueParams{ID: accountID, Before: at(now.Add(-DeletionGrace))})
-	return found(err)
+	_, err := dbgen.New(tx).LockDeletionDue(ctx, dbgen.LockDeletionDueParams{ID: accountID, Before: db.At(now.Add(-DeletionGrace))})
+	return lockResult(err)
 }
 
-func found(err error) (bool, error) {
+// lockResult turns the error of a query that locks one row into whether it did.
+func lockResult(err error) (bool, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -118,7 +118,7 @@ func found(err error) (bool, error) {
 // Its personal data is scrubbed from the audit log, which gets
 // account.purged. false: its deletion is not due, or was cancelled.
 func PurgeDeleted(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, now time.Time) (bool, error) {
-	n, err := dbgen.New(tx).PurgeDeletedAccount(ctx, dbgen.PurgeDeletedAccountParams{ID: accountID, Before: at(now.Add(-DeletionGrace))})
+	n, err := dbgen.New(tx).PurgeDeletedAccount(ctx, dbgen.PurgeDeletedAccountParams{ID: accountID, Before: db.At(now.Add(-DeletionGrace))})
 	return purged(ctx, tx, accountID, n, err, PurgedDeleted)
 }
 
@@ -126,7 +126,7 @@ func PurgeDeleted(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, now time.
 // warned OrphanWarning ago. false: it is not one any more.
 func PurgeOrphan(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, now time.Time) (bool, error) {
 	n, err := dbgen.New(tx).PurgeOrphanedAccount(ctx, dbgen.PurgeOrphanedAccountParams{
-		ID: accountID, WarnedBefore: at(now.Add(-OrphanWarning)), Before: at(orphanSince(now)),
+		ID: accountID, WarnedBefore: db.At(now.Add(-OrphanWarning)), Before: db.At(orphanSince(now)),
 	})
 	return purged(ctx, tx, accountID, n, err, PurgedOrphaned)
 }
@@ -140,6 +140,10 @@ func purged(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, rows int64, err
 	}
 	if err := audit.ScrubAccount(ctx, tx, accountID); err != nil {
 		return false, err
+	}
+	// They can hold what a Platform Admin wrote about the Account.
+	if err := events.DeleteNotices(ctx, tx, accountID); err != nil {
+		return false, fmt.Errorf("identity: %w", err)
 	}
 	return true, record(ctx, tx, audit.Actor{Type: audit.ActorSystem}, "account.purged", "account", accountID, accountID, map[string]any{"reason": reason})
 }

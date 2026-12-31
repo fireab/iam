@@ -16,6 +16,10 @@ LIMIT 1;
 -- name: GetAuditCheckpoint :one
 SELECT seq, hash FROM audit_chain_checkpoints WHERE chain_key = @chain_key;
 
+-- name: GetLegacyChainEnd :one
+-- The last event that may have hash_version 0 or 1; 0 for none.
+SELECT coalesce(max(last_seq), 0)::bigint AS last_seq FROM audit_legacy_chains WHERE chain_key = @chain_key;
+
 -- name: ScrubAuditAccount :one
 SELECT audit_scrub_account(@account_id::uuid) AS changes;
 
