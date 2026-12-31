@@ -134,7 +134,7 @@ func (l *Login) invitePage(w http.ResponseWriter, r *http.Request) {
 // activating: there is no Account of theirs to protect yet.
 func (l *Login) showInvite(v inviteView, errID string) {
 	t := translate(v.lc)
-	p := page{Title: t["invite_title"], T: t, Step: "answer", Intro: l.inviteIntro(v), Email: v.inv.Identifier,
+	p := page{Title: t["invite_title"], T: t, Brand: l.brandOf(v.r.Context(), v.inv.TenantID), Step: "answer", Intro: l.inviteIntro(v), Email: v.inv.Identifier,
 		CanReset: l.cfg.Recovery.Available(),
 		CSRF:     l.csrfToken(l.csrfCookieValue(v.w, v.r), inviteCSRF(v.token)),
 		Invite:   &inviteForm{Path: v.path(), Temporary: v.inv.AsksTemporary, Answers: v.signedIn() || v.pending()}}
@@ -270,7 +270,7 @@ func (l *Login) inviteAnswerSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	t := translate(v.lc)
-	p := page{Title: t["invite_title"], T: t}
+	p := page{Title: t["invite_title"], T: t, Brand: l.brandOf(ctx, v.inv.TenantID)}
 	var err error
 	switch decision := r.PostFormValue("decision"); {
 	case decision == "accept" && v.signedIn():

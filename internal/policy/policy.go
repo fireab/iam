@@ -116,12 +116,22 @@ func (s *SMS) Reaches(country string) bool {
 	return s != nil && slices.Contains(s.AllowedCountries, country)
 }
 
-// Branding of the Tenant's login pages.
+// Branding of the Tenant's login pages: never HTML, CSS or a URL.
 type Branding struct {
 	DisplayName   *string `json:"display_name,omitempty"`
 	LogoAssetID   *string `json:"logo_asset_id,omitempty"`
-	PrimaryColor  *string `json:"primary_color,omitempty"`
+	PrimaryColor  *string `json:"primary_color,omitempty"` // buttons; #RRGGBB, as AccentColor
+	AccentColor   *string `json:"accent_color,omitempty"`  // links; PrimaryColor if it is not set
 	DefaultLocale *string `json:"default_locale,omitempty"`
+}
+
+// ShownName is the name of a Tenant as its users see it: the one of its
+// branding, or else its own.
+func (p Policy) ShownName(tenant string) string {
+	if p.Branding != nil && p.Branding.DisplayName != nil {
+		return *p.Branding.DisplayName
+	}
+	return tenant
 }
 
 // The values of the enumerations, in the order docs/06 lists them.

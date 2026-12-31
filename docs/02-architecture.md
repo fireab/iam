@@ -98,14 +98,14 @@ flowchart LR
   end
 
   OIDCH --> SES & TOK & CL & POL & ID & TEN
-  UIH --> ID & TEN & SES & POL & CL & ACC & PLA
+  UIH --> ID & TEN & SES & POL & CL & ACC & PLA & BRA
   UIH -- Tenant console, in-process --> APIH
   APIH --> ID & TEN & CL & POL & SES & AUD
   APIH --> ONB & BRA & EVT & ACC & PLA
   ACC --> ID & TEN & SES & AUD & NOT
   PLA --> ID & TEN & CL & SES & TOK & AUD
   POL --> BRA
-  BRA --> NOT
+  BRA --> NOT & SES
   ONB --> ID & TEN & CL & POL & NOT
   TOK --> SIG
   ID & TEN & CL & POL & SES & AUD & EVT & BRA --> PGA
@@ -118,7 +118,7 @@ flowchart LR
 - Modules talk to each other through Go interfaces in their package, never through each other's tables. Two exceptions join `accounts` and `memberships` in one query: a Tenant's list of its Members, and Orphaned Accounts (no Membership), which must be checked and purged in one statement.
 - Every repository method that is scoped to a Tenant takes `tenantID` explicitly. Database row-level security (RLS) is the second line of defence.
 - `zitadel/oidc`'s `op.Storage` interface is implemented by an adapter that delegates to `clients`, `session`, `token`, `identity`, `tenancy` and `policy`.
-- Every state change writes its audit event and outbox event **in the same transaction**. Back-channel logout calls out from its outbox handler and is the exception: each delivery attempt is audited in its own transaction, so the record survives a failed handler and the dispatch transaction never holds an audit lock it could wait on. Webhook attempts are not audited: the delivery log records them ([03 §9](03-protocols.md)). Defining Permissions, Roles, Tenant Attributes and Claim Mappings, uploading an asset, changing a message template and managing a webhook endpoint are audited only (testing one also queues its `webhook.test` event): they are configuration no other module or webhook reacts to. So are an Account's own change of its profile, Identifiers and recovery codes (123ru7v3chc); what its owner must hear of has its `account.security_notice`. `tenant.updated`, `tenant.restored`, `tenant.purged`, `signing_key.rotated`, `platform_admin.granted` and `.revoked`, `account.purged`, `account.orphan_warned` and `job.completed` are audited only too: nothing reacts to them yet. Deleting a Role is published too (`role.deleted`), since it stands for the `role.unassigned` of every Member who had it. Enabling a Client is audited only (`client.enabled`, [03 §4](03-protocols.md)) ([03 §9](03-protocols.md) lists the webhook events).
+- Every state change writes its audit event and outbox event **in the same transaction**. Back-channel logout calls out from its outbox handler and is the exception: each delivery attempt is audited in its own transaction, so the record survives a failed handler and the dispatch transaction never holds an audit lock it could wait on. Webhook attempts are not audited: the delivery log records them ([03 §9](03-protocols.md)). Defining Permissions, Roles, Tenant Attributes and Claim Mappings, uploading an asset, changing or testing a message template and managing a webhook endpoint are audited only (testing one also queues its `webhook.test` event): they are configuration no other module or webhook reacts to. So are an Account's own change of its profile, Identifiers and recovery codes (123ru7v3chc); what its owner must hear of has its `account.security_notice`. `tenant.updated`, `tenant.restored`, `tenant.purged`, `signing_key.rotated`, `platform_admin.granted` and `.revoked`, `account.purged`, `account.orphan_warned` and `job.completed` are audited only too: nothing reacts to them yet. Deleting a Role is published too (`role.deleted`), since it stands for the `role.unassigned` of every Member who had it. Enabling a Client is audited only (`client.enabled`, [03 §4](03-protocols.md)) ([03 §9](03-protocols.md) lists the webhook events).
 
 ## 4. Request paths
 

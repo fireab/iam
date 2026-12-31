@@ -894,6 +894,8 @@ func TestConfigurationNeedsItsScope(t *testing.T) {
 	for _, p := range []string{"/policy", "/attribute-definitions", "/clients", "/platform-clients", "/branding", "/templates/code/email/en"} {
 		a.want(t, 403, "insufficient_scope", "GET", p, "")
 	}
+	a.want(t, 403, "insufficient_scope", "POST", "/templates/code/email/en/preview", `{"body":"x"}`)
+	a.want(t, 403, "insufficient_scope", "POST", "/templates/code/email/en/test", `{"member_id":"x"}`)
 	a.want(t, 403, "insufficient_scope", "POST", "/assets", "x", "Content-Type", "image/png")
 }
 
@@ -992,6 +994,7 @@ func TestIsolationTenantConfiguration(t *testing.T) {
 		}
 		return strings.Join(append(all, e.queryString(t, `SELECT coalesce(string_agg(x::text, ' ' ORDER BY x::text), '') FROM clients x WHERE owner_tenant_id = '`+other.String()+`'`)), "\n")
 	}
+	theirAdmin := e.query(t, `UPDATE memberships SET tenant_admin = true WHERE tenant_id = $1 RETURNING 'mem_' || id`, other)
 	before := state()
 	none := uuid.NewString()
 	swap := func(p, id string) string { return p[:strings.LastIndex(p, "_")+1] + id }
@@ -1022,6 +1025,12 @@ func TestIsolationTenantConfiguration(t *testing.T) {
 	}
 	// Writes of the caller's own configuration stay in its Tenant.
 	a.want(t, 200, "", "PUT", "/policy", `{"mfa":{"required":"none"}}`, "If-Match", a.want(t, 200, "", "GET", "/policy", "").etag)
+	if b := a.want(t, 200, "", "POST", "/templates/invitation/email/en/preview", `{"subject":"{{.Tenant}}","body":"{{.URL}}"}`).body; strings.Contains(b, "Theirs") {
+		t.Errorf("a preview shows the other Tenant's name: %s", b)
+	}
+	for _, m := range []string{theirAdmin, "mem_" + uuid.NewString()} {
+		a.refused(t, "validation_failed", "/member_id", "POST", "/templates/code/email/en/test", `{"member_id":"`+m+`"}`)
+	}
 	a.want(t, 200, "", "PUT", "/branding", `{"display_name":"Mine"}`, "If-Match", a.want(t, 200, "", "GET", "/branding", "").etag)
 	a.want(t, 200, "", "PUT", "/templates/code/email/en", `{"subject":"Mine","body":"{{.Code}}"}`, "If-Match", `"0"`)
 	a.want(t, 201, "", "POST", "/assets", pngOf(t, 2, 2, false), "Content-Type", "image/png")

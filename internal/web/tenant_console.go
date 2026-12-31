@@ -38,19 +38,20 @@ const (
 	tenantClients     = "clients"
 	tenantAttributes  = "attributes"
 	tenantPolicy      = "policy"
+	tenantBranding    = "branding"
 	tenantWebhooks    = "webhooks"
 	tenantAudit       = "audit"
 )
 
-var tenantNav = []string{tenantMembers, tenantInvitations, tenantClients, tenantAttributes, tenantPolicy, tenantWebhooks, tenantAudit}
+var tenantNav = []string{tenantMembers, tenantInvitations, tenantClients, tenantAttributes, tenantPolicy, tenantBranding, tenantWebhooks, tenantAudit}
 
 // tenantConsolePages are the templates.
 var tenantConsolePages = []string{"console_tenants", "console_blocked", "console_members", "console_member", "console_invitations", "console_clients",
-	"console_client", "console_roles", "console_claims", "console_secret", "console_attributes", "console_policy", "console_webhooks", "console_webhook", "console_audit"}
+	"console_client", "console_roles", "console_claims", "console_secret", "console_attributes", "console_policy", "console_branding", "console_message", "console_webhooks", "console_webhook", "console_audit"}
 
 // tenantConsoleDone are the outcomes a page can report after a form (?done=).
 var tenantConsoleDone = []string{"confirmed", "member_updated", "member_removed", "sessions_revoked", "admin_granted", "admin_revoked", "invited", "resent",
-	"cancelled", "client_updated", "client_deleted", "saved", "deleted", "policy_saved", "webhook_tested", "replayed"}
+	"cancelled", "client_updated", "client_deleted", "saved", "deleted", "policy_saved", "webhook_tested", "message_tested", "replayed"}
 
 // tenantPageSize is how many rows a list has on a page.
 const tenantPageSize = 50
@@ -106,6 +107,8 @@ func (l *Login) tenantConsoleRoutes(mux *http.ServeMux) {
 	page("/clients/{id}/policy", l.showClientPolicy)
 	page("/attributes", l.showAttributes)
 	page("/policy", l.showTenantPolicy)
+	page("/branding", l.showBranding)
+	page("/branding/messages/{kind}/{channel}/{locale}", l.showMessage)
 	page("/webhooks", l.showWebhooks)
 	page("/webhooks/{id}", l.showWebhook)
 	page("/audit", l.showTenantAudit)
@@ -165,6 +168,10 @@ func (l *Login) tenantConsoleRoutes(mux *http.ServeMux) {
 	form("/clients/{id}/claims/remove", true, l.showClaims, l.claimRemove)
 	form("/clients/{id}/policy", true, l.showClientPolicy, l.clientPolicySave)
 	form("/policy", true, l.showTenantPolicy, l.tenantPolicySave)
+	// What Members see and read: a changed message can lead them elsewhere.
+	form("/branding", true, l.showBranding, l.brandingSave)
+	form("/branding/messages/{kind}/{channel}/{locale}", true, l.showMessage, l.messageSave)
+	form("/branding/messages/{kind}/{channel}/{locale}/test", false, l.showMessage, l.messageTest)
 	form("/webhooks", true, l.showWebhooks, l.webhookCreate)
 	form("/webhooks/{id}", true, l.showWebhook, l.webhookUpdate)
 	form("/webhooks/{id}/delete", true, l.showWebhook, l.webhookDelete)
@@ -174,7 +181,7 @@ func (l *Login) tenantConsoleRoutes(mux *http.ServeMux) {
 
 // tenantConsolePattern is every address of the console that signing in or
 // confirming may go on to: a plain path, so that it never leads off it.
-var tenantConsolePattern = regexp.MustCompile(`^/console(?:/t/([a-z0-9-]+)(?:/[A-Za-z0-9_-]+)*)?$`)
+var tenantConsolePattern = regexp.MustCompile(`^/console(?:/t/([a-z0-9-]+)(?:/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*)?$`)
 
 // tenantConsoleBack is the page to come back to: the one asked for, or the one
 // a form is on.
@@ -184,7 +191,8 @@ func tenantConsoleBack(r *http.Request) string {
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, tenantConsolePrefix), "/") // tenant, section, ID, part
 	keep := 2
-	if len(parts) > 3 && slices.Contains([]string{tenantMembers, tenantClients, tenantWebhooks}, parts[1]) && parts[3] != "enablement" {
+	switch {
+	case len(parts) > 3 && slices.Contains([]string{tenantMembers, tenantClients, tenantWebhooks}, parts[1]) && parts[3] != "enablement":
 		keep = 3
 		if parts[1] == tenantClients {
 			switch parts[3] {
@@ -194,7 +202,9 @@ func tenantConsoleBack(r *http.Request) string {
 				keep = 4
 			}
 		}
-	} else if len(parts) == 3 {
+	case parts[1] == tenantBranding:
+		keep = 6 // messages, kind, channel, language
+	case len(parts) == 3:
 		keep = 3 // a form that changes the thing itself
 		if parts[1] == tenantAttributes {
 			keep = 2
@@ -273,9 +283,18 @@ func badText(s string) bool { return strings.ContainsRune(s, 0) || !utf8.ValidSt
 
 // postedTenantConsole is tenantConsole for a form.
 func (l *Login) postedTenantConsole(w http.ResponseWriter, r *http.Request) (tenantConsoleView, bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-	if err := r.ParseForm(); err != nil {
-		l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "login.error.forbidden")
+	limit, parse := int64(64<<10), r.ParseForm
+	if r.PathValue("tenant") != "" && strings.HasSuffix(r.URL.Path, "/"+tenantBranding) { // with a logo, kept in memory
+		limit, parse = logoForm, func() error { return r.ParseMultipartForm(logoForm) } // #nosec G120 -- the body is bounded below, before it runs
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	if err := parse(); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+		var tooLarge *http.MaxBytesError
+		if limit != logoForm || !errors.As(err, &tooLarge) {
+			l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "login.error.forbidden")
+		} else if v, ok := l.tenantConsole(w, r); ok { // nothing was read: the page says why
+			l.tenantRefused(v, &httpapi.Error{Status: http.StatusUnprocessableEntity, Code: "logo"}, l.showBranding)
+		}
 		return tenantConsoleView{}, false
 	}
 	for _, values := range r.PostForm {
@@ -482,6 +501,8 @@ func faultOf(lc *i18n.Localizer, e *httpapi.Error) tenantFault {
 		}
 		if label, ok := known("console.policy." + policyPath(where)); ok {
 			where = label
+		} else if label, ok := known("console.branding." + where); ok {
+			where = label
 		}
 		text, ok := known("console.fault." + one.Code)
 		switch detail := faultDetail(lc, one.Detail); {
@@ -513,6 +534,8 @@ var faultDetails = []struct {
 	{"one_of", regexp.MustCompile(`(?i)^must be one of (?:[a-z_.]+ \()?(?P<A>[a-z_, ]+)`)},
 	{"whole_number", regexp.MustCompile(`(?i)^must be a whole number`)},
 	{"choose", regexp.MustCompile(`(?i)^must (?:allow (?:a|at least one) |not be empty|have 1)`)},
+	{"contrast", regexp.MustCompile(`(?i)^must have a contrast of at least`)},
+	{"color", regexp.MustCompile(`(?i)^must be a color like`)},
 	{"passkey", regexp.MustCompile(`(?i)^must allow passkey`)},
 }
 

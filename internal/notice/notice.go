@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/branding"
 	"github.com/fireab/iam/internal/contact"
 	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/identity"
@@ -87,6 +88,9 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 	if to.Value == "" {
 		slog.WarnContext(ctx, "security notice not sent: no verified address", "account_id", acc.ID, "notice", p.Notice)
 		return nil
+	}
+	if d.TenantID != nil && slices.Contains(branding.TemplateKinds, notify.NoticeKind(p.Notice)) {
+		c.TenantID = *d.TenantID // in its words
 	}
 	if to.Kind == identity.KindPhone {
 		c.TenantID = p.PayerID

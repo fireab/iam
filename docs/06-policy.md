@@ -55,6 +55,7 @@ Platform baseline (hard, not configurable: RFC 9700 etc.)
     "display_name": "Acme Farms",
     "logo_asset_id": "ast_...",
     "primary_color": "#1F7A4D",
+    "accent_color": "#8A1538",
     "default_locale": "am"
   }
 }
@@ -151,6 +152,7 @@ An IAM Session is one browser's sign-in, shared by every Tenant the Account ente
 - **Onboarding Methods.** `allowed_methods` takes `email_link`, `sms_code` and `temp_password`. The last is not in the defaults: a Tenant that wants it must allow it.
 - **Consistency.** A policy is refused when its settings contradict each other: idle longer than absolute, refresh idle longer than refresh lifetime, MFA required without an allowed factor (`phishing_resistant` needs `passkey`), an empty `allowed_for_login` or `allowed_methods`, or a default onboarding method that isn't allowed. The same check runs on the combination of layers. A Tenant Policy that would conflict with an existing Client Policy in that Tenant is refused, naming the Client. The same applies to a Platform Client's policy for every Tenant that would conflict with any Tenant.
 - **Logo.** `branding.logo_asset_id` must be an image the Tenant uploaded (`POST /assets`); it is checked when a Tenant Policy is saved (123ru7v3k7g).
+- **Colours** (123ru7v3chf). `primary_color` is the background of buttons, with white text; `accent_color` is for links and outlines on a white card. If only one is set it is both. Each needs a contrast of at least 4.5:1 with white (WCAG 2.2 AA), or the Policy is refused. In dark mode the IAM lightens the accent until it has the same contrast with the dark card. Policies saved before this rule keep their colour until they are next saved.
 - **Rows and scopes.** `client_policies` has one row per Client and Tenant. A Platform Client may also have one row with no Tenant, which applies in every Tenant. That row is checked against the defaults and against every Tenant that enabled the Client: it must be no looser than, and consistent with, each of them. Only platform scope can write that row, while any Tenant's scope can read it (an extra SELECT-only RLS policy). A Tenant Client's rows always name its own Tenant (trigger `client_policies_guard`). A per-Tenant row of a Platform Client may only be stricter than that Client's row for every Tenant. Rows are cleared to `{}` and never deleted, so versions only grow.
 - **Strictness of `on_limit`.** `deny_new` counts as stricter than `evict_oldest`, because it never ends a session the user still has.
 - **Cache.** The key's version is the sum of the three layers' versions. Versions only grow, so any change produces a new key. "Dropped" therefore means never read again: the old entry expires after 10 minutes, nothing is deleted. Reading the versions is one indexed query. On a cache miss, the layers are read together with their own versions, and the entry is stored under exactly those. Without Redis, the policy is computed on every request. The key also carries a hash of `policy.Defaults()`, so after a deploy that changes a default, no entry of the old build is read.

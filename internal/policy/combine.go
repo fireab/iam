@@ -51,6 +51,7 @@ func Overlay(base, p Policy) Policy {
 		setPtr(&out.Branding.DisplayName, b.DisplayName)
 		setPtr(&out.Branding.LogoAssetID, b.LogoAssetID)
 		setPtr(&out.Branding.PrimaryColor, b.PrimaryColor)
+		setPtr(&out.Branding.AccentColor, b.AccentColor)
 		setPtr(&out.Branding.DefaultLocale, b.DefaultLocale)
 	}
 	return out

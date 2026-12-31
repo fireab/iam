@@ -13,6 +13,7 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/notify"
 	"github.com/fireab/iam/internal/platform/db/dbgen"
+	"github.com/fireab/iam/internal/session"
 )
 
 // Errors of message templates.
@@ -102,4 +103,24 @@ func SetTemplate(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, key Templat
 		return Template{}, fmt.Errorf("branding: %w", err)
 	}
 	return Template{key, m, r.Version, r.UpdatedAt.Time}, nil
+}
+
+// TemplateKinds are the messages about one Tenant, for which its own texts are
+// used. The others are about the Account, or go to Tenant Admins on behalf of
+// the platform. A password reset code uses them only as an SMS the Tenant
+// pays for.
+var TemplateKinds = []notify.Kind{notify.KindCode, notify.KindInvitation,
+	notify.NoticeKind(session.NoticeMembershipAssigned), notify.NoticeKind(session.NoticeMembershipSuspended), notify.NoticeKind(session.NoticeMembershipRemoved),
+	notify.NoticeKind(session.NoticeTenantAccessRevoked), notify.NoticeKind(session.NoticeTenantAdminGranted), notify.NoticeKind(session.NoticeTenantAdminRevoked)}
+
+// RecordTest audits that a message is about to be sent to a Tenant Admin to
+// try its text out.
+func RecordTest(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, t Template, accountID uuid.UUID, by audit.Actor) error {
+	if _, err := audit.AppendBy(ctx, tx, by, audit.Event{
+		TenantID: &tenantID, Action: "template.tested", TargetType: "account", TargetID: &accountID, SubjectAccountID: &accountID, Result: audit.Success,
+		Details: map[string]any{"kind": string(t.Kind), "channel": string(t.Channel), "locale": t.Locale, "version": t.Version},
+	}); err != nil {
+		return fmt.Errorf("branding: %w", err)
+	}
+	return nil
 }

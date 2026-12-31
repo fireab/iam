@@ -88,8 +88,8 @@ func newClientKey() (public apigen.Jwk, private string, err error) {
 // errClientKeys: the field is not a JWK Set of public keys.
 var errClientKeys = &httpapi.Error{Status: 422, Code: "keys", Title: "Not a JWK Set of public keys"}
 
-// errClientChanged: the page the form was on is an older version.
-var errClientChanged = &httpapi.Error{Status: http.StatusPreconditionFailed, Code: "precondition_failed", Title: "The Client changed"}
+// errPageChanged: the page the form was on is an older version.
+var errPageChanged = &httpapi.Error{Status: http.StatusPreconditionFailed, Code: "precondition_failed", Title: "It was changed meanwhile"}
 
 // clientKeys are the public keys typed as a JWK Set; none if left empty. A
 // private key is refused, not stripped: it has been given away.
@@ -240,7 +240,7 @@ func (l *Login) tenantClientSecret(v tenantConsoleView) (string, error) {
 		return "", err
 	}
 	if c.Etag != v.etag() {
-		return "", errClientChanged
+		return "", errPageChanged
 	}
 	out, err := answer[apigen.ResetClientSecret200JSONResponse](l.cfg.API.ResetClientSecret(v.r.Context(), apigen.ResetClientSecretRequestObject{Cli: v.id()}))
 	if err != nil {

@@ -14,7 +14,8 @@ import (
 // tenantOption is one Tenant on the chooser page.
 type tenantOption struct {
 	ID   string
-	Name string
+	Name string // its own, not the one of its branding: two may not look the same
+	Logo string // URL; "" without one
 }
 
 // browserSession returns the ID of the browser's valid IAM Session, or
@@ -64,7 +65,11 @@ func (l *Login) renderChooser(w http.ResponseWriter, r *http.Request, choice oid
 	p := page{Title: t["tenant_title"], T: t, AuthRequest: choice.ID,
 		CSRF: l.csrfToken(l.csrfCookieValue(w, r), choice.ID)}
 	for _, ten := range choice.Tenants {
-		p.Tenants = append(p.Tenants, tenantOption{ID: ten.ID.String(), Name: ten.Name})
+		o := tenantOption{ID: ten.ID.String(), Name: ten.Name}
+		if b := l.brandOf(r.Context(), ten.ID); b != nil {
+			o.Logo = b.Logo
+		}
+		p.Tenants = append(p.Tenants, o)
 	}
 	if errID != "" {
 		p.Error = msg(v.lc, errID, nil)

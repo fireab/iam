@@ -115,7 +115,7 @@ func (l *Login) stepUpURL(id string) string {
 func (l *Login) showStep(v stepUpView, errID string, enrollment *mfa.Enrollment) {
 	ctx := v.r.Context()
 	t := translate(v.lc)
-	p := page{Title: t["stepup_title"], T: t, AuthRequest: v.st.ID, Step: string(v.st.Step.Kind),
+	p := page{Title: t["stepup_title"], T: t, Brand: l.brandOf(ctx, v.st.TenantID), AuthRequest: v.st.ID, Step: string(v.st.Step.Kind),
 		CSRF: l.csrfToken(l.csrfCookieValue(v.w, v.r), v.st.ID)}
 	status := http.StatusOK
 	if errID != "" {
@@ -385,7 +385,7 @@ func (l *Login) stepUpEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t := translate(v.lc)
-	l.render(w, http.StatusOK, "stepup", page{Title: t["codes_title"], T: t, AuthRequest: v.st.ID,
+	l.render(w, http.StatusOK, "stepup", page{Title: t["codes_title"], T: t, Brand: l.brandOf(r.Context(), v.st.TenantID), AuthRequest: v.st.ID,
 		Step: "recovery_codes", RecoveryCodes: confirmed.RecoveryCodes, ContinueURL: l.stepUpURL(v.st.ID)})
 }
 

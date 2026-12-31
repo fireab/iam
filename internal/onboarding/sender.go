@@ -61,13 +61,12 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 	}
 	to := contact.To{AccountID: inv.AccountID, Kind: identity.KindEmail, Value: inv.Identifier}
 	from := contact.Origin{TenantID: inv.TenantID, Locale: inv.Locale, By: audit.Actor{Type: audit.ActorSystem}}
+	pol, err := s.policies.Tenant(ctx, inv.TenantID)
+	if err != nil {
+		return fmt.Errorf("onboarding: %w", err)
+	}
 	if inv.Channel == string(notify.ChannelSMS) {
-		to.Kind = identity.KindPhone
-		pol, err := s.policies.Tenant(ctx, inv.TenantID)
-		if err != nil {
-			return fmt.Errorf("onboarding: %w", err)
-		}
-		from.SMS = pol.SMS
+		to.Kind, from.SMS = identity.KindPhone, pol.SMS
 	}
 	err = s.contact.MessageWith(ctx, to, from, notify.KindInvitation, func(ctx context.Context) (any, error) {
 		var token string
@@ -77,7 +76,7 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 			return err
 		})
 		return notify.InvitationData{
-			Tenant: inv.TenantName, URL: s.issuer + InvitePath + token,
+			Tenant: pol.ShownName(inv.TenantName), URL: s.issuer + InvitePath + token,
 			Expires: inv.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
 		}, err
 	})

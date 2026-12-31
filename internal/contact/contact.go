@@ -119,7 +119,10 @@ type Origin struct {
 	RemoteIP string // the rate limit's subject (ratelimit.PeerIP); empty in the worker
 	// SignedOut: whoever asks has not entered a password (see admit).
 	SignedOut bool
-	By        audit.Actor
+	// Test: a Tenant Admin tries a text out. It says so, and does not use up
+	// the limits of real messages, only the Tenant's budget.
+	Test bool
+	By   audit.Actor
 }
 
 // Send sends a new code; the previous one stops working. The checks go from
@@ -208,12 +211,23 @@ func (s *Service) Payer(ctx context.Context, to To, c Origin) (Origin, error) {
 	return c, ErrCountry
 }
 
+// limit names the limit a message counts in.
+func (c Origin) limit(kind notify.Kind) string {
+	if c.Test {
+		return "test"
+	}
+	return string(kind)
+}
+
+// testMark starts a message sent to try its text out.
+const testMark = "[Test] "
+
 // deliver renders the message and hands it to the provider, an SMS only
 // once admitted.
 func (s *Service) deliver(ctx context.Context, to To, c Origin, kind notify.Kind, data func(context.Context) (any, error)) error {
 	if to.Kind != identity.KindPhone {
 		// Not to flood other people's mailboxes from one Account.
-		if err := s.allow(ctx, redis.RateLimitIdentifier, "email_"+string(kind), to.AccountID.String(), s.limits.PerNumber); err != nil {
+		if err := s.allow(ctx, redis.RateLimitIdentifier, "email_"+c.limit(kind), to.AccountID.String(), s.limits.PerNumber); err != nil {
 			return err
 		}
 		d, err := data(ctx)
@@ -223,6 +237,9 @@ func (s *Service) deliver(ctx context.Context, to To, c Origin, kind notify.Kind
 		subject, body, err := s.text(ctx, c, kind, notify.ChannelEmail, d)
 		if err != nil {
 			return err
+		}
+		if c.Test {
+			subject = testMark + subject
 		}
 		if err := s.notifier.Email.SendEmail(ctx, notify.Email{To: to.Value, Subject: subject, Text: body}); err != nil {
 			return fmt.Errorf("contact: send email: %w", err)
@@ -241,6 +258,9 @@ func (s *Service) deliver(ctx context.Context, to To, c Origin, kind notify.Kind
 	if err != nil {
 		return err
 	}
+	if c.Test {
+		body = testMark + body
+	}
 	if err := s.notifier.SMS.SendSMS(ctx, notify.SMS{To: to.Value, Text: body}); err != nil {
 		s.sms.WithLabelValues("failed", country).Inc()
 		return fmt.Errorf("contact: send sms: %w", err)
@@ -257,7 +277,7 @@ func (s *Service) admit(ctx context.Context, to To, country string, c Origin, ki
 	// someone's reset codes does not use up that person's sign-in codes.
 	// The country limit and the budget are shared, but whoever is not
 	// signed in reaches only half of them.
-	name, perCountry, budget := "sms_"+string(kind), s.limits.PerCountry, 0
+	name, perCountry, budget := "sms_"+c.limit(kind), s.limits.PerCountry, 0
 	if c.SMS.DailyBudget != nil {
 		budget = *c.SMS.DailyBudget
 	}

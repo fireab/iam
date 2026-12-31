@@ -46,6 +46,7 @@ One issuer: `https://iam.example.com` (ADR 0003).
 | End session | `GET /oidc/logout` |
 | Login UI | `/login/*` (htmx; not part of the protocol) |
 | Account portal | `/account`, `/account/*` (HTML pages and forms; the same actions as JSON are `/api/v1/me`, docs/07 §5) |
+| Tenant branding | `GET /login/logo/{tenant}/{asset}` (the image), `GET /login/brand/{accent}-{button}.css` (two colours as a style sheet), for the login pages ([08](08-security.md) §4) |
 | Tenant console | `/console`, `/console/t/{tenant}/*` (HTML pages and forms over the operations of `/api/v1`, docs/07 §1; `{tenant}` is the slug) |
 | Platform console | `/platform`, `/platform/*` (HTML pages and forms; the same actions as JSON are `/api/v1/platform`, docs/07 §4) |
 | Management API | `/api/v1/*` |

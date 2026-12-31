@@ -193,7 +193,7 @@ func serve(ctx context.Context, logOut io.Writer, args []string) error {
 			MinPassword: resets.AccountMinLength, PhoneRegion: cfg.Notify.PhoneRegion, Admins: admins,
 			Attempts: account.Attempts{Limiter: limiter, Policy: loginLimits.Failures, Subjects: idKey},
 		})
-		operations := &httpapi.Server{Onboarding: people, Pool: infra.pool, Webhooks: webhooks.New(infra.keyring, cfg.Env == config.EnvDev), Account: accounts, Admin: admins}
+		operations := &httpapi.Server{Onboarding: people, Pool: infra.pool, Webhooks: webhooks.New(infra.keyring, cfg.Env == config.EnvDev), Account: accounts, Admin: admins, Contact: codes}
 		login, err := web.NewLogin(web.LoginConfig{
 			Requests: provider, Pool: infra.pool, Passwords: passwords,
 			Sessions: sessions, MFA: factors,

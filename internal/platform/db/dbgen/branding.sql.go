@@ -28,6 +28,27 @@ func (q *Queries) AssetExists(ctx context.Context, arg AssetExistsParams) (bool,
 	return exists, err
 }
 
+const getAsset = `-- name: GetAsset :one
+SELECT content_type, bytes FROM assets WHERE id = $1 AND tenant_id = $2
+`
+
+type GetAssetParams struct {
+	ID       uuid.UUID
+	TenantID uuid.UUID
+}
+
+type GetAssetRow struct {
+	ContentType string
+	Bytes       []byte
+}
+
+func (q *Queries) GetAsset(ctx context.Context, arg GetAssetParams) (GetAssetRow, error) {
+	row := q.db.QueryRow(ctx, getAsset, arg.ID, arg.TenantID)
+	var i GetAssetRow
+	err := row.Scan(&i.ContentType, &i.Bytes)
+	return i, err
+}
+
 const insertAsset = `-- name: InsertAsset :one
 INSERT INTO assets (id, tenant_id, content_type, bytes) VALUES ($1, $2, $3, $4)
 RETURNING created_at

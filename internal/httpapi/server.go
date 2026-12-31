@@ -7,6 +7,7 @@ import (
 
 	"github.com/fireab/iam/internal/account"
 	"github.com/fireab/iam/internal/audit"
+	"github.com/fireab/iam/internal/contact"
 	"github.com/fireab/iam/internal/events/webhooks"
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/oidcprovider"
@@ -25,6 +26,7 @@ type Server struct {
 	Webhooks   *webhooks.Service
 	Account    *account.Service
 	Admin      *platformadmin.Service
+	Contact    *contact.Service // sends test messages; nil: none
 }
 
 // Caller is who calls a tenant operation: a Service Client with its token, or
