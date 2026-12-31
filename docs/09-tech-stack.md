@@ -61,7 +61,7 @@
 | Tests | Go `testing` + `testify`, **testcontainers-go** (Postgres, Redis), Playwright for UI flows, OpenID conformance suite |
 | API tooling | OpenAPI spec as the source of truth; Postman collection generated from it for manual and CI API tests (`tools/postman`, run by the Postman CLI; [11 §9](11-operations.md)) |
 | Load tests | k6 (token endpoint, login, refresh) |
-| CI | GitHub Actions (or GitLab CI): lint → unit → integration → conformance and API tests → image → scan |
+| CI | GitHub Actions (or GitLab CI): lint, tests (split over several machines), security scans, conformance, API tests and image with scan, all at the same time |
 | Local dev | `docker compose -f deploy/compose/dev.yml up` (Postgres, Redis, Mailpit for email, an SMS sink) |
 
 ## Repository layout (proposed)

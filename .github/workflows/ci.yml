@@ -68,7 +68,7 @@ jobs:
 
   # The tests, split over several machines because they are the slowest check.
   # Together the parts run every test of both modules once with the race
-  # detector; job test adds up their coverage.
+  # detector; job test adds up the coverage of the main module.
   test-parts:
     name: test (${{ matrix.part }})
     runs-on: ubuntu-latest
@@ -131,7 +131,7 @@ jobs:
         if: matrix.part == 'other packages'
         run: |
           packages=$(go list ./...)
-          go test -race -coverprofile=coverage.out -covermode=atomic $(grep -v '/internal/web$' <<<"$packages")
+          go test -race -count=1 -coverprofile=coverage.out -covermode=atomic $(grep -v '/internal/web$' <<<"$packages")
       # sdk/go is a module of its own: ./... above does not reach it.
       - name: SDK tests (race detector, shared contract vectors)
         if: matrix.part == 'other packages'
@@ -164,9 +164,17 @@ jobs:
         with:
           pattern: coverage-*
           path: coverage
+      # Also fails when a part is missing: taken out of the matrix by mistake,
+      # or expired because only another part was run again days later.
       - name: Coverage summary
+        shell: bash # with pipefail
         run: |
-          { echo "mode: atomic"; tail -qn +2 coverage/*/coverage.out; } > coverage.out
+          files=(coverage/*/coverage.out)
+          if ((${#files[@]} != 5)); then
+            echo "coverage of ${#files[@]} parts, want 5: run all jobs again" >&2
+            exit 1
+          fi
+          { echo "mode: atomic"; tail -qn +2 "${files[@]}"; } > coverage.out
           go tool cover -func=coverage.out | tail -1
 
   security:
