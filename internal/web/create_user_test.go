@@ -20,6 +20,7 @@ import (
 
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/events"
+	"github.com/fireab/iam/internal/locale"
 	"github.com/fireab/iam/internal/onboarding"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/policy"
@@ -185,6 +186,32 @@ func TestCreateUser(t *testing.T) {
 	}
 	if !slices.ContainsFunc(mails, func(m string) bool { return strings.Contains(m, "ጋብዞዎታል") }) {
 		t.Error("the invitation is not in the person's language")
+	}
+}
+
+// TestInvitationInTenantLanguage: a person who chose no language is invited in
+// the Tenant's, dates included.
+func TestInvitationInTenantLanguage(t *testing.T) {
+	e := newEnv(t, fastArgon2)
+	a := e.userAPI(t) // it sets a policy
+	c := e.configAPI(t, e.tenantID)
+	c.want(t, 200, "", "PUT", "/branding", `{"default_locale":"am-ET"}`, "If-Match", c.want(t, 200, "", "GET", "/branding", "").etag)
+	a.create(t, byEmail("new@example.com", ""))
+	a.create(t, byEmail("english@example.com", `,"profile":{"locale":"en"}`))
+	e.sendInvitations(t)
+	mails := e.sentEmails()
+	if len(mails) != 2 {
+		t.Fatalf("sent %d", len(mails))
+	}
+	for _, m := range mails {
+		lang := "am"
+		if strings.HasPrefix(m, "english@") {
+			lang = "en"
+		}
+		expires := locale.Date(lang, time.Now().Add(72*time.Hour))
+		if strings.Contains(m, "ጋብዞዎታል") != (lang == "am") || !strings.Contains(m, expires) {
+			t.Errorf("not in %s, or without %s: %s", lang, expires, m)
+		}
 	}
 }
 

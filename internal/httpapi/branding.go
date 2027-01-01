@@ -233,7 +233,7 @@ func fillIn(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, key branding.Tem
 	if err != nil {
 		return "", "", err
 	}
-	subject, body, err = m.Render(notify.Sample(key.Kind, name))
+	subject, body, err = m.Render(notify.Sample(key.Kind, key.Locale, name))
 	if err == nil && key.Channel == notify.ChannelSMS {
 		err = notify.CheckSMS(body) // the name may be longer than the sample's
 	}
@@ -296,7 +296,7 @@ func (s *Server) TestTemplate(ctx context.Context, r apigen.TestTemplateRequestO
 			return err
 		}
 		from = contact.Origin{TenantID: by.TenantID, About: by.TenantID, SMS: p.SMS, Locale: key.Locale, Test: true, By: by.Actor}
-		data = notify.Sample(key.Kind, name)
+		data = notify.Sample(key.Kind, key.Locale, name)
 		return branding.RecordTest(ctx, tx, by.TenantID, t, m.AccountID, by.Actor)
 	}); err != nil {
 		return nil, err

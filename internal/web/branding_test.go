@@ -230,7 +230,7 @@ func TestTenantConsoleBranding(t *testing.T) {
 	b := e.tenantAdmin(t)
 	page, saved := tenantHome+"/branding", tenantHome+"/branding?done=saved"
 	first := b.etag(t, "/branding")
-	b.goes(t, b.sendLook(t, first, pngOf(t, 8, 8, false), "display_name", "Acme", "primary_color", "#1F7A4D"), saved, "Acme")
+	b.goes(t, b.sendLook(t, first, pngOf(t, 8, 8, false), "display_name", "Acme", "primary_color", "#1F7A4D", "default_locale", "en"), saved, `<option value="en" selected>`)
 	r := b.do(t, "GET", page, nil, nil)
 	logo := regexp.MustCompile(`/login/logo/[0-9a-f-]+/ast_[0-9a-f-]+`).FindString(r.body)
 	if logo == "" || b.do(t, "GET", logo, nil, nil).status != 200 {

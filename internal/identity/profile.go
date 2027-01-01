@@ -16,7 +16,7 @@ import (
 var ErrVersionConflict = errors.New("identity: the profile has another version")
 
 // ProfileChange is a change of the Global Profile: nil keeps a member, an
-// empty string clears it (Locale cannot be cleared).
+// empty string clears it.
 type ProfileChange struct {
 	DisplayName, GivenName, FamilyName, PictureURL, Locale *string
 	Version                                                int64 // the one it was made from

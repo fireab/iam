@@ -179,7 +179,7 @@ func (p portalPage) URL(section string) string { return portalURL(section) }
 // portal loads the signed-in Account for a page. Without one the browser is
 // sent to sign in, and back to the section after it.
 func (l *Login) portal(w http.ResponseWriter, r *http.Request, section string) (portalView, bool) {
-	v := portalView{w: w, r: r, lc: l.localizer(r, nil)}
+	v := portalView{w: w, r: r, lc: l.localizer(r, reader{})}
 	ctx := r.Context()
 	sess, err := l.RequestSession(r)
 	if errors.Is(err, session.ErrNotFound) {
@@ -201,7 +201,8 @@ func (l *Login) portal(w http.ResponseWriter, r *http.Request, section string) (
 		l.serverError(w, r, v.lc, "account portal", err)
 		return v, false
 	}
-	v.lc = l.localizer(r, []string{v.acc.Locale})
+	v.lc = l.localizer(r, reader{account: v.acc.Locale})
+	v.c.Locale = langOf(v.lc)
 	if section == sectionSecurity || slices.Contains([]string{portalPath + "/security/password", portalPath + "/sign-out"}, r.URL.Path) {
 		return v, true
 	}
@@ -222,7 +223,7 @@ func (l *Login) portal(w http.ResponseWriter, r *http.Request, section string) (
 func (l *Login) postedPortal(w http.ResponseWriter, r *http.Request) (portalView, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10) // a passkey's answer is the largest
 	if err := r.ParseForm(); err != nil {
-		l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "login.error.forbidden")
+		l.fail(w, http.StatusBadRequest, l.localizer(r, reader{}), "login.error.forbidden")
 		return portalView{}, false
 	}
 	v, ok := l.portal(w, r, sectionProfile)

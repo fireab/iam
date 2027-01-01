@@ -1,14 +1,23 @@
 package web
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
+	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/nicksnyder/go-i18n/v2/i18n"
 	"golang.org/x/text/language"
+
+	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/locale"
+	"github.com/fireab/iam/internal/policy"
 )
 
 //go:embed locales/*.json
@@ -31,16 +40,74 @@ func newBundle() (*i18n.Bundle, error) {
 	return b, nil
 }
 
-// locales are the languages of the pages and the messages.
-var locales = []string{"en", "am"}
+// reader is what is known of who reads a page, besides the browser.
+type reader struct {
+	// account is the language the signed-in Account chose, if it did. It is
+	// left out before the sign-in: switching language for a known address
+	// would reveal that the Account exists.
+	account   string
+	uiLocales []string  // the Client's ui_locales
+	tenant    uuid.UUID // whose default language comes after the browser's
+}
 
-// localizer picks the language: the Client's ui_locales first, then the
-// browser's Accept-Language, then English. The Account's own locale is not
-// used on the sign-in pages: before the password is checked, switching
-// language for a known address would reveal that the Account exists.
-func (l *Login) localizer(r *http.Request, uiLocales []string) *i18n.Localizer {
-	langs := append(slices.Clone(uiLocales), r.Header.Get("Accept-Language"))
+// localizer picks the language of a page (docs/09): the Account's, then
+// ui_locales, then the browser's Accept-Language, then the Tenant's default,
+// then English.
+func (l *Login) localizer(r *http.Request, who reader) *i18n.Localizer {
+	langs := append([]string{who.account}, who.uiLocales...)
+	langs = append(langs, r.Header.Get("Accept-Language"))
+	if who.tenant != uuid.Nil && !slices.ContainsFunc(langs, offered) {
+		// Before the others: the localizer would take a language near to one
+		// of them over the Tenant's.
+		langs = append([]string{l.tenantLocale(r.Context(), who.tenant)}, langs...)
+	}
 	return i18n.NewLocalizer(l.bundle, langs...)
+}
+
+// offered reports whether there are pages in a language of an Accept-Language
+// value.
+func offered(langs string) bool {
+	tags, _, err := language.ParseAcceptLanguage(langs)
+	return err == nil && slices.ContainsFunc(tags, locale.Supported)
+}
+
+// tenantLocale is the default language of a Tenant, "" without one. Like its
+// branding, it is no reason to stop a sign-in.
+func (l *Login) tenantLocale(ctx context.Context, tenantID uuid.UUID) string {
+	var out string
+	if err := l.cfg.Pool.InTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		st, err := policy.GetTenant(ctx, tx, tenantID)
+		out = st.Policy.Locale()
+		return err
+	}); err != nil {
+		slog.WarnContext(ctx, "tenant language", "tenant_id", tenantID, "err", err)
+		return ""
+	}
+	return out
+}
+
+// accountLocale is the language an Account chose, "" if it did not.
+func (l *Login) accountLocale(ctx context.Context, accountID uuid.UUID) string {
+	var acc identity.Account
+	if err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		acc, err = identity.GetAccount(ctx, tx, accountID)
+		return err
+	}); err != nil {
+		slog.WarnContext(ctx, "account language", "account_id", accountID, "err", err)
+	}
+	return acc.Locale
+}
+
+// langOf is the language a localizer writes.
+func langOf(lc *i18n.Localizer) string { return msg(lc, "lang", nil) }
+
+// shownTime is a time on a page, "" for none.
+func shownTime(lc *i18n.Localizer, t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return locale.Minute(langOf(lc), t)
 }
 
 // texts are the template's strings: template name → message ID.

@@ -6,9 +6,11 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/nicksnyder/go-i18n/v2/i18n"
 	"github.com/oapi-codegen/nullable"
 
 	"github.com/fireab/iam/internal/httpapi/apigen"
+	"github.com/fireab/iam/internal/locale"
 )
 
 // The audit log of the Tenant.
@@ -64,18 +66,18 @@ func (l *Login) showTenantAudit(v tenantConsoleView, f tenantFault) {
 		return
 	}
 	for _, e := range page.Data {
-		d.Rows = append(d.Rows, tenantAuditRow(e))
+		d.Rows = append(d.Rows, tenantAuditRow(v.lc, e))
 	}
 	d.Next = v.nextPage(page.NextCursor)
 	show(v, f)
 }
 
-func tenantAuditRow(e apigen.AuditEvent) auditRow {
+func tenantAuditRow(lc *i18n.Localizer, e apigen.AuditEvent) auditRow {
 	text := func(n nullable.Nullable[string]) string {
 		s, _ := n.Get() // null is empty
 		return s
 	}
-	out := auditRow{At: shownSecond(e.OccurredAt), Action: e.Action, Actor: strings.TrimSpace(string(e.Actor.Type) + " " + text(e.Actor.Id)),
+	out := auditRow{At: locale.Second(langOf(lc), e.OccurredAt), Action: e.Action, Actor: strings.TrimSpace(string(e.Actor.Type) + " " + text(e.Actor.Id)),
 		Subject: text(e.SubjectAccountId), Reason: text(e.Reason), IP: text(e.Ip), Failed: e.Result == "failure"}
 	if t, err := e.Target.Get(); err == nil {
 		out.Target = strings.TrimSpace(t.Type + " " + text(t.Id))

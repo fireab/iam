@@ -311,7 +311,7 @@ func (l *Login) render(w http.ResponseWriter, status int, name string, p any) {
 // loggedOut is where RP-initiated logout lands without a
 // post_logout_redirect_uri, and with ?error=1 when it was refused.
 func (l *Login) loggedOut(w http.ResponseWriter, r *http.Request) {
-	lc := l.localizer(r, nil)
+	lc := l.localizer(r, reader{})
 	if r.URL.Query().Get("error") != "" {
 		l.fail(w, http.StatusBadRequest, lc, "logout.error")
 		return
@@ -335,7 +335,7 @@ func (l *Login) serverError(w http.ResponseWriter, r *http.Request, lc *i18n.Loc
 func (l *Login) load(w http.ResponseWriter, r *http.Request, id string) (view, bool) {
 	ar, err := l.cfg.Requests.LoginRequest(r.Context(), id)
 	if err != nil {
-		lc := l.localizer(r, nil)
+		lc := l.localizer(r, reader{})
 		if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
 			l.fail(w, http.StatusBadRequest, lc, "login.error.expired")
 		} else {
@@ -343,7 +343,7 @@ func (l *Login) load(w http.ResponseWriter, r *http.Request, id string) (view, b
 		}
 		return view{}, false
 	}
-	return view{w: w, r: r, ar: ar, lc: l.localizer(r, ar.UILocales)}, true
+	return view{w: w, r: r, ar: ar, lc: l.localizer(r, reader{uiLocales: ar.UILocales, tenant: ar.TenantID})}, true
 }
 
 // identifierPage is step 1: the email address or phone number, unless the browser's IAM
@@ -433,7 +433,7 @@ func (l *Login) posted(w http.ResponseWriter, r *http.Request) (view, bool) {
 func (l *Login) checkedPost(w http.ResponseWriter, r *http.Request) (string, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := r.ParseForm(); err != nil {
-		l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "login.error.forbidden")
+		l.fail(w, http.StatusBadRequest, l.localizer(r, reader{}), "login.error.forbidden")
 		return "", false
 	}
 	id := r.PostFormValue("authRequest")
@@ -444,12 +444,12 @@ func (l *Login) checkedPost(w http.ResponseWriter, r *http.Request) (string, boo
 // id.
 func (l *Login) checkedForm(w http.ResponseWriter, r *http.Request, id string) bool {
 	if !l.checkCSRF(r, id) {
-		l.fail(w, http.StatusForbidden, l.localizer(r, nil), "login.error.forbidden")
+		l.fail(w, http.StatusForbidden, l.localizer(r, reader{}), "login.error.forbidden")
 		return false
 	}
 	lim := l.cfg.Limits
 	if d := lim.Limiter.Allow(r.Context(), redis.RateLimitIP, "login", ratelimit.PeerIP(r), lim.PerIP); !d.Allowed {
-		l.tooMany(w, l.localizer(r, nil), d.RetryAfter)
+		l.tooMany(w, l.localizer(r, reader{}), d.RetryAfter)
 		return false
 	}
 	return true

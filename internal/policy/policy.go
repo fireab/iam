@@ -134,6 +134,14 @@ func (p Policy) ShownName(tenant string) string {
 	return tenant
 }
 
+// Locale is the language for Members who chose none, "" if the Tenant set none.
+func (p Policy) Locale() string {
+	if p.Branding != nil && p.Branding.DefaultLocale != nil {
+		return *p.Branding.DefaultLocale
+	}
+	return ""
+}
+
 // The values of the enumerations, in the order docs/06 lists them.
 var (
 	identifierKinds  = []string{"email", "phone"}

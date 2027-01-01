@@ -36,6 +36,16 @@
 | CSS | Login: one hand-written stylesheet (`internal/web/static`). The consoles use it too (M6), so no Tailwind | ✅ |
 | WebAuthn JS | Small vanilla JS module for `navigator.credentials` (`internal/web/static/passkey.js`) | ✅ |
 
+### Languages (123ru7v3chg)
+
+- **Texts.** Every word of a page is in `internal/web/locales/active.{en,am}.json`, every message in `internal/notify/templates/{en,am}/`. Tests, and so CI, fail on a text that one language lacks (`TestMessageFilesMatch`, `TestEveryTextExists`, `TestEveryNoticeHasTexts`) and on a word written straight into a template (`TestNoHardCodedText`, which lists the names that stay as they are, such as `client_id`).
+- **Language of a page**, the first we have texts in: what the Account chose in its profile, the Client's `ui_locales`, the browser's `Accept-Language`, the Tenant's `branding.default_locale`, English. Before the sign-in the Account's choice is not used: a page that changes language for a known address would show that the Account exists. The Tenant counts only where its branding may show (docs/08 §4).
+- **Language of a message**: the Account's choice, then the language of the page it was asked for on, or for an Invitation or a notice in the Tenant's words the Tenant's default, then English. One-time codes of the sign-in pages are in the page's language.
+- **No choice.** `accounts.locale` is empty until someone chooses; the API and the `locale` claim then leave it out. An Account used to get `en` unasked, which would now win over everything else.
+- **Dates** are in the Gregorian calendar and UTC in both languages, with the month in words (`internal/locale`), so that 1/2 is never read as 2/1. Numbers are written the same in both.
+- **Refusals** of the Management API are in English. The Tenant console words them in the page's language by their code and, for a limit, their detail; a page that is not in English never shows the English sentence.
+- **Ethiopic script.** No font is served: Android, iOS, macOS, Windows and most Linux desktops have one, and the style sheet names them. Lines are higher on Amharic pages.
+
 ## Data & infrastructure
 
 | Concern | Choice | |

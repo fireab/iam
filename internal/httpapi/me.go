@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -15,6 +16,7 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/locale"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
 )
@@ -77,12 +79,19 @@ func (s *Server) UpdateMe(ctx context.Context, r apigen.UpdateMeRequestObject) (
 }
 
 func meOf(a identity.Account) apigen.Me {
-	locale := apigen.ProfileLocale(a.Locale)
 	return apigen.Me{
 		Id: "acc_" + a.ID.String(), Status: apigen.AccountStatus(a.Status), CreatedAt: a.CreatedAt.UTC(), Etag: etag(a.Version),
 		Profile: apigen.Profile{Name: optionalText(a.DisplayName), GivenName: optionalText(a.GivenName), FamilyName: optionalText(a.FamilyName),
-			Picture: optionalText(a.PictureURL), Locale: &locale},
+			Picture: optionalText(a.PictureURL), Locale: optionalLocale(a.Locale)},
 	}
+}
+
+func optionalLocale(s string) *apigen.ProfileLocale {
+	if s == "" {
+		return nil
+	}
+	l := apigen.ProfileLocale(s)
+	return &l
 }
 
 func optionalText(s string) *string {
@@ -119,12 +128,12 @@ func profileChange(b *apigen.ProfileUpdate) (identity.ProfileChange, error) {
 			faults = append(faults, fieldError("/picture", "invalid_format", "Must be an https address"))
 		}
 	}
-	if b.Locale != nil {
-		locale := string(*b.Locale)
-		if locale != "en" && locale != "am" {
+	if b.Locale.IsSpecified() {
+		lang, _ := b.Locale.Get() // null clears it
+		if lang != "" && !slices.Contains(locale.All, lang) || lang == "" && !b.Locale.IsNull() {
 			faults = append(faults, fieldError("/locale", "invalid_value", "Must be en or am"))
 		}
-		change.Locale = &locale
+		change.Locale = &lang
 	}
 	if len(faults) > 0 {
 		return change, invalid(faults...)

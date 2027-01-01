@@ -209,7 +209,7 @@ func (l *Login) showTenantPolicy(v tenantConsoleView, f tenantFault) {
 	}
 	d := policyData{Etag: saved.Etag}
 	if saved.UpdatedAt != nil {
-		d.Updated = shownTime(*saved.UpdatedAt)
+		d.Updated = shownTime(v.lc, *saved.UpdatedAt)
 	}
 	l.showPolicy(v, tenantPolicy, "console.policy.title", f, d, saved.Policy)
 }
@@ -257,7 +257,7 @@ func (l *Login) showClientPolicy(v tenantConsoleView, f tenantFault) {
 	}
 	d := policyData{Client: &c, Etag: saved.Etag}
 	if saved.UpdatedAt != nil {
-		d.Updated = shownTime(*saved.UpdatedAt)
+		d.Updated = shownTime(v.lc, *saved.UpdatedAt)
 	}
 	l.showPolicy(v, tenantClients, "console.policy.client_title", f, d, saved.Policy)
 }

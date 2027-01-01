@@ -1,6 +1,7 @@
 package onboarding
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/fireab/iam/internal/contact"
 	"github.com/fireab/iam/internal/events"
 	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/locale"
 	"github.com/fireab/iam/internal/notify"
 	"github.com/fireab/iam/internal/platform/db"
 	"github.com/fireab/iam/internal/policy"
@@ -60,11 +62,12 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 		return err
 	}
 	to := contact.To{AccountID: inv.AccountID, Kind: identity.KindEmail, Value: inv.Identifier}
-	from := contact.Origin{TenantID: inv.TenantID, About: inv.TenantID, Locale: inv.Locale, By: audit.Actor{Type: audit.ActorSystem}}
+	from := contact.Origin{TenantID: inv.TenantID, About: inv.TenantID, By: audit.Actor{Type: audit.ActorSystem}}
 	pol, err := s.policies.Tenant(ctx, inv.TenantID)
 	if err != nil {
 		return fmt.Errorf("onboarding: %w", err)
 	}
+	from.Locale = cmp.Or(inv.Locale, pol.Locale())
 	if inv.Channel == string(notify.ChannelSMS) {
 		to.Kind, from.SMS = identity.KindPhone, pol.SMS
 	}
@@ -77,7 +80,7 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 		})
 		return notify.InvitationData{
 			Tenant: pol.ShownName(inv.TenantName), URL: s.issuer + InvitePath + token,
-			Expires: inv.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
+			Expires: locale.Minute(from.Locale, inv.ExpiresAt),
 		}, err
 	})
 	if errors.Is(err, tenancy.ErrInvitationClosed) {

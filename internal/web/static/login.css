@@ -4,8 +4,10 @@
 @media (prefers-color-scheme: dark) { :root { --fg: #e6e8eb; --bg: #0f1216; --card: #171b21; --muted: #9aa3ad; --accent: #4c8dff; --err: #ff6b5e; --ok: #57c26c; } }
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px;
-  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", "Noto Sans Ethiopic", "Nyala", sans-serif;
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", "Noto Sans Ethiopic", "Kefa", "Nyala", "Abyssinica SIL", sans-serif;
   color: var(--fg); background: var(--bg); }
+/* Ethiopic letters are taller than Latin ones and have marks above and below. */
+html:lang(am) body { line-height: 1.7; }
 .card { width: 100%; max-width: 380px; background: var(--card); border-radius: 12px; padding: 28px;
   box-shadow: 0 1px 3px rgb(0 0 0 / .08), 0 8px 24px rgb(0 0 0 / .06); }
 h1 { font-size: 1.4rem; margin: 0 0 16px; }

@@ -447,24 +447,6 @@ func (e ProfileLocale) Valid() bool {
 	}
 }
 
-// Defines values for ProfileUpdateLocale.
-const (
-	ProfileUpdateLocaleAm ProfileUpdateLocale = "am"
-	ProfileUpdateLocaleEn ProfileUpdateLocale = "en"
-)
-
-// Valid indicates whether the value is a known member of the ProfileUpdateLocale enum.
-func (e ProfileUpdateLocale) Valid() bool {
-	switch e {
-	case ProfileUpdateLocaleAm:
-		return true
-	case ProfileUpdateLocaleEn:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for SigningKeyAlg.
 const (
 	SigningKeyAlgES256 SigningKeyAlg = "ES256"
@@ -2566,7 +2548,7 @@ type Profile struct {
 	FamilyName *string `json:"family_name,omitempty"`
 	GivenName  *string `json:"given_name,omitempty"`
 
-	// Locale Language of messages and pages.
+	// Locale Language of messages and pages. Left out if the Account chose none.
 	Locale *ProfileLocale `json:"locale,omitempty"`
 
 	// Name Display name.
@@ -2574,7 +2556,7 @@ type Profile struct {
 	Picture *string `json:"picture,omitempty"`
 }
 
-// ProfileLocale Language of messages and pages.
+// ProfileLocale Language of messages and pages. Left out if the Account chose none.
 type ProfileLocale string
 
 // ProfileUpdate Only the members given change; `null` clears one.
@@ -2582,16 +2564,14 @@ type ProfileUpdate struct {
 	FamilyName nullable.Nullable[string] `json:"family_name,omitempty"`
 	GivenName  nullable.Nullable[string] `json:"given_name,omitempty"`
 
-	// Locale Language of messages and pages.
-	Locale *ProfileUpdateLocale `json:"locale,omitempty"`
+	// Locale Language of messages and pages, `en` or `am`. Without one, they follow the Client, the
+	// browser and the Tenant.
+	Locale nullable.Nullable[string] `json:"locale,omitempty"`
 
 	// Name Display name.
 	Name    nullable.Nullable[string] `json:"name,omitempty"`
 	Picture nullable.Nullable[string] `json:"picture,omitempty"`
 }
-
-// ProfileUpdateLocale Language of messages and pages.
-type ProfileUpdateLocale string
 
 // RecoveryCodes defines model for RecoveryCodes.
 type RecoveryCodes struct {

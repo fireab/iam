@@ -67,7 +67,7 @@ func (l *Login) stepUpPage(w http.ResponseWriter, r *http.Request) {
 // posted for a step that is no longer the one needed (want), it sends the
 // browser on and reports false.
 func (l *Login) stepUpState(w http.ResponseWriter, r *http.Request, id string, want stepup.Kind) (stepUpView, bool) {
-	lc := l.localizer(r, nil)
+	lc := l.localizer(r, reader{})
 	c, err := r.Cookie(session.CookieName)
 	if err != nil {
 		l.fail(w, http.StatusBadRequest, lc, "login.error.expired")
@@ -83,7 +83,7 @@ func (l *Login) stepUpState(w http.ResponseWriter, r *http.Request, id string, w
 		l.requestError(w, r, "step-up", err)
 		return stepUpView{}, false
 	}
-	v := stepUpView{w: w, r: r, st: st, sess: sess, token: c.Value, lc: l.localizer(r, st.UILocales)}
+	v := stepUpView{w: w, r: r, st: st, sess: sess, token: c.Value, lc: l.localizer(r, reader{account: l.accountLocale(r.Context(), st.AccountID), uiLocales: st.UILocales, tenant: st.TenantID})}
 	base := view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: st.ID, UILocales: st.UILocales}, lc: v.lc}
 	switch {
 	case st.Next != nil:
@@ -174,7 +174,7 @@ func (l *Login) showStep(v stepUpView, errID string, enrollment *mfa.Enrollment)
 		p.Intro = msg(v.lc, "login.newpw.intro", map[string]string{"Min": strconv.Itoa(v.st.Step.MinLength)})
 	case stepup.SessionLimit:
 		p.Title = t["limit_title"]
-		p.Devices = deviceOptions(v.st.Devices, t["limit_unknown"])
+		p.Devices = deviceOptions(v.lc, v.st.Devices)
 	default:
 		// Unsupported steps never reach the page (the provider refuses them).
 		l.serverError(v.w, v.r, v.lc, "step-up", errors.New("no page for step "+string(v.st.Step.Kind)))
@@ -436,15 +436,15 @@ func (l *Login) stepUpNewPasswordSubmit(w http.ResponseWriter, r *http.Request) 
 }
 
 // deviceOptions are the other sessions shown on the session limit page.
-func deviceOptions(devices []session.Device, unknown string) []deviceOption {
+func deviceOptions(lc *i18n.Localizer, devices []session.Device) []deviceOption {
 	out := make([]deviceOption, len(devices))
 	for i, d := range devices {
-		o := deviceOption{ID: d.SessionID.String(), Label: d.Label, LastSeen: d.LastSeen.UTC().Format("2006-01-02 15:04 UTC")}
+		o := deviceOption{ID: d.SessionID.String(), Label: d.Label, LastSeen: shownTime(lc, d.LastSeen)}
 		if o.Label == "" {
 			o.Label = d.UserAgent
 		}
 		if o.Label == "" {
-			o.Label = unknown
+			o.Label = msg(lc, "login.limit.unknown", nil)
 		}
 		if d.IP != nil {
 			o.IP = d.IP.String()

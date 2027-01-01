@@ -4,6 +4,7 @@
 package notice
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -79,6 +80,7 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 				return fmt.Errorf("notice: %w", err)
 			}
 			data.Tenant = st.Policy.ShownName(t.Name)
+			acc.Locale = cmp.Or(acc.Locale, st.Policy.Locale())
 		}
 	}
 

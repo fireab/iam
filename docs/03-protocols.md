@@ -117,7 +117,7 @@ Details (decided in 123ru7v3k75):
 | Scope | Grants |
 |---|---|
 | `openid` | ID token, `sub` |
-| `profile` | `name`, `given_name`, `family_name`, `locale`, `picture`, `updated_at` |
+| `profile` | `name`, `given_name`, `family_name`, `locale` (once the Account chose one), `picture`, `updated_at` |
 | `email` | `email`, `email_verified` (the primary email Identifier) |
 | `phone` | `phone_number` (E.164), `phone_number_verified` (the primary phone Identifier) |
 | `offline_access` | A refresh token |

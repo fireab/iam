@@ -10,8 +10,11 @@ import (
 	"strings"
 	"text/template"
 	"text/template/parse"
+	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/fireab/iam/internal/locale"
 )
 
 // Kind is what a message is for. Only these values select templates.
@@ -56,9 +59,6 @@ type NoticeData struct {
 	Reason string // the Platform Admin's
 	Tenant string // the Tenant's name, for a notice about one
 }
-
-// DefaultLocale is used when there is no text for the requested locale.
-const DefaultLocale = "en"
 
 // Message is the text of a message before its data is filled in: a
 // platform default (Default) or a Tenant's own (notification_templates).
@@ -115,7 +115,7 @@ func (m Message) Validate(kind Kind, ch Channel) error {
 			return fmt.Errorf("%w: control characters are not allowed", ErrBadTemplate)
 		}
 	}
-	_, body, err := m.Render(Sample(kind, ""))
+	_, body, err := m.Render(Sample(kind, "", ""))
 	if err != nil {
 		return err
 	}
@@ -131,15 +131,15 @@ func (m Message) Validate(kind Kind, ch Channel) error {
 // Placeholders are the names a text for kind can use, as {{.Name}}.
 func Placeholders(kind Kind) []string {
 	var out []string
-	for f := range reflect.TypeOf(Sample(kind, "")).Fields() {
+	for f := range reflect.TypeOf(Sample(kind, "", "")).Fields() {
 		out = append(out, f.Name)
 	}
 	return out
 }
 
-// Sample is made-up data to try a text for kind out with. tenant is the name
+// Sample is made-up data to try a text for kind in a language out with. tenant is the name
 // of the Tenant, or "" for a made-up one.
-func Sample(kind Kind, tenant string) any {
+func Sample(kind Kind, lang, tenant string) any {
 	if tenant == "" {
 		tenant = "Example Farmers Union"
 	}
@@ -147,7 +147,7 @@ func Sample(kind Kind, tenant string) any {
 	case KindCode, KindReset:
 		return CodeData{Code: "123456", Minutes: 10}
 	case KindInvitation:
-		return InvitationData{Tenant: tenant, URL: "https://iam.example.com/invite?token=" + strings.Repeat("x", 43), Expires: "2030-01-31 09:00 UTC"}
+		return InvitationData{Tenant: tenant, URL: "https://iam.example.com/invite?token=" + strings.Repeat("x", 43), Expires: locale.Minute(lang, time.Date(2030, 12, 31, 9, 0, 0, 0, time.UTC))}
 	default:
 		return NoticeData{Reason: "An example reason", Tenant: tenant}
 	}
@@ -190,10 +190,10 @@ func plain(n parse.Node) bool {
 }
 
 // Locales returns the locales to look a text up in, best first: the
-// requested one, its language, then DefaultLocale.
-func Locales(locale string) []string {
-	lang, _, _ := strings.Cut(locale, "-")
-	return slices.Compact([]string{locale, lang, DefaultLocale})
+// requested one, its language, then locale.Default.
+func Locales(wanted string) []string {
+	lang, _, _ := strings.Cut(wanted, "-")
+	return slices.Compact([]string{wanted, lang, locale.Default})
 }
 
 // Default returns the platform's text for a message.

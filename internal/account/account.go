@@ -5,6 +5,7 @@
 package account
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -107,6 +108,7 @@ type Caller struct {
 	ACR       string
 	RemoteIP  string // the rate limits' subject (ratelimit.PeerIP)
 	Actor     audit.Actor
+	Locale    string // of the page, for messages to an Account that chose none
 }
 
 // CallerOf is the Account signed in with the IAM Session sess of a request.
@@ -266,7 +268,7 @@ func (s *Service) SendCode(ctx context.Context, c Caller, kind identity.Kind, va
 		return err
 	}
 	to := contact.To{AccountID: c.AccountID, Kind: kind, Value: value}
-	origin := contact.Origin{Locale: acc.Locale, RemoteIP: c.RemoteIP, By: c.Actor}
+	origin := contact.Origin{Locale: cmp.Or(acc.Locale, c.Locale), RemoteIP: c.RemoteIP, By: c.Actor}
 	if kind == identity.KindPhone {
 		var err error
 		if origin, err = s.Contact.Payer(ctx, to, origin); err != nil {

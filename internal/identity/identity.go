@@ -84,7 +84,7 @@ type NewAccount struct {
 	GivenName   string
 	FamilyName  string
 	PictureURL  string
-	Locale      string // default "en"
+	Locale      string // "": not chosen
 	Status      Status // default pending
 }
 
@@ -101,9 +101,6 @@ func CreateAccount(ctx context.Context, tx pgx.Tx, in NewAccount, by audit.Actor
 	}
 	if err != nil {
 		return Account{}, Identifier{}, err
-	}
-	if in.Locale == "" {
-		in.Locale = "en"
 	}
 	if in.Status == "" {
 		in.Status = StatusPending

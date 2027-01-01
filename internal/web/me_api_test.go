@@ -92,7 +92,7 @@ func TestMyProfile(t *testing.T) {
 	}
 	var got me
 	m.want(t, 200, "", "GET", "", "", "", &got)
-	if got.ID != "acc_"+e.acct.ID.String() || got.Status != "active" || got.Etag != `"1"` || got.Profile["locale"] != "en" {
+	if got.ID != "acc_"+e.acct.ID.String() || got.Status != "active" || got.Etag != `"1"` || len(got.Profile) != 0 {
 		t.Errorf("%+v", got)
 	}
 	got = me{}
@@ -106,12 +106,12 @@ func TestMyProfile(t *testing.T) {
 		t.Errorf("etag after no change = %s", got.Etag)
 	}
 	got = me{}
-	m.want(t, 200, "", "PATCH", "", `{"picture":null}`, `"2"`, &got)
-	if _, has := got.Profile["picture"]; has || got.Profile["name"] != "Ana Bekele" {
+	m.want(t, 200, "", "PATCH", "", `{"picture":null,"locale":null}`, `"2"`, &got)
+	if len(got.Profile) != 1 || got.Profile["name"] != "Ana Bekele" {
 		t.Errorf("after clearing: %+v", got)
 	}
 	m.want(t, 412, "precondition_failed", "PATCH", "", `{"name":"Old"}`, `"1"`, nil)
-	for _, body := range []string{`{"picture":"javascript:alert(1)"}`, `{"picture":"http://img.example.com/a.png"}`, `{"name":"` + strings.Repeat("አ", 201) + `"}`, `{"locale":"fr"}`} {
+	for _, body := range []string{`{"locale":""}`, `{"picture":"javascript:alert(1)"}`, `{"picture":"http://img.example.com/a.png"}`, `{"name":"` + strings.Repeat("አ", 201) + `"}`, `{"locale":"fr"}`} {
 		m.want(t, 422, "validation_failed", "PATCH", "", body, `"3"`, nil)
 	}
 	if n := e.count(t, `SELECT count(*) FROM audit_events WHERE action = 'account.updated' AND actor_id = $1 AND details::text NOT LIKE '%Ana%'`, e.acct.ID); n != 2 {

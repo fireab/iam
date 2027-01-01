@@ -56,7 +56,7 @@ func TestEmailIsGloballyUniqueCaseInsensitive(t *testing.T) {
 	d := dbtest.New(t)
 	ctx := context.Background()
 	acc, ident := create(t, d, "Ana@Example.com")
-	if ident.Value != "ana@example.com" || !ident.Primary || ident.Verified() || acc.Status != StatusPending || acc.Locale != "en" {
+	if ident.Value != "ana@example.com" || !ident.Primary || ident.Verified() || acc.Status != StatusPending || acc.Locale != "" {
 		t.Fatalf("account %+v identifier %+v", acc, ident)
 	}
 	err := d.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {

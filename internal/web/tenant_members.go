@@ -334,9 +334,9 @@ func (l *Login) showInvitations(v tenantConsoleView, f tenantFault) {
 		return
 	}
 	for _, i := range page.Data {
-		row := invitationRow{Invitation: i, Expires: shownTime(i.ExpiresAt)}
+		row := invitationRow{Invitation: i, Expires: shownTime(v.lc, i.ExpiresAt)}
 		if sent, err := i.LastSentAt.Get(); err == nil {
-			row.Sent = shownTime(sent)
+			row.Sent = shownTime(v.lc, sent)
 		}
 		d.Rows = append(d.Rows, row)
 	}

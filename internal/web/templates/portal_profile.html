@@ -5,6 +5,7 @@
   <input id="name" name="name" type="text" value="{{.Data.DisplayName}}" autocomplete="name" maxlength="200">
   <label for="locale">{{.M "account.profile.locale"}}</label>
   <select id="locale" name="locale">
+    <option value="">{{.M "account.profile.locale_any"}}</option>
     <option value="en" lang="en"{{if eq .Data.Locale "en"}} selected{{end}}>English</option>
     <option value="am" lang="am"{{if eq .Data.Locale "am"}} selected{{end}}>አማርኛ</option>
   </select>

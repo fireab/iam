@@ -203,7 +203,7 @@ func consoleCSRF(sessionID uuid.UUID) string { return "platform:" + sessionID.St
 // console loads the signed-in Platform Admin for a page. Without one the
 // browser is sent to sign in, and back to the page after it.
 func (l *Login) console(w http.ResponseWriter, r *http.Request) (consoleView, bool) {
-	v := consoleView{w: w, r: r, lc: l.localizer(r, nil)}
+	v := consoleView{w: w, r: r, lc: l.localizer(r, reader{})}
 	sess, err := l.PlatformSession(r)
 	if errors.Is(err, platformadmin.ErrNotAdmin) {
 		next := r.URL.RequestURI()
@@ -215,6 +215,7 @@ func (l *Login) console(w http.ResponseWriter, r *http.Request) (consoleView, bo
 	}
 	if err == nil {
 		v.sess, v.c = sess, platformadmin.CallerOf(r, sess, sess.PlatformReason)
+		v.lc = l.localizer(r, reader{account: l.accountLocale(r.Context(), sess.AccountID)})
 		v.name, err = l.accountName(r.Context(), sess.AccountID)
 	}
 	if err != nil {
@@ -228,7 +229,7 @@ func (l *Login) console(w http.ResponseWriter, r *http.Request) (consoleView, bo
 func (l *Login) postedConsole(w http.ResponseWriter, r *http.Request) (consoleView, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := r.ParseForm(); err != nil {
-		l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "login.error.forbidden")
+		l.fail(w, http.StatusBadRequest, l.localizer(r, reader{}), "login.error.forbidden")
 		return consoleView{}, false
 	}
 	v, ok := l.console(w, r)
@@ -364,7 +365,7 @@ func (l *Login) consoleSignIn(w http.ResponseWriter, r *http.Request) {
 		seeOther(w, r, l.origin+consoleNext(r))
 		return
 	}
-	l.consoleSignInForm(consoleView{w: w, r: r, lc: l.localizer(r, nil)}, "")
+	l.consoleSignInForm(consoleView{w: w, r: r, lc: l.localizer(r, reader{})}, "")
 }
 
 func (l *Login) consoleSignInForm(v consoleView, errID string) {
@@ -505,7 +506,7 @@ func (l *Login) setupAccount(v consoleView) (uuid.UUID, bool) {
 }
 
 func (l *Login) consoleSetup(w http.ResponseWriter, r *http.Request) {
-	l.showSetup(consoleView{w: w, r: r, lc: l.localizer(r, nil)}, "")
+	l.showSetup(consoleView{w: w, r: r, lc: l.localizer(r, reader{})}, "")
 }
 
 func (l *Login) showSetup(v consoleView, errText string) {
