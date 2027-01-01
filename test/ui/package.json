@@ -3,8 +3,8 @@
   "private": true,
   "description": "Browser tests of the IAM's pages (docs/11-operations.md §10)",
   "devDependencies": {
-    "@playwright/test": "1.62.1",
-    "@types/node": "22.19.1",
-    "typescript": "5.9.3"
+    "@playwright/test": "1.66.1",
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2"
   }
 }
