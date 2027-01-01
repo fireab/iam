@@ -44,7 +44,7 @@
 - **No choice.** `accounts.locale` is empty until someone chooses; the API and the `locale` claim then leave it out. Accounts made before migration 00037 got `en` unasked and keep it: nothing tells them from those that chose English.
 - **Dates** are in the Gregorian calendar and UTC in both languages, with the month in words (`internal/locale`), so that 1/2 is never read as 2/1. Numbers are written the same in both.
 - **Refusals** of the Management API are in English. The Tenant console words them in the page's language by their code and, for a limit, their detail; a page that is not in English never shows the English sentence. Left in English, since they are for developers: why a webhook delivery failed, and what is wrong with an authorization request that names no usable Client.
-- **Ethiopic script.** No font is served: Android, iOS, macOS, Windows and most Linux desktops have one, and the style sheet names them. Lines are higher on Amharic pages.
+- **Ethiopic script.** No font is served: Android, iOS, macOS, Windows and most Linux desktops have one, and the style sheet names them. Lines are higher on Amharic pages. The browser tests check that no letter is cut off.
 
 ## Data & infrastructure
 
@@ -65,13 +65,13 @@
 
 | Concern | Choice |
 |---|---|
-| Repo layout | Single Go module, `cmd/iam` (server + worker), `internal/<module>`, `api/openapi.yaml`, `db/migrations`, `db/queries`, `web/` (templates, static), `deploy/compose`, `docs/` |
+| Repo layout | Single Go module, `cmd/iam` (server + worker), `internal/<module>`, `api/openapi.yaml`, `db/migrations`, `db/queries`, `web/` (templates, static), `deploy/compose`, `test/ui` (browser tests), `docs/` |
 | Build | `Makefile` / `just`: `generate` (sqlc, oapi-codegen, templ, tailwind), `test`, `lint`, `image` |
 | Lint & security | `golangci-lint`, `gosec`, `govulncheck`, Trivy |
-| Tests | Go `testing` + `testify`, **testcontainers-go** (Postgres, Redis), Playwright for UI flows, OpenID conformance suite |
+| Tests | Go `testing` + `testify`, **testcontainers-go** (Postgres, Redis), Playwright for UI flows (`test/ui`, [11 §10](11-operations.md)), OpenID conformance suite |
 | API tooling | OpenAPI spec as the source of truth; Postman collection generated from it for manual and CI API tests (`tools/postman`, run by the Postman CLI; [11 §9](11-operations.md)) |
 | Load tests | k6 (token endpoint, login, refresh) |
-| CI | GitHub Actions (or GitLab CI): lint, tests (split over several machines), security scans, conformance, API tests and image with scan, all at the same time |
+| CI | GitHub Actions (or GitLab CI): lint, tests (split over several machines), security scans, conformance, API tests, browser tests and image with scan, all at the same time |
 | Local dev | `docker compose -f deploy/compose/dev.yml up` (Postgres, Redis, Mailpit for email, an SMS sink) |
 
 ## Repository layout (proposed)

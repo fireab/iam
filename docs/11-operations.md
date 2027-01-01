@@ -176,3 +176,24 @@ CI runs it on every pull request and push to `main` (job `api-tests`). One faili
 **In the Postman app:** run `make up && make postman-env`, then import the collection and `deploy/apitest/dev.environment.json`. It holds private keys of the dev stack: git ignores it, so keep it out of a shared workspace. Every `make postman-env` makes two new Tenants and changes nothing that exists.
 
 **Why the Postman CLI and not Newman:** Newman's scripts have no Web Crypto, so they cannot sign the client assertion. The CLI is pinned (`POSTMAN_CLI_VERSION`), needs no Postman account, and runs with an empty home folder, so it cannot publish a run to a developer's Postman workspace.
+
+## 10. Browser tests with Playwright (M6)
+
+`make ui-test` (`deploy/uitest/run.sh`) opens the pages in Chromium as people do, against a throwaway stack, Compose project `iam-uitest` on ports 18180 and 18125 (the dev stack is untouched). The sample relying party runs three times on ports 4101 to 4103, as a Platform Client, a Tenant Client of a stricter Tenant and a Third-party Client. CI runs it on every pull request and push to `main` (job `ui-tests`).
+
+| File in `test/ui/tests` | What it proves |
+|---|---|
+| `login.spec.ts` | F1 with password and with passkey, the chooser, Step-up with TOTP and recovery code (F2), Consent, logout (F9) |
+| `portal.spec.ts` | Change the password, add a second factor, sign out a device, leave a Tenant, accept an Invitation (F8), delete the Account (F15) |
+| `console.spec.ts` | Add a person, who joins (F7, F8), Roles, Tenant Policy, register a Client, webhook test, audit export |
+| `platform.spec.ts` | The first Platform Admin (§4), suspend and restore a Tenant, direct Membership with a reason (F14) |
+| `security.spec.ts` | CSRF token, Origin and SameSite, CSP, and `404` for another Tenant and its IDs |
+| `amharic.spec.ts` | Every page in Amharic (those of the Platform console in `platform.spec.ts`) at 360 and 1280 pixels: no letter is cut off and nothing hangs out of the page |
+
+- **Needs** Node.js, Go, Docker with Compose, and a font for Ethiopic script (`fonts-noto-core`). The first run downloads Chromium.
+- **Data.** `iam seed --ui-tests` makes new Tenants, Clients and people on each run. The tests run at the same time, so each one that changes an Account has its own person (`internal/seed/uitests.go`): add one for a new test.
+- **A test failed:** `deploy/uitest/results/` has the report, the stack's logs and a trace for each failed test, which shows every step with the page as it was: `cd test/ui && npx playwright show-trace <trace.zip>`. In CI it is the artifact `ui-tests`. The passwords in it belong to that run's stack only.
+- **Nothing is retried.** A test that passes only the second time is a fault to find, in the test or in the IAM.
+- **While writing a test:** `make ui-test ARGS="login --headed"` runs one file where one can watch. `KEEP=1` leaves the stack up to look at, and the next run starts a new one; stop it with `docker compose -p iam-uitest -f deploy/uitest/compose.yml down -v`.
+- **Amharic.** `results/amharic/` has a picture of every page, without the secrets, also in CI after each run. A person has to read them: the tests see that text is cut off, not that it is wrong.
+- **Not covered here:** what a Client does with a logout token (the tests only see in the audit log that the IAM delivered it), and the per-IP limits, which are raised in this stack. Go tests cover both.
