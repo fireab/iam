@@ -119,7 +119,7 @@ func (l *Login) postedInvite(w http.ResponseWriter, r *http.Request) (inviteView
 		l.fail(w, http.StatusBadRequest, l.localizer(r, reader{}), "login.error.forbidden")
 		return inviteView{}, false
 	}
-	if !l.checkedForm(w, r, inviteCSRF(r.PathValue("token"))) {
+	if !l.checkedForm(w, r, l.localizer(r, reader{}), inviteCSRF(r.PathValue("token"))) {
 		return inviteView{}, false
 	}
 	return l.openInvite(w, r)

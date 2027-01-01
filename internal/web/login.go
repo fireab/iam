@@ -437,19 +437,19 @@ func (l *Login) checkedPost(w http.ResponseWriter, r *http.Request) (string, boo
 		return "", false
 	}
 	id := r.PostFormValue("authRequest")
-	return id, l.checkedForm(w, r, id)
+	return id, l.checkedForm(w, r, l.localizer(r, reader{}), id)
 }
 
 // checkedForm is checkedPost for a parsed form whose CSRF token is bound to
 // id.
-func (l *Login) checkedForm(w http.ResponseWriter, r *http.Request, id string) bool {
+func (l *Login) checkedForm(w http.ResponseWriter, r *http.Request, lc *i18n.Localizer, id string) bool {
 	if !l.checkCSRF(r, id) {
-		l.fail(w, http.StatusForbidden, l.localizer(r, reader{}), "login.error.forbidden")
+		l.fail(w, http.StatusForbidden, lc, "login.error.forbidden")
 		return false
 	}
 	lim := l.cfg.Limits
 	if d := lim.Limiter.Allow(r.Context(), redis.RateLimitIP, "login", ratelimit.PeerIP(r), lim.PerIP); !d.Allowed {
-		l.tooMany(w, l.localizer(r, reader{}), d.RetryAfter)
+		l.tooMany(w, lc, d.RetryAfter)
 		return false
 	}
 	return true

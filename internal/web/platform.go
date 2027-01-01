@@ -14,6 +14,7 @@ import (
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/locale"
 	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/platformadmin"
 	"github.com/fireab/iam/internal/session"
@@ -233,7 +234,7 @@ func (l *Login) postedConsole(w http.ResponseWriter, r *http.Request) (consoleVi
 		return consoleView{}, false
 	}
 	v, ok := l.console(w, r)
-	return v, ok && l.checkedForm(w, r, consoleCSRF(v.sess.ID))
+	return v, ok && l.checkedForm(w, r, v.lc, consoleCSRF(v.sess.ID))
 }
 
 // consolePage starts the data of a page.
@@ -297,7 +298,15 @@ func consoleError(lc *i18n.Localizer, err error) string {
 	if errors.As(err, &invalid) {
 		var parts []string
 		for _, f := range invalid.Fields {
-			parts = append(parts, f.Path+": "+f.Message)
+			text := faultDetail(lc, f.Message)
+			switch {
+			case text != "":
+			case langOf(lc) == locale.Default:
+				text = f.Message
+			default:
+				text = msg(lc, "console.fault.invalid_value", nil)
+			}
+			parts = append(parts, f.Path+": "+text)
 		}
 		return msg(lc, "platform.error.client", nil) + " " + strings.Join(parts, "; ")
 	}

@@ -74,13 +74,13 @@ func (s *Sender) Handle(ctx context.Context, tx pgx.Tx, d events.Delivery) error
 			return fmt.Errorf("notice: get tenant: %w", err)
 		}
 		data.Tenant = t.Name
+		st, err := policy.GetTenant(ctx, tx, t.ID)
+		if err != nil {
+			return fmt.Errorf("notice: %w", err)
+		}
+		acc.Locale = cmp.Or(acc.Locale, st.Policy.Locale())
 		if inItsWords {
-			st, err := policy.GetTenant(ctx, tx, t.ID)
-			if err != nil {
-				return fmt.Errorf("notice: %w", err)
-			}
 			data.Tenant = st.Policy.ShownName(t.Name)
-			acc.Locale = cmp.Or(acc.Locale, st.Policy.Locale())
 		}
 	}
 

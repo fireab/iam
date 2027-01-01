@@ -18,8 +18,8 @@ type tenantOption struct {
 	Logo string // URL; "" without one
 }
 
-// browserSession returns the ID of the browser's valid IAM Session, or
-// uuid.Nil without one. The chooser only answers the session the login was
+// browserSession returns the browser's valid IAM Session, or the zero one
+// without one. The chooser only answers the session the login was
 // recorded with, so a leaked request ID is useless to another browser.
 func (l *Login) browserSession(r *http.Request) (session.Session, error) {
 	sess, err := l.RequestSession(r)
@@ -82,7 +82,11 @@ func (l *Login) renderChooser(w http.ResponseWriter, r *http.Request, accountID 
 // the log): an unknown, expired, finished or other browser's request is the
 // "expired" page, anything else a server error.
 func (l *Login) requestError(w http.ResponseWriter, r *http.Request, op string, err error) {
-	lc := l.localizer(r, reader{})
+	var who reader
+	if sess, err := l.browserSession(r); err == nil && sess.AccountID != uuid.Nil {
+		who.account = l.accountLocale(r.Context(), sess.AccountID)
+	}
+	lc := l.localizer(r, who)
 	if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
 		l.fail(w, http.StatusBadRequest, lc, "login.error.expired")
 		return

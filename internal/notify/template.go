@@ -115,7 +115,7 @@ func (m Message) Validate(kind Kind, ch Channel) error {
 			return fmt.Errorf("%w: control characters are not allowed", ErrBadTemplate)
 		}
 	}
-	_, body, err := m.Render(Sample(kind, "", ""))
+	_, body, err := m.Render(Sample(kind, "am", ""))
 	if err != nil {
 		return err
 	}
@@ -147,7 +147,7 @@ func Sample(kind Kind, lang, tenant string) any {
 	case KindCode, KindReset:
 		return CodeData{Code: "123456", Minutes: 10}
 	case KindInvitation:
-		return InvitationData{Tenant: tenant, URL: "https://iam.example.com/invite?token=" + strings.Repeat("x", 43), Expires: locale.Minute(lang, time.Date(2030, 12, 31, 9, 0, 0, 0, time.UTC))}
+		return InvitationData{Tenant: tenant, URL: "https://iam.example.com/invite?token=" + strings.Repeat("x", 43), Expires: locale.Minute(lang, time.Date(2030, 9, 30, 9, 0, 0, 0, time.UTC))}
 	default:
 		return NoticeData{Reason: "An example reason", Tenant: tenant}
 	}

@@ -132,7 +132,7 @@ func (l *Login) resetSend(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := l.cfg.Recovery.Start(r.Context(), kind, value, msg(v.lc, "lang", nil), ratelimit.PeerIP(r), v.actor())
+	err := l.cfg.Recovery.Start(r.Context(), kind, value, langOf(v.lc), ratelimit.PeerIP(r), v.actor())
 	var limited *recovery.LimitedError
 	switch {
 	case err == nil:

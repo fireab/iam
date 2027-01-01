@@ -305,7 +305,7 @@ func (l *Login) postedTenantConsole(w http.ResponseWriter, r *http.Request, limi
 		}
 	}
 	v, ok := l.tenantConsole(w, r)
-	return v, ok && l.checkedForm(w, r, apiCSRF(v.c.SessionID))
+	return v, ok && l.checkedForm(w, r, v.lc, apiCSRF(v.c.SessionID))
 }
 
 // canConfirm reports whether the portal's confirm page runs the step.
@@ -534,6 +534,7 @@ var faultDetails = []struct {
 	name string
 	is   *regexp.Regexp
 }{
+	{"length", regexp.MustCompile(`(?i)^must (?:have|be) (?P<A>[0-9]+) to (?P<B>[0-9]+) characters$`)},
 	{"between", regexp.MustCompile(`(?i)^must be between (?P<A>[0-9a-z]+) and (?P<B>[0-9a-z]+)`)},
 	{"longest", regexp.MustCompile(`(?i)^must not be longer than \S+ \((?P<A>[^)]+)\)`)},
 	{"stricter", regexp.MustCompile(`(?i)^may only be stricter than the policy above it \((?P<A>[^)]+)\)`)},
@@ -544,9 +545,8 @@ var faultDetails = []struct {
 	{"contrast", regexp.MustCompile(`(?i)^must have a contrast of at least`)},
 	{"color", regexp.MustCompile(`(?i)^must be a color like`)},
 	{"passkey", regexp.MustCompile(`(?i)^must allow passkey`)},
-	{"at_most", regexp.MustCompile(`(?i)^must have at most (?P<A>[0-9]+) characters`)},
-	{"length", regexp.MustCompile(`(?i)^must (?:have|be) (?P<A>[0-9]+) to (?P<B>[0-9]+) characters`)},
-	{"https", regexp.MustCompile(`(?i)^must be an https (?:url|address)`)},
+	{"at_most", regexp.MustCompile(`(?i)^must have at most (?P<A>[0-9]+) characters$`)},
+	{"https", regexp.MustCompile(`(?i)^must be an https (?:url|address)$`)},
 	{"only", regexp.MustCompile(`(?i)^may contain only (?P<A>[a-z_, ]+), not`)},
 	{"twice", regexp.MustCompile(`(?i)^lists (?P<A>\S+) twice`)},
 	{"countries", regexp.MustCompile(`(?i)^must hold two-letter country codes`)},

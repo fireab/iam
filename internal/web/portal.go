@@ -227,7 +227,7 @@ func (l *Login) postedPortal(w http.ResponseWriter, r *http.Request) (portalView
 		return portalView{}, false
 	}
 	v, ok := l.portal(w, r, sectionProfile)
-	if !ok || !l.checkedForm(w, r, apiCSRF(v.c.SessionID)) {
+	if !ok || !l.checkedForm(w, r, v.lc, apiCSRF(v.c.SessionID)) {
 		return v, false
 	}
 	return v, true
