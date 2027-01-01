@@ -1,0 +1,68 @@
+# A throwaway IAM stack for the browser tests in test/ui (runbook: docs/11 §10).
+# Run it with deploy/uitest/run.sh (or `make ui-test`), not by hand.
+#
+# It is the stack of the API tests (../apitest/compose.yml) with what a browser
+# needs on top. Its own Compose project, database and ports: the dev stack and
+# the one of the API tests are untouched.
+
+x-iam-env: &iam-env
+  IAM_ISSUER: http://localhost:18180
+  # Every browser of the tests comes from one address: the per-IP limits would
+  # stop the tests, not an attacker. Go tests cover the limits.
+  IAM_RL_LOGIN_IP: 100000/1m
+  IAM_RL_TOKEN_IP: 100000/1m
+  IAM_RL_AUTHORIZE_IP: 100000/1m
+
+services:
+  migrate:
+    extends: { file: ../apitest/compose.yml, service: migrate }
+    image: iam:uitest
+    environment: *iam-env
+
+  # One-off: `run --rm seed` prints the people, Tenants and Clients as JSON.
+  seed:
+    extends: { file: ../apitest/compose.yml, service: seed }
+    image: iam:uitest
+    environment: *iam-env
+    entrypoint: ["/iam", "seed", "--ui-tests"]
+
+  # One-off: `run --rm bootstrap --email …` prints the setup link (docs/11 §4).
+  bootstrap:
+    extends: { file: ../apitest/compose.yml, service: seed }
+    image: iam:uitest
+    environment: *iam-env
+    entrypoint: ["/iam", "admin", "bootstrap"]
+
+  iam:
+    extends: { file: ../apitest/compose.yml, service: iam }
+    image: iam:uitest
+    environment: *iam-env
+    ports: !override ["127.0.0.1:18180:8080"]
+
+  worker:
+    extends: { file: ../apitest/compose.yml, service: worker }
+    image: iam:uitest
+    environment: *iam-env
+
+  # Takes webhooks and logout tokens. In development the IAM sends them to
+  # localhost only, so this shares the worker's.
+  receiver:
+    image: caddy:2.10.2-alpine
+    command: ["caddy", "respond", "--listen", ":8099", "--status", "200"]
+    network_mode: service:worker
+    depends_on:
+      worker: { condition: service_healthy }
+
+  postgres:
+    extends: { file: ../apitest/compose.yml, service: postgres }
+
+  redis:
+    extends: { file: ../apitest/compose.yml, service: redis }
+
+  mailpit:
+    extends: { file: ../apitest/compose.yml, service: mailpit }
+    ports: !override ["127.0.0.1:18125:8025"]
+
+secrets:
+  iam_master_key:
+    file: ../compose/dev-master-key

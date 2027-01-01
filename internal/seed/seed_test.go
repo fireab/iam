@@ -149,3 +149,36 @@ func TestAPITests(t *testing.T) {
 		t.Errorf("%d variables, the environment has %d", len(first), len(environment.Values)-2)
 	}
 }
+
+// TestUITests: every person, Tenant and Client is complete, and each call
+// makes new ones.
+func TestUITests(t *testing.T) {
+	d := dbtest.New(t)
+	first, err := UITests(context.Background(), d.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := UITests(context.Background(), d.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range uiTestPeople {
+		got := first.People[p.key]
+		if got.Email == "" || got.Password == "" || len(got.Members) != len(p.tenants) || got.Email == second.People[p.key].Email {
+			t.Errorf("%s: %d Memberships, want %d; email %q, in the next call %q", p.key, len(got.Members), len(p.tenants), got.Email, second.People[p.key].Email)
+		}
+	}
+	for key := range uiTestTenants {
+		if first.Tenants[key].ID == "" || first.Tenants[key].Slug == second.Tenants[key].Slug {
+			t.Errorf("Tenant %s is missing, or the same in the next call", key)
+		}
+	}
+	if len(first.Clients) != 3 {
+		t.Errorf("%d Clients, want 3", len(first.Clients))
+	}
+	for key, c := range first.Clients {
+		if c.Secret == "" || c.BaseURL == "" || c.ClientID == second.Clients[key].ClientID {
+			t.Errorf("Client %s is incomplete, or the same in the next call", key)
+		}
+	}
+}

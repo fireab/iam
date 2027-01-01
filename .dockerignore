@@ -11,3 +11,7 @@ docs/
 deploy/compose/secrets/
 coverage.out
 deploy/compose/dev-master-key
+
+# Browser tests: Node packages and reports.
+test/ui/
+deploy/uitest/results/

@@ -21,7 +21,7 @@ DEV_REDIS_URL    ?= redis://localhost:6379/0
 DEV_SMTP_URL     ?= smtp://localhost:1025
 DEV_MAILPIT_URL  ?= http://localhost:8025
 
-.PHONY: build test race test-integration test-isolation test-token-matrix perf vet lint fmt tidy generate postman postman-env api-test migrate seed run sample-rp conformance vectors image up down logs clean
+.PHONY: build test race test-integration test-isolation test-token-matrix perf vet lint fmt tidy generate postman postman-env api-test ui-test migrate seed run sample-rp conformance vectors image up down logs clean
 
 build: ## Build bin/iam
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/iam ./cmd/iam
@@ -89,6 +89,9 @@ postman-env: build ## Create Tenants and Clients for the API tests in the dev da
 
 api-test: ## Run the Postman API tests against a throwaway stack (needs Node.js; KEEP=1 leaves it up)
 	POSTMAN_CLI_VERSION=$(POSTMAN_CLI_VERSION) deploy/apitest/run.sh
+
+ui-test: ## Run the browser tests (test/ui) against a throwaway stack (needs Node.js; KEEP=1 leaves it up, ARGS="login --headed" goes to Playwright)
+	deploy/uitest/run.sh $(ARGS)
 
 lint-api: ## Validate the OpenAPI specs (needs Node.js)
 	npx --yes @redocly/cli@$(REDOCLY_VERSION) lint api/openapi.yaml api/oidc.yaml

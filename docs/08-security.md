@@ -118,6 +118,7 @@ How it is built (123ru7v3che, `internal/platformadmin`):
 - **OpenID Foundation conformance suite** (Basic OP, Config OP, Dynamic-less), run in CI against a test deployment.
 - `gosec`, `govulncheck`, `staticcheck` in CI; container image scan (Trivy); dependency updates (Renovate/Dependabot).
 - Unit tests plus integration tests on real PostgreSQL/Redis (testcontainers); a cross-tenant isolation test suite that tries every endpoint with a foreign `tenant_id`.
+- Browser tests (Playwright) of CSRF, CSP and foreign Tenant IDs on the real pages ([11 §10](11-operations.md)).
 - An external penetration test before the first production Tenant.
 
 ## 9. Compliance (open)
