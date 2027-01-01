@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/fireab/iam/internal/branding"
+	"github.com/fireab/iam/internal/locale"
 )
 
 // PlatformCSRF is APICSRF for the /platform endpoints and the console's session.
@@ -51,7 +52,7 @@ func MissingTenantConsoleTexts() []string {
 		add("message.kind.", string(k))
 	}
 	add("message.channel.", "email", "sms")
-	add("message.locale.", locales...)
+	add("message.locale.", locale.All...)
 	add("branding.", "primary_color", "accent_color")
 	for _, d := range faultDetails {
 		add("detail.", d.name)
@@ -65,7 +66,7 @@ func MissingTenantConsoleTexts() []string {
 		}
 	}
 	var out []string
-	for _, lang := range []string{"en", "am"} {
+	for _, lang := range locale.All {
 		raw, err := localeFS.ReadFile("locales/active." + lang + ".json")
 		texts := map[string]string{}
 		if err == nil {
@@ -82,3 +83,6 @@ func MissingTenantConsoleTexts() []string {
 	}
 	return out
 }
+
+// TemplateTexts are the names templates know the login pages' texts by.
+func TemplateTexts() map[string]string { return texts }

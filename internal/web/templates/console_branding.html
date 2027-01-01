@@ -15,6 +15,9 @@
   {{template "color" args . "primary_color" .Data.Primary}}
   {{template "color" args . "accent_color" .Data.Accent}}
   <p class="hint">{{.M "console.branding.color_hint"}}</p>
+  <label for="default_locale">{{.M "console.branding.default_locale"}}</label>
+  <select id="default_locale" name="default_locale"><option value="">{{.M "console.branding.no_locale"}}</option>{{range .Data.Languages}}<option value="{{.}}"{{if $.Has "branding" "default_locale" . (eq . $.Data.Language)}} selected{{end}}>{{if $.In $.Data.Locales .}}{{$.M (print "console.message.locale." .)}}{{else}}{{.}}{{end}}</option>{{end}}</select>
+  <p class="hint">{{.M "console.branding.locale_hint"}}</p>
 {{if .Locked}}</fieldset>{{else}}<button type="submit">{{.M "account.save"}}</button>{{end}}
 </form>
 </section>

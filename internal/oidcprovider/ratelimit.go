@@ -93,10 +93,11 @@ func tooManyJSON(w http.ResponseWriter, d time.Duration) {
 	_, _ = w.Write([]byte(`{"error":"temporarily_unavailable","error_description":"too many requests"}`))
 }
 
-// tooManyText answers the browser-facing authorize endpoint.
+// tooManyText answers the browser-facing authorize endpoint, in every language
+// at once: nothing is known of the request yet.
 func tooManyText(w http.ResponseWriter, d time.Duration) {
 	retryAfter(w, d)
-	http.Error(w, "Too many requests. Wait a moment and try again.", http.StatusTooManyRequests)
+	http.Error(w, "Too many requests. Wait a moment and try again.\n\nበጣም ብዙ ጥያቄዎች ቀርበዋል። ትንሽ ቆይተው እንደገና ይሞክሩ።", http.StatusTooManyRequests)
 }
 
 // claimedClientID is the Client a back-channel request names: the Basic

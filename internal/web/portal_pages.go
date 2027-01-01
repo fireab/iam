@@ -4,6 +4,7 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -12,6 +13,7 @@ import (
 	"github.com/fireab/iam/internal/account"
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/locale"
 	"github.com/fireab/iam/internal/mfa"
 	"github.com/fireab/iam/internal/oidcprovider"
 	"github.com/fireab/iam/internal/platformadmin"
@@ -20,8 +22,6 @@ import (
 )
 
 // The sections of the account portal.
-
-const portalTime = "2006-01-02 15:04 UTC"
 
 // postedCode is a one-time code as typed, without the spaces.
 func postedCode(r *http.Request) string {
@@ -34,14 +34,14 @@ func (l *Login) showProfile(v portalView, errID string) {
 
 func (l *Login) profileSubmit(v portalView) {
 	ctx := v.r.Context()
-	name, locale := strings.TrimSpace(v.r.PostFormValue("name")), v.r.PostFormValue("locale")
-	if len([]rune(name)) > 200 || (locale != "en" && locale != "am") {
+	name, lang := strings.TrimSpace(v.r.PostFormValue("name")), v.r.PostFormValue("locale")
+	if len([]rune(name)) > 200 || (lang != "" && !slices.Contains(locale.All, lang)) {
 		l.showProfile(v, "account.error.name")
 		return
 	}
 	err := l.cfg.Pool.InAccountTx(ctx, func(tx pgx.Tx) error {
 		// The page shows both, and the last one to save them wins.
-		_, err := identity.UpdateProfile(ctx, tx, v.c.AccountID, identity.ProfileChange{DisplayName: &name, Locale: &locale, Version: v.acc.Version}, v.c.Actor)
+		_, err := identity.UpdateProfile(ctx, tx, v.c.AccountID, identity.ProfileChange{DisplayName: &name, Locale: &lang, Version: v.acc.Version}, v.c.Actor)
 		return err
 	})
 	l.answer(v, err, sectionProfile, "profile", l.showProfile)
@@ -286,7 +286,7 @@ func (l *Login) showSessions(v portalView, errID string) {
 		return
 	}
 	var rows []sessionRow
-	for i, d := range deviceOptions(devices, msg(v.lc, "login.limit.unknown", nil)) {
+	for i, d := range deviceOptions(v.lc, devices) {
 		rows = append(rows, sessionRow{deviceOption: d, Current: devices[i].SessionID == v.c.SessionID})
 	}
 	l.section(v, sectionSessions, errID, false, rows)
@@ -367,7 +367,7 @@ func (l *Login) showConsents(v portalView, errID string) {
 	rows := make([]consentRow, len(all))
 	for i, c := range all {
 		rows[i] = consentRow{Client: c.ClientName, Tenant: c.TenantName, ClientID: c.Key.ClientID, TenantID: c.Key.TenantID,
-			Since: msg(v.lc, "account.consents.since", map[string]string{"Date": c.GrantedAt.UTC().Format(portalTime)})}
+			Since: msg(v.lc, "account.consents.since", map[string]string{"Date": shownTime(v.lc, c.GrantedAt)})}
 		for _, sc := range c.Scopes {
 			rows[i].Scopes = append(rows[i].Scopes, scopeText(v.lc, oidcprovider.ConsentScope(sc)))
 		}
@@ -411,7 +411,7 @@ func (l *Login) showActivity(v portalView, errID string) {
 		d.Next = a.Next.Cursor()
 	}
 	for _, e := range a.Entries {
-		row := activityRow{At: e.OccurredAt.UTC().Format(portalTime), What: msg(v.lc, "activity."+e.Action, nil),
+		row := activityRow{At: shownTime(v.lc, e.OccurredAt), What: msg(v.lc, "activity."+e.Action, nil),
 			Failed: e.Result != audit.Success && e.Action != actionLoginFailed, ByOther: !v.c.ByCaller(e)}
 		if e.TenantID != nil {
 			row.Tenant = a.Tenants[*e.TenantID].Name
@@ -444,6 +444,6 @@ func (l *Login) deleteSubmit(v portalView) {
 	}
 	http.SetCookie(v.w, session.ClearCookie())
 	p := l.page(v, "account.deleted.title", "")
-	p.Card, p.Data = true, msg(v.lc, "account.deleted.body", map[string]string{"Date": purge.UTC().Format("2006-01-02")})
+	p.Card, p.Data = true, msg(v.lc, "account.deleted.body", map[string]string{"Date": locale.Date(langOf(v.lc), purge)})
 	l.show(v, "portal_deleted", p)
 }

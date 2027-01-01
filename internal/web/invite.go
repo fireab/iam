@@ -70,7 +70,7 @@ func inviteCSRF(linkToken string) string { return "invite:" + linkToken }
 // every link that does not work: used, replaced, cancelled, expired or never
 // made.
 func (l *Login) openInvite(w http.ResponseWriter, r *http.Request) (inviteView, bool) {
-	v := inviteView{w: w, r: r, lc: l.localizer(r, nil), token: r.PathValue("token")}
+	v := inviteView{w: w, r: r, lc: l.localizer(r, reader{}), token: r.PathValue("token")}
 	ctx := r.Context()
 	inv, err := l.cfg.Invitations.Open(ctx, v.token)
 	switch {
@@ -91,6 +91,7 @@ func (l *Login) openInvite(w http.ResponseWriter, r *http.Request) (inviteView, 
 		return v, false
 	}
 	v.inv = inv
+	v.lc = l.localizer(r, reader{tenant: inv.TenantID})
 	if !v.pending() && inv.AccountStatus != string(identity.StatusActive) {
 		l.inviteClosed(v) // disabled, or being deleted
 		return v, false
@@ -99,6 +100,7 @@ func (l *Login) openInvite(w http.ResponseWriter, r *http.Request) (inviteView, 
 	switch {
 	case err == nil:
 		v.sess = &sess
+		v.lc = l.localizer(r, reader{account: l.accountLocale(ctx, sess.AccountID), tenant: inv.TenantID})
 	case !errors.Is(err, session.ErrNotFound):
 		l.serverError(w, r, v.lc, "invitation session", err)
 		return v, false
@@ -114,10 +116,10 @@ func (l *Login) inviteClosed(v inviteView) {
 func (l *Login) postedInvite(w http.ResponseWriter, r *http.Request) (inviteView, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := r.ParseForm(); err != nil {
-		l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "login.error.forbidden")
+		l.fail(w, http.StatusBadRequest, l.localizer(r, reader{}), "login.error.forbidden")
 		return inviteView{}, false
 	}
-	if !l.checkedForm(w, r, inviteCSRF(r.PathValue("token"))) {
+	if !l.checkedForm(w, r, l.localizer(r, reader{}), inviteCSRF(r.PathValue("token"))) {
 		return inviteView{}, false
 	}
 	return l.openInvite(w, r)

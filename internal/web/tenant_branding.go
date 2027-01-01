@@ -12,6 +12,7 @@ import (
 	"github.com/fireab/iam/internal/branding"
 	"github.com/fireab/iam/internal/httpapi"
 	"github.com/fireab/iam/internal/httpapi/apigen"
+	"github.com/fireab/iam/internal/locale"
 	"github.com/fireab/iam/internal/notify"
 	"github.com/fireab/iam/internal/tenancy"
 )
@@ -33,6 +34,8 @@ type brandingData struct {
 	Kinds                 []notify.Kind
 	Channels              []notify.Channel
 	Locales               []string
+	Language              string   // for Members who chose none
+	Languages             []string // to choose it from
 }
 
 func (l *Login) showBranding(v tenantConsoleView, f tenantFault) {
@@ -42,10 +45,17 @@ func (l *Login) showBranding(v tenantConsoleView, f tenantFault) {
 		return
 	}
 	b := saved.Body.Branding
-	d := brandingData{Etag: saved.Body.Etag, Kinds: branding.TemplateKinds, Channels: []notify.Channel{notify.ChannelEmail, notify.ChannelSMS}, Locales: locales}
+	d := brandingData{Etag: saved.Body.Etag, Kinds: branding.TemplateKinds, Channels: []notify.Channel{notify.ChannelEmail, notify.ChannelSMS}, Locales: locale.All}
 	for to, from := range map[*string]*string{&d.Name: b.DisplayName, &d.Primary: b.PrimaryColor, &d.Accent: b.AccentColor} {
 		if from != nil {
 			*to = *from
+		}
+	}
+	d.Languages = locale.All
+	if b.DefaultLocale != nil {
+		d.Language = *b.DefaultLocale
+		if !slices.Contains(d.Languages, d.Language) { // set with the API, like am-ET
+			d.Languages = append(slices.Clone(d.Languages), d.Language)
 		}
 	}
 	if b.LogoAssetId != nil {
@@ -66,6 +76,7 @@ func (l *Login) brandingSave(v tenantConsoleView) (string, error) {
 	}
 	b := saved.Body.Branding
 	b.DisplayName, b.PrimaryColor, b.AccentColor = v.given("display_name"), v.given("primary_color"), v.given("accent_color")
+	b.DefaultLocale = v.given("default_locale")
 	if err := httpapi.CheckBranding(b); err != nil {
 		return "", err
 	}
@@ -141,7 +152,7 @@ func (l *Login) messagePage(v tenantConsoleView, f tenantFault, preview *message
 		Placeholders: notify.Placeholders(key.Kind), Preview: preview}
 	d.Subject, _ = saved.Body.Subject.Get() // null is empty
 	if at, err := saved.Body.UpdatedAt.Get(); err == nil {
-		d.Updated = shownTime(at)
+		d.Updated = shownTime(v.lc, at)
 	}
 	if preview != nil {
 		d.Subject, d.Body, d.Etag = v.r.PostFormValue("subject"), v.r.PostFormValue("body"), v.etag()

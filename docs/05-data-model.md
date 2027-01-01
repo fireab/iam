@@ -66,7 +66,7 @@ CREATE TABLE accounts (
   display_name    text,
   given_name      text,
   family_name     text,
-  locale          text NOT NULL DEFAULT 'en',
+  locale          text NOT NULL DEFAULT '',     -- en | am; '' : not chosen (docs/09)
   picture_url     text,
   last_login_at   timestamptz,
   deletion_requested_at timestamptz,

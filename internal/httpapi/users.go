@@ -16,6 +16,7 @@ import (
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/httpapi/apigen"
 	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/locale"
 	"github.com/fireab/iam/internal/onboarding"
 	"github.com/fireab/iam/internal/policy"
 	"github.com/fireab/iam/internal/tenancy"
@@ -77,7 +78,7 @@ func userRequest(b *apigen.UserCreate) (onboarding.Request, error) {
 			}
 		}
 		if p.Locale != nil {
-			if in.Profile.Locale = string(*p.Locale); in.Profile.Locale != "en" && in.Profile.Locale != "am" {
+			if in.Profile.Locale = string(*p.Locale); !slices.Contains(locale.All, in.Profile.Locale) {
 				bad.add("/profile/locale", "invalid_value", "Must be en or am")
 			}
 		}

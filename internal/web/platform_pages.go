@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nicksnyder/go-i18n/v2/i18n"
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
 	"github.com/fireab/iam/internal/identity"
+	"github.com/fireab/iam/internal/locale"
 	"github.com/fireab/iam/internal/platformadmin"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/tenancy"
@@ -66,13 +68,6 @@ func more[T any](rows []T, id func(T) uuid.UUID) ([]T, string) {
 	return rows, id(rows[consoleRows-1]).String()
 }
 
-func shownTime(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(portalTime)
-}
-
 // Tenants.
 
 type tenantInfo struct {
@@ -82,9 +77,9 @@ type tenantInfo struct {
 	Suspended, PurgeAfter  string // of a suspended one
 }
 
-func tenantInfoOf(t tenancy.Tenant) tenantInfo {
+func tenantInfoOf(lc *i18n.Localizer, t tenancy.Tenant) tenantInfo {
 	return tenantInfo{ID: "ten_" + t.ID.String(), Slug: t.Slug, Name: t.Name, Status: string(t.Status), Version: t.Version,
-		Created: shownTime(t.CreatedAt), Suspended: shownTime(t.SuspendedAt), PurgeAfter: shownTime(t.PurgeAfter)}
+		Created: shownTime(lc, t.CreatedAt), Suspended: shownTime(lc, t.SuspendedAt), PurgeAfter: shownTime(lc, t.PurgeAfter)}
 }
 
 type tenantListData struct {
@@ -107,7 +102,7 @@ func (l *Login) showTenantList(v consoleView, errText string) {
 	}
 	rows, d.Next = more(rows, func(t tenancy.Tenant) uuid.UUID { return t.ID })
 	for _, t := range rows {
-		d.Rows = append(d.Rows, tenantInfoOf(t))
+		d.Rows = append(d.Rows, tenantInfoOf(v.lc, t))
 	}
 	l.consoleSection(v, consoleTenants, "tenants", "platform.nav.tenants", errText, d)
 }
@@ -129,7 +124,7 @@ func (l *Login) showTenant(v consoleView, errText string) {
 		l.consoleRefused(v, err, nil)
 		return
 	}
-	d.tenantInfo = tenantInfoOf(t)
+	d.tenantInfo = tenantInfoOf(v.lc, t)
 	l.consoleSection(v, consoleTenants, "tenant", "platform.tenant.title", errText, d)
 }
 
@@ -271,7 +266,7 @@ func (l *Login) showAccount(v consoleView, errText string) {
 		return
 	}
 	d := accountData{ID: "acc_" + a.ID.String(), Name: a.DisplayName, Status: string(a.Status), DisabledReason: a.DisabledReason,
-		Created: shownTime(a.CreatedAt), LastLogin: shownTime(a.LastLoginAt), Admin: a.PlatformAdmin, Self: a.ID == v.c.AccountID,
+		Created: shownTime(v.lc, a.CreatedAt), LastLogin: shownTime(v.lc, a.LastLoginAt), Admin: a.PlatformAdmin, Self: a.ID == v.c.AccountID,
 		Identifiers: a.Identifiers, Factors: a.Factors.Kinds()}
 	for _, m := range a.Memberships {
 		var roles []string
@@ -480,7 +475,7 @@ func (l *Login) showAdmins(v consoleView, errText string) {
 	var d adminListData
 	rows, d.Next = more(rows, func(a platformadmin.Admin) uuid.UUID { return a.ID })
 	for _, a := range rows {
-		row := adminRow{ID: "acc_" + a.ID.String(), Email: a.Email, Name: a.DisplayName, Status: string(a.Status), Granted: shownTime(a.GrantedAt)}
+		row := adminRow{ID: "acc_" + a.ID.String(), Email: a.Email, Name: a.DisplayName, Status: string(a.Status), Granted: shownTime(v.lc, a.GrantedAt)}
 		if a.GrantedBy != nil {
 			row.GrantedBy = "acc_" + a.GrantedBy.String()
 		}
@@ -518,13 +513,13 @@ func (l *Login) showKeys(v consoleView, errText string) {
 	}
 	var rows []keyRow
 	for _, k := range keys {
-		rows = append(rows, keyRowOf(k))
+		rows = append(rows, keyRowOf(v.lc, k))
 	}
 	l.consoleSection(v, consoleKeys, "keys", "platform.nav.keys", errText, rows)
 }
 
-func keyRowOf(k token.KeyInfo) keyRow {
-	return keyRow{KID: k.KID, Alg: k.Alg, Status: k.Status, Created: shownTime(k.CreatedAt), Activated: shownTime(k.ActivatedAt), Retired: shownTime(k.RetiredAt)}
+func keyRowOf(lc *i18n.Localizer, k token.KeyInfo) keyRow {
+	return keyRow{KID: k.KID, Alg: k.Alg, Status: k.Status, Created: shownTime(lc, k.CreatedAt), Activated: shownTime(lc, k.ActivatedAt), Retired: shownTime(lc, k.RetiredAt)}
 }
 
 func (l *Login) keysRotate(v consoleView, by platformadmin.Caller) (string, error) {
@@ -569,7 +564,7 @@ func (l *Login) showAudit(v consoleView, errText string) {
 		d.Next = f.Encode()
 	}
 	for _, e := range rows {
-		d.Rows = append(d.Rows, auditRowOf(e))
+		d.Rows = append(d.Rows, auditRowOf(v.lc, e))
 	}
 	l.consoleSection(v, consoleAudit, "audit", "platform.nav.audit", errText, d)
 }
@@ -612,10 +607,7 @@ func day(typed string) (time.Time, bool) {
 	return t, err == nil && t.Year() > 1
 }
 
-// shownSecond is the time of an audit event on a page.
-func shownSecond(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05 UTC") }
-
-func auditRowOf(e audit.Entry) auditRow {
+func auditRowOf(lc *i18n.Localizer, e audit.Entry) auditRow {
 	actor := "acc_"
 	if e.ActorType == audit.ActorServiceClient {
 		actor = "cli_"
@@ -626,7 +618,7 @@ func auditRowOf(e audit.Entry) auditRow {
 		}
 		return prefix + id.String()
 	}
-	out := auditRow{At: shownSecond(e.OccurredAt), Action: e.Action, Subject: named("acc_", e.SubjectAccountID),
+	out := auditRow{At: locale.Second(langOf(lc), e.OccurredAt), Action: e.Action, Subject: named("acc_", e.SubjectAccountID),
 		Tenant: named("ten_", e.TenantID), Target: strings.TrimSpace(e.TargetType + " " + named("", e.TargetID)), Reason: e.Reason, Failed: e.Result == audit.Failure}
 	out.Actor = strings.TrimSpace(string(e.ActorType) + " " + named(actor, e.ActorID))
 	if e.IP != nil {

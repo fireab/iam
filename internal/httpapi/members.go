@@ -336,17 +336,13 @@ func member(m tenancy.Member) apigen.Member {
 	p := m.Profile
 	out := apigen.Member{
 		Id: "mem_" + m.ID.String(), Status: apigen.MembershipStatus(m.Status),
-		Profile:     apigen.Profile{Name: text(p.Name), GivenName: text(p.GivenName), FamilyName: text(p.FamilyName), Picture: text(p.Picture)},
+		Profile:     apigen.Profile{Name: text(p.Name), GivenName: text(p.GivenName), FamilyName: text(p.FamilyName), Picture: text(p.Picture), Locale: optionalLocale(p.Locale)},
 		Identifiers: []apigen.Identifier{}, Roles: roleSummaries(m.Roles), Attributes: apigen.TenantAttributes(m.Attributes),
 		TenantAdmin: m.TenantAdmin, CreatedAt: m.CreatedAt.UTC(), UpdatedAt: m.UpdatedAt.UTC(), Etag: etag(m.Version),
 	}
 	if m.AccountID != uuid.Nil {
 		id := "acc_" + m.AccountID.String()
 		out.AccountId = &id
-	}
-	if p.Locale != "" {
-		l := apigen.ProfileLocale(p.Locale)
-		out.Profile.Locale = &l
 	}
 	for kind, value := range map[identity.Kind]string{identity.KindEmail: m.Email, identity.KindPhone: m.Phone} {
 		if value != "" {

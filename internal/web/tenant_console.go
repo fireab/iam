@@ -16,6 +16,7 @@ import (
 
 	"github.com/fireab/iam/internal/account"
 	"github.com/fireab/iam/internal/httpapi"
+	"github.com/fireab/iam/internal/locale"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/stepup"
 	"github.com/fireab/iam/internal/tenancy"
@@ -258,6 +259,7 @@ func (l *Login) tenantConsole(w http.ResponseWriter, r *http.Request) (tenantCon
 		return v, false
 	}
 	v.tenant = tenants[i]
+	v.lc = l.localizer(r, reader{account: v.acc.Locale, tenant: v.tenant.ID})
 	step, need, err := l.enterTenant(r, v.tenant)
 	switch {
 	case errors.Is(err, session.ErrNotFound):
@@ -290,7 +292,7 @@ func (l *Login) postedTenantConsole(w http.ResponseWriter, r *http.Request, limi
 	if err := r.ParseMultipartForm(limit); err != nil && !errors.Is(err, http.ErrNotMultipart) { // #nosec G120 -- bounded above; all of it stays in memory
 		var tooLarge *http.MaxBytesError
 		if limit != logoForm || !errors.As(err, &tooLarge) {
-			l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "login.error.forbidden")
+			l.fail(w, http.StatusBadRequest, l.localizer(r, reader{}), "login.error.forbidden")
 		} else if v, ok := l.tenantConsole(w, r); ok { // nothing was read: the page says why
 			l.tenantRefused(v, &httpapi.Error{Status: http.StatusUnprocessableEntity, Code: "logo"}, l.showBranding)
 		}
@@ -298,12 +300,12 @@ func (l *Login) postedTenantConsole(w http.ResponseWriter, r *http.Request, limi
 	}
 	for _, values := range r.PostForm {
 		if slices.ContainsFunc(values, badText) {
-			l.fail(w, http.StatusBadRequest, l.localizer(r, nil), "console.error.invalid_request")
+			l.fail(w, http.StatusBadRequest, l.localizer(r, reader{}), "console.error.invalid_request")
 			return tenantConsoleView{}, false
 		}
 	}
 	v, ok := l.tenantConsole(w, r)
-	return v, ok && l.checkedForm(w, r, apiCSRF(v.c.SessionID))
+	return v, ok && l.checkedForm(w, r, v.lc, apiCSRF(v.c.SessionID))
 }
 
 // canConfirm reports whether the portal's confirm page runs the step.
@@ -479,16 +481,20 @@ func (l *Login) tenantRefused(v tenantConsoleView, err error, show tenantShow) {
 var inList = regexp.MustCompile(`^data/[0-9]+/`)
 
 // faultOf words a refusal of the Management API. Its own words, which are in
-// English, are kept where they say more than ours: a limit or a format.
+// English, are kept on an English page where they say more than ours.
 func faultOf(lc *i18n.Localizer, e *httpapi.Error) tenantFault {
 	known := func(id string) (string, bool) {
 		s := msg(lc, id, nil)
 		return s, s != id
 	}
+	english := langOf(lc) == locale.Default
 	f := tenantFault{Changed: e.Status == http.StatusPreconditionFailed}
 	var ok bool
 	if f.Text, ok = known("console.error." + e.Code); !ok {
-		f.Text = msg(lc, "console.error.other", nil) + " " + e.Title
+		f.Text = msg(lc, "console.error.other", nil)
+		if english {
+			f.Text += " " + e.Title + "."
+		}
 	}
 	for _, one := range e.Errors {
 		where := ""
@@ -507,9 +513,11 @@ func faultOf(lc *i18n.Localizer, e *httpapi.Error) tenantFault {
 		switch detail := faultDetail(lc, one.Detail); {
 		case detail != "":
 			text = detail
-		case !ok:
+		case !ok && english:
 			text = one.Detail
-		case slices.Contains([]string{"invalid_value", "invalid_format", "invalid_length", "looser", "conflict"}, one.Code):
+		case !ok:
+			text = msg(lc, "console.fault.invalid_value", nil)
+		case english && slices.Contains([]string{"invalid_value", "invalid_format", "invalid_length", "looser", "conflict"}, one.Code):
 			text += " " + one.Detail
 		}
 		if where != "" {
@@ -526,6 +534,7 @@ var faultDetails = []struct {
 	name string
 	is   *regexp.Regexp
 }{
+	{"length", regexp.MustCompile(`(?i)^must (?:have|be) (?P<A>[0-9]+) to (?P<B>[0-9]+) characters$`)},
 	{"between", regexp.MustCompile(`(?i)^must be between (?P<A>[0-9a-z]+) and (?P<B>[0-9a-z]+)`)},
 	{"longest", regexp.MustCompile(`(?i)^must not be longer than \S+ \((?P<A>[^)]+)\)`)},
 	{"stricter", regexp.MustCompile(`(?i)^may only be stricter than the policy above it \((?P<A>[^)]+)\)`)},
@@ -536,6 +545,14 @@ var faultDetails = []struct {
 	{"contrast", regexp.MustCompile(`(?i)^must have a contrast of at least`)},
 	{"color", regexp.MustCompile(`(?i)^must be a color like`)},
 	{"passkey", regexp.MustCompile(`(?i)^must allow passkey`)},
+	{"at_most", regexp.MustCompile(`(?i)^must have at most (?P<A>[0-9]+) characters$`)},
+	{"https", regexp.MustCompile(`(?i)^must be an https (?:url|address)$`)},
+	{"only", regexp.MustCompile(`(?i)^may contain only (?P<A>[a-z_, ]+), not`)},
+	{"twice", regexp.MustCompile(`(?i)^lists (?P<A>\S+) twice`)},
+	{"countries", regexp.MustCompile(`(?i)^must hold two-letter country codes`)},
+	{"language", regexp.MustCompile(`(?i)^must be a language tag`)},
+	{"email", regexp.MustCompile(`(?i)^is not an email address`)},
+	{"phone", regexp.MustCompile(`(?i)^is not a phone number`)},
 }
 
 // inClientPolicy ends a detail about a Tenant Policy that does not fit a

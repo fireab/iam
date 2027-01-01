@@ -7304,7 +7304,7 @@ components:
         locale:
           type: string
           enum: [en, am]
-          description: Language of messages and pages.
+          description: Language of messages and pages. Left out if the Account chose none.
         picture:
           type: string
           format: uri
@@ -9193,9 +9193,11 @@ components:
           type: [string, 'null']
           maxLength: 100
         locale:
-          type: string
-          enum: [en, am]
-          description: Language of messages and pages.
+          type: [string, 'null']
+          pattern: ^(en|am)$
+          description: |
+            Language of messages and pages, `en` or `am`. Without one, they follow the Client, the
+            browser and the Tenant.
         picture:
           type: [string, 'null']
           format: uri

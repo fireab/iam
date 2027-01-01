@@ -18,15 +18,15 @@ type tenantOption struct {
 	Logo string // URL; "" without one
 }
 
-// browserSession returns the ID of the browser's valid IAM Session, or
-// uuid.Nil without one. The chooser only answers the session the login was
+// browserSession returns the browser's valid IAM Session, or the zero one
+// without one. The chooser only answers the session the login was
 // recorded with, so a leaked request ID is useless to another browser.
-func (l *Login) browserSession(r *http.Request) (uuid.UUID, error) {
+func (l *Login) browserSession(r *http.Request) (session.Session, error) {
 	sess, err := l.RequestSession(r)
 	if errors.Is(err, session.ErrNotFound) {
-		return uuid.Nil, nil
+		return session.Session{}, nil
 	}
-	return sess.ID, err
+	return sess, err
 }
 
 func requestActor(r *http.Request) audit.Actor {
@@ -44,19 +44,19 @@ func (l *Login) tenantPage(w http.ResponseWriter, r *http.Request) {
 // eligible any more (audited by the provider), sends the browser back to
 // the Client with access_denied.
 func (l *Login) showChooser(w http.ResponseWriter, r *http.Request, id string, status int, errID string) {
-	sessionID, err := l.browserSession(r)
+	sess, err := l.browserSession(r)
 	if err == nil {
 		var choice oidcprovider.TenantChoice
-		if choice, err = l.cfg.Requests.TenantChoices(r.Context(), id, sessionID, requestActor(r)); err == nil {
-			l.renderChooser(w, r, choice, status, errID)
+		if choice, err = l.cfg.Requests.TenantChoices(r.Context(), id, sess.ID, requestActor(r)); err == nil {
+			l.renderChooser(w, r, sess.AccountID, choice, status, errID)
 			return
 		}
 	}
 	l.requestError(w, r, "tenant chooser", err)
 }
 
-func (l *Login) renderChooser(w http.ResponseWriter, r *http.Request, choice oidcprovider.TenantChoice, status int, errID string) {
-	v := view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: choice.ID, UILocales: choice.UILocales}, lc: l.localizer(r, choice.UILocales)}
+func (l *Login) renderChooser(w http.ResponseWriter, r *http.Request, accountID uuid.UUID, choice oidcprovider.TenantChoice, status int, errID string) {
+	v := view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: choice.ID, UILocales: choice.UILocales}, lc: l.localizer(r, reader{account: l.accountLocale(r.Context(), accountID), uiLocales: choice.UILocales})}
 	if choice.Denied != nil {
 		l.toClient(v, choice.Denied.URL)
 		return
@@ -82,7 +82,11 @@ func (l *Login) renderChooser(w http.ResponseWriter, r *http.Request, choice oid
 // the log): an unknown, expired, finished or other browser's request is the
 // "expired" page, anything else a server error.
 func (l *Login) requestError(w http.ResponseWriter, r *http.Request, op string, err error) {
-	lc := l.localizer(r, nil)
+	var who reader
+	if sess, err := l.browserSession(r); err == nil && sess.AccountID != uuid.Nil {
+		who.account = l.accountLocale(r.Context(), sess.AccountID)
+	}
+	lc := l.localizer(r, who)
 	if errors.Is(err, oidcprovider.ErrLoginRequestNotFound) {
 		l.fail(w, http.StatusBadRequest, lc, "login.error.expired")
 		return
@@ -103,18 +107,18 @@ func (l *Login) tenantSubmit(w http.ResponseWriter, r *http.Request) {
 		l.showChooser(w, r, id, http.StatusUnprocessableEntity, "login.error.tenant_unavailable")
 		return
 	}
-	sessionID, err := l.browserSession(r)
+	sess, err := l.browserSession(r)
 	if err != nil {
 		l.requestError(w, r, "tenant chooser", err)
 		return
 	}
-	next, err := l.cfg.Requests.ChooseTenant(r.Context(), id, sessionID, tenantID, requestActor(r))
+	next, err := l.cfg.Requests.ChooseTenant(r.Context(), id, sess.ID, tenantID, requestActor(r))
 	switch {
 	case errors.Is(err, oidcprovider.ErrTenantNotEligible):
 		l.showChooser(w, r, id, http.StatusUnprocessableEntity, "login.error.tenant_unavailable")
 	case err != nil:
 		l.requestError(w, r, "tenant chooser", err)
 	default:
-		l.follow(view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: id}, lc: l.localizer(r, nil)}, next)
+		l.follow(view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: id}, lc: l.localizer(r, reader{})}, next)
 	}
 }

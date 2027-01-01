@@ -30,7 +30,7 @@ func (l *Login) portalSignIn(w http.ResponseWriter, r *http.Request) {
 		seeOther(w, r, l.origin+portalURL(nextSection(r)))
 		return
 	}
-	l.portalSignInForm(portalView{w: w, r: r, lc: l.localizer(r, nil)}, "", "")
+	l.portalSignInForm(portalView{w: w, r: r, lc: l.localizer(r, reader{})}, "", "")
 }
 
 func (l *Login) portalSignInForm(v portalView, typed, errID string) {
@@ -45,12 +45,12 @@ func (l *Login) portalSignInForm(v portalView, typed, errID string) {
 // postedSignIn checks a form of the sign-in page.
 func (l *Login) postedSignIn(w http.ResponseWriter, r *http.Request, csrf string) (portalView, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-	v := portalView{w: w, r: r, lc: l.localizer(r, nil)}
+	v := portalView{w: w, r: r, lc: l.localizer(r, reader{})}
 	if err := r.ParseForm(); err != nil {
 		l.fail(w, http.StatusBadRequest, v.lc, "login.error.forbidden")
 		return v, false
 	}
-	return v, l.checkedForm(w, r, csrf)
+	return v, l.checkedForm(w, r, v.lc, csrf)
 }
 
 func (l *Login) portalSignInSubmit(w http.ResponseWriter, r *http.Request) {

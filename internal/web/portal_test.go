@@ -121,6 +121,12 @@ func TestPortalPages(t *testing.T) {
 		}
 	}
 	b.form(t, "/account/profile", url.Values{"locale": {"fr"}}).refused(t, "200")
+	// No choice: the browser's again.
+	b.goes(t, b.form(t, "/account/profile", url.Values{"locale": {""}}), "/account?done=profile", "")
+	r := b.do(t, "GET", "/account", nil, func(r *http.Request) { r.Header.Set("Accept-Language", "am") })
+	if !strings.Contains(r.body, `<html lang="am">`) {
+		t.Errorf("without a choice: %.100s", r.body)
+	}
 }
 
 // TestPortalTexts: every text the pages name exists in both languages.

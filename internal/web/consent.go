@@ -44,17 +44,17 @@ func scopeText(lc *i18n.Localizer, s oidcprovider.ConsentScope) string {
 // consentPage asks the Account to agree to what a Third-party Client
 // requests (docs/04 F1): only what it has not agreed to yet.
 func (l *Login) consentPage(w http.ResponseWriter, r *http.Request) {
-	sessionID, err := l.browserSession(r)
+	sess, err := l.browserSession(r)
 	if err != nil {
 		l.requestError(w, r, "consent", err)
 		return
 	}
-	c, err := l.cfg.Requests.Consent(r.Context(), r.URL.Query().Get("authRequest"), sessionID, requestActor(r))
+	c, err := l.cfg.Requests.Consent(r.Context(), r.URL.Query().Get("authRequest"), sess.ID, requestActor(r))
 	if err != nil {
 		l.requestError(w, r, "consent", err)
 		return
 	}
-	v := view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: c.ID, UILocales: c.UILocales}, lc: l.localizer(r, c.UILocales)}
+	v := view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: c.ID, UILocales: c.UILocales}, lc: l.localizer(r, reader{account: l.accountLocale(r.Context(), sess.AccountID), uiLocales: c.UILocales, tenant: c.TenantID})}
 	if c.Next != nil {
 		l.follow(v, *c.Next)
 		return
@@ -76,17 +76,17 @@ func (l *Login) consentSubmit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sessionID, err := l.browserSession(r)
+	sess, err := l.browserSession(r)
 	if err != nil {
 		l.requestError(w, r, "consent", err)
 		return
 	}
-	v := view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: id}, lc: l.localizer(r, nil)}
+	v := view{w: w, r: r, ar: oidcprovider.LoginRequest{ID: id}, lc: l.localizer(r, reader{})}
 	var next oidcprovider.Next
 	if r.PostFormValue("decision") == "allow" {
-		next, err = l.cfg.Requests.GiveConsent(r.Context(), id, sessionID, r.PostForm["scope"], requestActor(r))
+		next, err = l.cfg.Requests.GiveConsent(r.Context(), id, sess.ID, r.PostForm["scope"], requestActor(r))
 	} else {
-		next, err = l.cfg.Requests.DeclineConsent(r.Context(), id, sessionID, requestActor(r))
+		next, err = l.cfg.Requests.DeclineConsent(r.Context(), id, sess.ID, requestActor(r))
 	}
 	switch {
 	case errors.Is(err, oidcprovider.ErrConsentChanged):

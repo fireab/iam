@@ -41,7 +41,7 @@ type resetView struct {
 
 // resetView loads the sign-in request id if there is one.
 func (l *Login) resetView(w http.ResponseWriter, r *http.Request, id string) (resetView, bool) {
-	v := resetView{w: w, r: r, id: id, lc: l.localizer(r, nil)}
+	v := resetView{w: w, r: r, id: id, lc: l.localizer(r, reader{})}
 	if !l.cfg.Recovery.Available() {
 		l.fail(w, http.StatusNotFound, v.lc, "login.error.reset_unavailable")
 		return v, false
@@ -52,7 +52,7 @@ func (l *Login) resetView(w http.ResponseWriter, r *http.Request, id string) (re
 	ar, err := l.cfg.Requests.LoginRequest(r.Context(), id)
 	switch {
 	case err == nil:
-		v.live, v.hint, v.tenant, v.lc = true, ar.LoginHint, ar.TenantID, l.localizer(r, ar.UILocales)
+		v.live, v.hint, v.tenant, v.lc = true, ar.LoginHint, ar.TenantID, l.localizer(r, reader{uiLocales: ar.UILocales, tenant: ar.TenantID})
 	case !errors.Is(err, oidcprovider.ErrLoginRequestNotFound):
 		l.serverError(w, r, v.lc, "load sign-in request", err)
 		return v, false
@@ -132,7 +132,7 @@ func (l *Login) resetSend(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := l.cfg.Recovery.Start(r.Context(), kind, value, msg(v.lc, "lang", nil), ratelimit.PeerIP(r), v.actor())
+	err := l.cfg.Recovery.Start(r.Context(), kind, value, langOf(v.lc), ratelimit.PeerIP(r), v.actor())
 	var limited *recovery.LimitedError
 	switch {
 	case err == nil:

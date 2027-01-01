@@ -17,6 +17,7 @@ import (
 
 	"github.com/fireab/iam/internal/audit"
 	"github.com/fireab/iam/internal/clients"
+	"github.com/fireab/iam/internal/locale"
 	"github.com/fireab/iam/internal/session"
 	"github.com/fireab/iam/internal/token"
 )
@@ -465,7 +466,8 @@ func TestPortalConsents(t *testing.T) {
 	login, beta := b.agree(t, "login", "openid email offline_access"), b.agree(t, "beta", "openid offline_access")
 
 	page := portal.do(t, "GET", "/account/consents", nil, nil)
-	for _, want := range []string{"Platform SPA", "Login · last allowed 20", "Beta · last allowed 20", "See your email address"} {
+	today := locale.Date("en", time.Now()) + ", "
+	for _, want := range []string{"Platform SPA", "Login · last allowed " + today, "Beta · last allowed " + today, "See your email address"} {
 		if !strings.Contains(page.body, want) {
 			t.Errorf("the page misses %q:\n%s", want, page.body)
 		}
