@@ -18,18 +18,21 @@ const widths = [360, 1280];
 
 /**
  * Checks that a page is in Amharic and that none of its text is cut off, and
- * keeps a picture of it for a person to read.
+ * keeps a picture of it for a person to read. That each word is translated is
+ * a Go test's work (TestNoHardCodedText).
  */
 export async function look(page: Page, name: string) {
   await expect(page.locator("html")).toHaveAttribute("lang", "am");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(/\p{Script=Ethiopic}/u);
+  // Also what one has to open first.
+  await page.locator("details").evaluateAll((all) => all.forEach((d) => ((d as HTMLDetailsElement).open = true)));
   const size = page.viewportSize()!;
   for (const width of widths) {
     await page.setViewportSize({ width, height: 900 });
     expect.soft(await page.evaluate(cutOff), `${name} at ${width} px`).toEqual([]);
     const file = `amharic-${name}-${width}.png`;
     const picture = path.join(root, "deploy/uitest/results/amharic", file);
-    await page.screenshot({ path: picture, fullPage: true });
+    await page.screenshot({ path: picture, fullPage: true, mask: [page.locator(".secret")] });
     await test.info().attach(file, { path: picture, contentType: "image/png" });
   }
   await page.setViewportSize(size);

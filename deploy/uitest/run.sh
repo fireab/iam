@@ -17,10 +17,13 @@ compose=(docker compose -p iam-uitest -f "$dir/compose.yml")
 mkdir -p "$dir/results"
 rm -rf "$dir"/results/*
 private=$(mktemp -d)
+stack=
 
 cleanup() {
   status=$?
   rm -rf "$private"
+  # Still building? It would start the stack again after it is taken down.
+  if [[ -n "$stack" ]] && kill "$stack" 2> /dev/null; then wait "$stack" || true; fi
   if [[ $status -ne 0 ]]; then
     "${compose[@]}" logs --no-color --tail=500 iam worker migrate > "$dir/results/stack.log" 2>&1 || true
   fi
@@ -33,10 +36,14 @@ trap cleanup EXIT
 
 # Without one, every Amharic letter is an empty box and the tests of the
 # Amharic pages would prove nothing.
-if [[ -z "$(fc-list :lang=am)" ]]; then
-  echo "no font for Ethiopic script: install fonts-noto-core" >&2
+if [[ -z "$(fc-list :lang=am || true)" ]]; then
+  echo "no font for Ethiopic script found: install fontconfig and fonts-noto-core" >&2
   exit 1
 fi
+
+# A stack an earlier run left up has its Platform Admin already, and the
+# bootstrap below would refuse.
+"${compose[@]}" --profile tools down -v --remove-orphans > /dev/null 2>&1
 
 # The image takes longest; the rest does not depend on it.
 "${compose[@]}" up -d --build --wait iam worker receiver &
@@ -46,10 +53,11 @@ cd "$root/test/ui"
 npm ci --no-audit --no-fund
 npx playwright install ${CI:+--with-deps} --only-shell chromium
 npx tsc --noEmit
-wait $stack
+wait "$stack"
+stack=
 
-# The passwords and secrets of this run go into a private temporary folder,
-# never to the repository or a log.
+# The passwords and secrets of this run go into a private temporary folder. A
+# trace of a failed test shows those it used: they work in this stack only.
 "${compose[@]}" run --rm -T seed 2> "$dir/results/seed.log" > "$private/seed.json"
 "${compose[@]}" run --rm -T bootstrap --email ops@example.com 2>> "$dir/results/seed.log" |
   grep -o 'http://.*' > "$private/setup-link"

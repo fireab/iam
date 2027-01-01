@@ -12,16 +12,17 @@ export const privateDir = process.env.UI_TEST_PRIVATE ?? "";
 if (!privateDir) throw new Error("run the browser tests with `make ui-test`");
 
 export type Tenant = { id: string; slug: string; name: string };
-export type App = { client_id: string; client_secret: string; base_url: string };
+export type Client = { id: string; client_id: string; client_secret: string; base_url: string };
 export type Person = { email: string; name: string; password: string; members: Record<string, string> };
 
 /** The output of `iam seed --ui-tests` (internal/seed/uitests.go). */
 export const seed = JSON.parse(readFileSync(path.join(privateDir, "seed.json"), "utf8")) as {
-  tenants: Record<"abay" | "nile" | "lalibela" | "office" | "workshop", Tenant>;
-  clients: Record<"shop" | "vault" | "notes", App>;
+  tenants: Record<"abay" | "nile" | "lalibela" | "harar" | "axum" | "office" | "studio" | "workshop", Tenant>;
+  clients: Record<"shop" | "vault" | "notes", Client>;
   people: Record<
     | "login" | "chooser" | "passkey" | "stepup" | "consent" | "logout" | "password" | "mfa" | "devices"
-    | "leaver" | "deleter" | "invited" | "assigned" | "amharic" | "member" | "abay_admin" | "office_admin",
+    | "leaver" | "deleter" | "invited" | "assigned" | "amharic" | "amharic_steps" | "amharic_again" | "amharic_portal"
+    | "amharic_admin" | "forged" | "member" | "abay_admin" | "office_admin",
     Person
   >;
 };

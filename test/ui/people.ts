@@ -2,11 +2,11 @@
 // authenticator app, a passkey.
 import { expect, type Page } from "@playwright/test";
 import { createHmac } from "node:crypto";
-import { mailpitURL, type App, type Person } from "./stack";
+import { iamURL, mailpitURL, type Client, type Person } from "./stack";
 
-/** Starts a sign-in at an application, also if the browser is signed in there already. */
-export async function openApp(page: Page, app: App) {
-  await page.goto(`${app.base_url}/login`);
+/** Starts a sign-in at a Client, also if the browser is signed in there already. */
+export async function openApp(page: Page, client: Client) {
+  await page.goto(`${client.base_url}/login`);
 }
 
 /** Fills in the IAM's sign-in pages: the Identifier, then the password. */
@@ -18,38 +18,54 @@ export async function signIn(page: Page, person: Person, password = person.passw
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
 }
 
-/** What the application knows after a sign-in: the ID token it verified, and userinfo. */
-export async function signedInAs(page: Page, app: App) {
+/** What the Client knows after a sign-in: the ID token it verified, and userinfo. */
+export async function signedInAs(page: Page, client: Client) {
   await expect(page.getByText("Signed in.", { exact: true })).toBeVisible();
-  expect(new URL(page.url()).origin).toBe(app.base_url);
+  expect(new URL(page.url()).origin).toBe(client.base_url);
   const [userinfo, claims] = await Promise.all(["#userinfo", "#claims"].map((at) => page.locator(at).innerText()));
   return { ...JSON.parse(userinfo!), ...JSON.parse(claims!) } as Record<string, unknown>;
+}
+
+/** The form with this button: some pages have several with the same fields. */
+export function formWith(page: Page, button: string) {
+  return page.locator("form").filter({ has: page.getByRole("button", { name: button, exact: true }) });
+}
+
+/** Fills in and sends the sign-in page of the account portal. */
+export async function signInToPortal(page: Page, person: Person, password = person.password) {
+  await page.getByLabel("Email address, phone number or username").fill(person.email);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
 }
 
 /** Signs in to the account portal and shows one of its pages. */
 export async function openPortal(page: Page, person: Person, section = "", password = person.password) {
   await page.goto("/account/sign-in");
-  await page.getByLabel("Email address, phone number or username").fill(person.email);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signInToPortal(page, person, password);
   await expect(page.getByRole("heading", { level: 1, name: "Profile" })).toBeVisible();
   if (section) await page.getByRole("navigation").getByRole("link", { name: section }).click();
 }
 
-/** The address of the link in the newest message to this address. */
-export async function linkFromMail(to: string, pattern: RegExp) {
-  let link = "";
+/** The link of the Invitation sent to this address. */
+export const invitationLink = (email: string) => findInMail(email, new RegExp(`${iamURL}/invite/\\S+`));
+
+/** The one-time code sent to this address; a text message goes to <digits>@sms.invalid. */
+export const codeFromMail = (to: string) => findInMail(to, /\b[0-9]{6,8}\b/);
+
+/** The newest text of this pattern in a message to this address. */
+async function findInMail(to: string, pattern: RegExp) {
+  let text = "";
   await expect(async () => {
     const found = await fetch(`${mailpitURL}/api/v1/search?query=${encodeURIComponent(`to:"${to}"`)}`);
     const { messages } = (await found.json()) as { messages: { ID: string }[] };
     for (const m of messages) {
       const message = await fetch(`${mailpitURL}/api/v1/message/${m.ID}`);
-      link = ((await message.json()) as { Text: string }).Text.match(pattern)?.[0] ?? "";
-      if (link) return;
+      text = ((await message.json()) as { Text: string }).Text.match(pattern)?.[0] ?? "";
+      if (text) return;
     }
     throw new Error(`no message to ${to} with ${pattern}`);
   }).toPass({ timeout: 20_000 });
-  return link;
+  return text;
 }
 
 /** An authenticator app (TOTP, RFC 6238) for one key. */

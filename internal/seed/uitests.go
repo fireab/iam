@@ -3,6 +3,7 @@ package seed
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -30,8 +31,9 @@ type UITestTenant struct {
 	Name string `json:"name"`
 }
 
-// UITestClient is an application of the browser tests (examples/samplerp).
+// UITestClient is a Client of the browser tests (examples/samplerp).
 type UITestClient struct {
+	ID       string `json:"id"`
 	ClientID string `json:"client_id"`
 	Secret   string `json:"client_secret"`
 	BaseURL  string `json:"base_url"`
@@ -46,21 +48,40 @@ type UITestPerson struct {
 	Members  map[string]string `json:"members"`
 }
 
-// uiTestTenants: abay and nile share an application, lalibela is stricter than
-// both (docs/04 F2), office is for its own console, and the Platform console
-// suspends workshop.
+// uiTestTenants: abay and nile share a Platform Client, lalibela asks for a
+// second factor (docs/04 F2), harar for what else Step-up can ask, axum for
+// the password again after a minute, office and studio are for the Tenant console, in studio in Amharic, and the
+// Platform console suspends workshop.
 var uiTestTenants = map[string]string{
-	"abay": "Abay Trading", "nile": "Blue Nile Bank", "lalibela": "Lalibela Insurance",
-	"office": "Head Office", "workshop": "Workshop",
+	"abay": "Abay Trading", "nile": "Blue Nile Bank", "lalibela": "Lalibela Insurance", "harar": "Harar Coffee", "axum": "Axum Travel",
+	"office": "Head Office", "studio": "Studio", "workshop": "Workshop",
+}
+
+// uiTestPolicies are the Tenant Policies of those that are not the default.
+func uiTestPolicies() map[string]policy.Policy {
+	second, long, one, deny := policy.MFAAny, 24, 1, policy.OnLimitDenyNew
+	again := policy.Duration(time.Minute) // the shortest there is
+	return map[string]policy.Policy{
+		"axum":     {Reauth: &policy.Reauth{MaxAge: &again}},
+		"lalibela": {MFA: &policy.MFA{Required: &second}},
+		"harar": {
+			Identifiers: &policy.Identifiers{Required: []string{"phone"}},
+			Password:    &policy.Password{MinLength: &long},
+			Session:     &policy.Session{MaxActive: &one, OnLimit: &deny},
+		},
+	}
+}
+
+// uiTestPerson is who uiTestPeople describes.
+type uiTestPerson struct {
+	key, name string
+	tenants   []string
+	admin     bool // Tenant Admin of them
 }
 
 // uiTestPeople has a person for every test that changes their Account, so that
 // the tests can run at the same time.
-var uiTestPeople = []struct {
-	key, name string
-	tenants   []string
-	admin     bool // Tenant Admin of them
-}{
+var uiTestPeople = []uiTestPerson{
 	{key: "login", name: "Liya Login", tenants: []string{"abay"}},
 	{key: "chooser", name: "Kebede Chooser", tenants: []string{"abay", "nile"}},
 	{key: "passkey", name: "Petros Passkey", tenants: []string{"abay"}},
@@ -75,6 +96,11 @@ var uiTestPeople = []struct {
 	{key: "invited", name: "Ermias Invited"},
 	{key: "assigned", name: "Aster Assigned"},
 	{key: "amharic", name: "ሰላም ተስፋዬ", tenants: []string{"abay", "nile", "lalibela"}},
+	{key: "amharic_steps", name: "ሐና ደምሴ", tenants: []string{"harar"}},
+	{key: "amharic_again", name: "አበበ ከበደ", tenants: []string{"axum"}},
+	{key: "amharic_portal", name: "ዮናስ ኃይሉ", tenants: []string{"abay"}},
+	{key: "amharic_admin", name: "ጽጌ ዓለሙ", tenants: []string{"studio", "lalibela"}, admin: true},
+	{key: "forged", name: "Fikru Forged", tenants: []string{"abay"}},
 	{key: "member", name: "Mulu Member", tenants: []string{"office"}},
 	{key: "abay_admin", name: "Abebe Admin", tenants: []string{"abay"}, admin: true},
 	{key: "office_admin", name: "Tigist Admin", tenants: []string{"office"}, admin: true},
@@ -99,20 +125,22 @@ func UITests(ctx context.Context, pool *db.Pool) (UITestData, error) {
 			}
 			tenants[key], out.Tenants[key] = t.ID, UITestTenant{ID: "ten_" + t.ID.String(), Slug: t.Slug, Name: name}
 		}
-		second := policy.MFAAny
-		if _, err := policy.SetTenant(ctx, tx, by, tenants["lalibela"], policy.Policy{MFA: &policy.MFA{Required: &second}}); err != nil {
-			return err
+		for key, p := range uiTestPolicies() {
+			if _, err := policy.SetTenant(ctx, tx, by, tenants[key], p); err != nil {
+				return fmt.Errorf("policy of %s: %w", key, err)
+			}
 		}
 		if err := uiTestClients(ctx, tx, by, run, tenants, out.Clients); err != nil {
 			return err
 		}
 		for _, p := range uiTestPeople {
-			acc, members, err := uiTestPerson(ctx, tx, by, p.key+"-"+run+"@example.com", p.name, p.tenants, p.admin, tenants)
+			email := p.key + "-" + run + "@example.com"
+			acc, members, err := p.create(ctx, tx, by, email, tenants)
 			if err != nil {
 				return fmt.Errorf("%s: %w", p.key, err)
 			}
 			accounts[p.key] = acc
-			out.People[p.key] = UITestPerson{Email: p.key + "-" + run + "@example.com", Name: p.name, Password: newDevPassword(), Members: members}
+			out.People[p.key] = UITestPerson{Email: email, Name: p.name, Password: newDevPassword(), Members: members}
 		}
 		return nil
 	})
@@ -135,9 +163,9 @@ func UITests(ctx context.Context, pool *db.Pool) (UITestData, error) {
 	return out, nil
 }
 
-// uiTestPerson creates an active Account with its Memberships.
-func uiTestPerson(ctx context.Context, tx pgx.Tx, by audit.Actor, email, name string, in []string, admin bool, tenants map[string]uuid.UUID) (uuid.UUID, map[string]string, error) {
-	acc, ident, err := identity.CreateAccount(ctx, tx, identity.NewAccount{Email: email, DisplayName: name, Status: identity.StatusActive}, by)
+// create makes the person's active Account and its Memberships.
+func (p uiTestPerson) create(ctx context.Context, tx pgx.Tx, by audit.Actor, email string, tenants map[string]uuid.UUID) (uuid.UUID, map[string]string, error) {
+	acc, ident, err := identity.CreateAccount(ctx, tx, identity.NewAccount{Email: email, DisplayName: p.name, Status: identity.StatusActive}, by)
 	if err != nil {
 		return uuid.Nil, nil, err
 	}
@@ -145,9 +173,9 @@ func uiTestPerson(ctx context.Context, tx pgx.Tx, by audit.Actor, email, name st
 		return uuid.Nil, nil, err
 	}
 	members := map[string]string{}
-	for _, key := range in {
+	for _, key := range p.tenants {
 		m, err := tenancy.AddMember(ctx, tx, tenancy.NewMembership{
-			TenantID: tenants[key], AccountID: acc.ID, Status: tenancy.MembershipActive, AddedVia: tenancy.AddedViaSeed, TenantAdmin: admin,
+			TenantID: tenants[key], AccountID: acc.ID, Status: tenancy.MembershipActive, AddedVia: tenancy.AddedViaSeed, TenantAdmin: p.admin,
 		}, by)
 		if err != nil {
 			return uuid.Nil, nil, err
@@ -157,13 +185,13 @@ func uiTestPerson(ctx context.Context, tx pgx.Tx, by audit.Actor, email, name st
 	return acc.ID, members, nil
 }
 
-// uiTestClients creates the applications: shop is a Platform Client that abay
-// and nile use, vault belongs to the strict Tenant, and notes is a Third-party
+// uiTestClients creates the Clients: shop is a Platform Client that abay,
+// nile, harar and axum use, vault belongs to the strict Tenant, and notes is a Third-party
 // Client, which asks for Consent.
 func uiTestClients(ctx context.Context, tx pgx.Tx, by audit.Actor, run string, tenants map[string]uuid.UUID, out map[string]UITestClient) error {
 	abay, lalibela := tenants["abay"], tenants["lalibela"]
-	// A browser keeps one cookie jar for all ports of a host: the other
-	// applications have another host than shop, or they would sign each other out.
+	// A browser keeps one cookie jar for all ports of a host: the others
+	// have another host than shop, or they would sign each other out.
 	for _, c := range []struct {
 		key, name, url string
 		owner          *uuid.UUID
@@ -181,15 +209,15 @@ func uiTestClients(ctx context.Context, tx pgx.Tx, by audit.Actor, run string, t
 		if err != nil {
 			return err
 		}
-		out[c.key] = UITestClient{ClientID: created.ClientID, Secret: secret, BaseURL: c.url}
+		out[c.key] = UITestClient{ID: "cli_" + created.ID.String(), ClientID: created.ClientID, Secret: secret, BaseURL: c.url}
 	}
 	return nil
 }
 
-// enableShop enables the Platform Client shop in abay and nile, each in its
+// enableShop enables the Platform Client shop in its Tenants, each in its
 // own scope, as a Tenant Admin does.
 func enableShop(ctx context.Context, pool *db.Pool, by audit.Actor, clientID string, tenants map[string]uuid.UUID) error {
-	for _, key := range []string{"abay", "nile"} {
+	for _, key := range []string{"abay", "nile", "harar", "axum"} {
 		if err := pool.InTenantTx(ctx, tenants[key], func(tx pgx.Tx) error {
 			shop, err := clients.Lookup(ctx, tx, clientID)
 			if err != nil {

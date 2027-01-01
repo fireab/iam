@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { linkFromMail, openPortal } from "../people";
+import { formWith, invitationLink, openPortal } from "../people";
 import { seed, webhookURL } from "../stack";
 
 const { people, tenants } = seed;
@@ -9,7 +9,7 @@ const office = `/console/t/${tenants.office.slug}`;
 /** Registers an application of the Tenant and shows its page. */
 async function registerApp(page: Page, name: string) {
   await page.goto(`${office}/clients`);
-  const form = page.locator("form").filter({ has: page.getByRole("button", { name: "Register an application" }) });
+  const form = formWith(page, "Register an application");
   await form.getByLabel("Name", { exact: true }).fill(name);
   await form.getByLabel("Client authentication").selectOption("client_secret_basic");
   await form.getByLabel("Redirect URIs, one per line", { exact: true }).fill("https://crm.example.com/callback");
@@ -38,7 +38,7 @@ test("add a person, who sets a password and joins (F7, F8)", async ({ page, brow
   await expect(page.getByRole("main").getByRole("listitem").filter({ hasText: email })).toContainText("Pending");
 
   const hana = await (await browser.newContext()).newPage();
-  await hana.goto(await linkFromMail(email, /http:\/\/localhost:18180\/invite\/\S+/));
+  await hana.goto(await invitationLink(email));
   await expect(hana.getByText(`invited you to join ${tenants.office.name}.`)).toBeVisible();
   await hana.getByLabel("Your new password").fill("a long password for Hana");
   await hana.getByLabel("Repeat the new password").fill("a long password for Hana");
@@ -53,7 +53,7 @@ test("add a person, who sets a password and joins (F7, F8)", async ({ page, brow
 test("make a Role and give it to a Member", async ({ page }) => {
   await registerApp(page, "Role test");
   await page.getByRole("link", { name: "Roles and Permissions" }).click();
-  const permission = page.locator("form").filter({ has: page.getByRole("button", { name: "Add a Permission" }) });
+  const permission = formWith(page, "Add a Permission");
   await permission.getByLabel("Name").fill("orders:read");
   await permission.getByRole("button").click();
   await expect(page.getByRole("status")).toHaveText("Saved.");
@@ -77,6 +77,7 @@ test("make a Role and give it to a Member", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Remove clerk" })).toBeVisible();
 });
 
+// The other tests of this Tenant go on meanwhile: all their passwords are longer.
 test("change the Tenant Policy", async ({ page }) => {
   await page.getByRole("navigation").getByRole("link", { name: "Tenant Policy" }).click();
   await page.getByLabel("Shortest password (characters)").fill("3");
@@ -109,7 +110,7 @@ test("add a webhook and send it a test event", async ({ page }) => {
   await page.getByRole("button", { name: "Send a test event" }).click();
   await expect(page.getByRole("status")).toHaveText("The test event is on its way. Reload the page to see the result.");
 
-  const delivery = page.getByRole("row").filter({ has: page.getByRole("cell") }).first();
+  const delivery = page.getByRole("row").filter({ hasText: "webhook.test" }); // other tests cause events too
   await expect(async () => {
     await page.reload();
     await expect(delivery).toContainText("Delivered", { timeout: 1000 });
@@ -122,6 +123,9 @@ test("export the audit log", async ({ page }) => {
   for (const format of ["CSV", "JSON"]) {
     const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: format }).click()]);
     expect(download.suggestedFilename()).toMatch(new RegExp(`\\.${format.toLowerCase()}$`));
-    expect(readFileSync(await download.path(), "utf8")).toContain("membership.created");
+    const content = readFileSync(await download.path(), "utf8");
+    expect(content).toContain("membership.created");
+    if (format === "JSON") expect(JSON.stringify(JSON.parse(content))).toContain("membership.created");
+    else expect(content.split("\n")[0]).toMatch(/^\w+(,\w+)+\r?$/); // the names of the columns
   }
 });

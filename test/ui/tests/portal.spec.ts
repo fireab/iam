@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openPortal, scan } from "../people";
+import { openPortal, scan, signInToPortal } from "../people";
 import { seed } from "../stack";
 
 const { people, tenants } = seed;
@@ -18,9 +18,7 @@ test("change the password", async ({ page, browser }) => {
 
   await other.goto("/account/security");
   await expect(other.getByLabel("Email address, phone number or username")).toBeVisible();
-  await other.getByLabel("Email address, phone number or username").fill(people.password.email);
-  await other.getByLabel("Password").fill(people.password.password);
-  await other.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signInToPortal(other, people.password);
   await expect(other.getByRole("alert")).toHaveText("The sign-in details or password are incorrect.");
   await openPortal(other, people.password, "", changed);
 });
@@ -94,9 +92,7 @@ test("delete the Account, and keep it after all (F15)", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Your account will be deleted" })).toBeVisible();
 
   await page.goto("/account/sign-in");
-  await page.getByLabel("Email address, phone number or username").fill(people.deleter.email);
-  await page.getByLabel("Password").fill(people.deleter.password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signInToPortal(page, people.deleter);
   await expect(page.getByRole("heading", { name: "Keep your account?" })).toBeVisible();
   await page.getByRole("button", { name: "Keep my account" }).click();
   await expect(page.getByText("Your account is kept. Sign in to continue.")).toBeVisible();

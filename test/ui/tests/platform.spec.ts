@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
-import { look } from "../amharic";
-import { addPasskeyDevice, openApp, openPortal, signIn } from "../people";
+import { expect, test, type Route } from "@playwright/test";
+import { look, t } from "../amharic";
+import { addPasskeyDevice, formWith, openApp, openPortal, signIn } from "../people";
 import { iamURL, seed, setupLink } from "../stack";
 
 const { people, tenants } = seed;
@@ -9,6 +9,15 @@ const { people, tenants } = seed;
 // device of this browser.
 test("the first Platform Admin suspends and restores a Tenant and adds a Member directly (F14)", async ({ page, browser }) => {
   await addPasskeyDevice(page);
+
+  // The language of a context is fixed, and a new one would not have the passkey.
+  const inAmharic = (r: Route) => r.continue({ headers: { ...r.request().headers(), "accept-language": "am" } });
+  await test.step("the setup page in Amharic", async () => {
+    await page.route("**/platform/**", inAmharic);
+    await page.goto(setupLink);
+    await look(page, "platform-setup");
+    await page.unroute("**/platform/**");
+  });
 
   await test.step("register the passkey and sign in with a reason", async () => {
     await page.goto(setupLink);
@@ -32,7 +41,7 @@ test("the first Platform Admin suspends and restores a Tenant and adds a Member 
   const workshop = `/platform/tenants/${tenants.workshop.id}`;
   await test.step("add a Member directly, never without a reason", async () => {
     await page.goto(workshop);
-    const form = page.locator("form").filter({ has: page.getByRole("button", { name: "Add a Member directly" }) });
+    const form = formWith(page, "Add a Member directly");
     await form.getByLabel("Account ID").fill(account);
     await form.getByLabel("Tenant Admin").check();
     await form.getByLabel("Reason").fill("   "); // the browser itself refuses an empty one
@@ -52,7 +61,7 @@ test("the first Platform Admin suspends and restores a Tenant and adds a Member 
   expect((await aster.goto(consolePage))?.status()).toBe(200);
 
   await test.step("suspend the Tenant", async () => {
-    const form = page.locator("form").filter({ has: page.getByRole("button", { name: "Suspend the Tenant" }) });
+    const form = formWith(page, "Suspend the Tenant");
     await form.getByLabel("Reason").fill("UI-TEST-3 unpaid");
     await form.getByRole("button").click();
     await expect(page.getByRole("status")).toHaveText("The Tenant is suspended.");
@@ -60,7 +69,7 @@ test("the first Platform Admin suspends and restores a Tenant and adds a Member 
   });
 
   await test.step("restore it", async () => {
-    const form = page.locator("form").filter({ has: page.getByRole("button", { name: "Restore the Tenant" }) });
+    const form = formWith(page, "Restore the Tenant");
     await form.getByLabel("Reason").fill("UI-TEST-4 paid");
     await form.getByRole("button").click();
     await expect(page.getByRole("status")).toHaveText("The Tenant is restored.");
@@ -75,12 +84,21 @@ test("the first Platform Admin suspends and restores a Tenant and adds a Member 
   });
 
   await test.step("the same pages in Amharic", async () => {
-    // The language of a context is fixed, and a new one would not have the passkey.
-    await page.route("**/platform/**", (r) => r.continue({ headers: { ...r.request().headers(), "accept-language": "am" } }));
-    for (const path of ["tenants", `tenants/${tenants.workshop.id}`, "accounts", `accounts/${account}`, "clients", "admins", "keys", "passkeys", "audit"]) {
+    await page.route("**/platform/**", inAmharic);
+    for (const path of ["tenants", `tenants/${tenants.workshop.id}`, "accounts", `accounts/${account}`, "clients", `clients/${seed.clients.shop.id}`,
+      "confirm?next=/platform/tenants", "admins", "keys", "passkeys", "audit"]) {
       expect((await page.goto(`/platform/${path}`))?.status()).toBe(200);
-      await look(page, `platform-${path.replace(/\/.*/, "-one")}`);
+      await look(page, `platform-${path.replace(/\?.*/, "").replace(/\/.*/, "-one")}`);
     }
+    await page.goto("/platform/clients");
+    const form = formWith(page, t("platform.client.create"));
+    await form.getByLabel(t("platform.name")).fill("የሙከራ መተግበሪያ");
+    await form.getByLabel(t("platform.client.auth_method")).selectOption("client_secret_basic");
+    await form.getByLabel(t("platform.client.redirect_uris"), { exact: true }).fill("https://app.example.com/callback");
+    await form.getByLabel(t("platform.reason")).fill("UI-TEST-5");
+    await form.getByRole("button").click();
+    await expect(page.locator(".secret")).toBeVisible();
+    await look(page, "platform-secret");
   });
 });
 

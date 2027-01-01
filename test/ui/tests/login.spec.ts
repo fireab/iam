@@ -48,7 +48,7 @@ test("a stricter Tenant asks for a second factor, now and at the next sign-in (F
   await signIn(page, people.stepup);
   await signedInAs(page, shop); // abay asks for nothing more
 
-  // The same browser opens the application of the strict Tenant: no password
+  // The same browser opens the Client of the strict Tenant: no password
   // again, but a second factor to set up.
   await openApp(page, vault);
   await expect(page.getByRole("heading", { name: "Set up two-step verification" })).toBeVisible();
@@ -60,10 +60,12 @@ test("a stricter Tenant asks for a second factor, now and at the next sign-in (F
   await page.getByRole("link", { name: "I saved them, continue" }).click();
   expect(await signedInAs(page, vault)).toMatchObject({ tenant_id: tenants.lalibela.id });
 
-  // Another browser: the code of the app.
+  // Another browser, signed in with the password only: the code of the app.
   const other = await (await browser.newContext()).newPage();
-  await openApp(other, vault);
+  await openApp(other, shop);
   await signIn(other, people.stepup);
+  await signedInAs(other, shop);
+  await openApp(other, vault);
   await expect(other.getByRole("heading", { name: "Two-step verification" })).toBeVisible();
   await other.getByLabel("Code", { exact: true }).fill(await app.code());
   await other.getByRole("button", { name: "Verify" }).click();
@@ -96,7 +98,7 @@ test("a Third-party Client gets access only with Consent", async ({ page }) => {
   await signedInAs(page, notes);
 });
 
-test("signing out of one application ends the session for all (F3, F9)", async ({ page, browser }) => {
+test("signing out of one Client ends the IAM Session for all (F3, F9)", async ({ page, browser }) => {
   await openApp(page, shop);
   await signIn(page, people.logout);
   const { sub } = await signedInAs(page, shop);
@@ -112,7 +114,7 @@ test("signing out of one application ends the session for all (F3, F9)", async (
   await openApp(page, notes);
   await expect(page.getByLabel("Email address, phone number or username")).toBeVisible();
 
-  // Both applications were told (back-channel logout). The Tenant's audit log
+  // Both Clients were told (back-channel logout). The Tenant's audit log
   // has it, once the worker has sent them.
   const admin = await (await browser.newContext()).newPage();
   await openPortal(admin, people.abay_admin);
