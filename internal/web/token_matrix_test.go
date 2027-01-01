@@ -151,7 +151,7 @@ type tokenMatrix struct {
 func newTokenMatrix(t *testing.T) tokenMatrix {
 	t.Helper()
 	se := newStepUpEnv(t)
-	se.env.exec(t, `UPDATE accounts SET display_name = 'Ana Bekele', given_name = 'Ana', family_name = 'Bekele', picture_url = $2 WHERE id = $1`, se.acct.ID, pictureURL)
+	se.env.exec(t, `UPDATE accounts SET display_name = 'Ana Bekele', given_name = 'Ana', family_name = 'Bekele', picture_url = $2, locale = 'en' WHERE id = $1`, se.acct.ID, pictureURL)
 	m := tokenMatrix{stepUpEnv: se, tenants: map[string]*matrixTenant{
 		"login": {Tenant: se.login, b: se.browser(t), acr: token.ACRPassword, amr: []any{"pwd"}, only: []string{se.login.ID.String(), "A-107", "login-north", "-viewer"}},
 		"beta":  {Tenant: se.beta, b: se.browser(t), acr: token.ACRMFA, amr: []any{"pwd", "otp"}, only: []string{se.beta.ID.String(), "B-204", "beta-south", "-manager"}},
